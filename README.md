@@ -7,7 +7,7 @@ settlement, with every state change on the record.
 
 ## Live demo
 
-**Demo link:** _to be added on deployment — see `docs/DEPLOYMENT.md`._
+**Demo link:** https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev/
 
 The demo opens with **no login**. Pick a role on the home page:
 
