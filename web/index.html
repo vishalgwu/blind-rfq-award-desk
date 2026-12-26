@@ -96,7 +96,6 @@
       <div class="tag">Market infrastructure for AI hardware</div>
     </div>
     <div class="row">
-      <span class="badge b-demo">Interactive demo — no login needed</span>
       <button class="btn secondary" id="resetBtn" type="button">Reset demo</button>
     </div>
   </header>
@@ -110,14 +109,14 @@
     opinion, a settled trade is a receipt.</p>
 
   <div class="metrics" aria-label="Key metrics">
-    <div class="metric"><b>3 roles, 0 logins</b><small>Buyer, Dealer and Market views open instantly for review.</small></div>
+    <div class="metric"><b>3 views</b><small>Buyer, Dealer and Market.</small></div>
     <div class="metric"><b>$852,000</b><small>Demo binding award: 4 nodes at $213,000 landed, stored as 85,200,000 cents.</small></div>
     <div class="metric"><b>Exactly 1 winner</b><small>Atomic award; a second acceptance is blocked by construction.</small></div>
     <div class="metric"><b>Cited real data</b><small>Public reference values and asks, source and date on every number.</small></div>
   </div>
 
   <div class="card">
-    <h3 style="margin-top:0">60-second guided demo</h3>
+    <h3 style="margin-top:0">60-second walkthrough</h3>
     <ol class="guide">
       <li><b>Buyer:</b> notice the cheapest quote ($205,000) is flagged non-compliant — 90-day lead, no warranty.</li>
       <li><b>Tick the binding acknowledgement</b> and accept Dealer B ($213,000, compliant). Try accepting another quote: it is blocked.</li>
@@ -125,7 +124,7 @@
       <li><b>Market view:</b> the settled-trade mark appears (n=1, low confidence), separated from cited real data.</li>
       <li><b>Dealer:</b> confirm no rival price, rank, or buyer street address is visible.</li>
     </ol>
-    <button class="btn" id="guideBtn" type="button">Start guided demo as Buyer</button>
+    <button class="btn" id="guideBtn" type="button">Start walkthrough as Buyer</button>
   </div>
 
   <h2>Choose your role</h2>
@@ -598,7 +597,7 @@ if (typeof document !== "undefined"){
   if (guide) guide.addEventListener("click", function(){
     S.role = "buyer"; render();
     document.getElementById("view").scrollIntoView({behavior:"smooth", block:"start"});
-    toast("Guided demo: compare the quotes, tick the binding acknowledgement, accept Dealer B.");
+    toast("Walkthrough: compare the quotes, tick the binding acknowledgement, accept Dealer B.");
   });
   render();
 }

@@ -9,7 +9,7 @@ settlement, with every state change on the record.
 
 **Demo link:** https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev/
 
-The demo opens with **no login**. Pick a role on the home page:
+Pick a role on the home page:
 
 - **Buyer** — compare blind quotes on landed cost, award exactly one.
 - **Dealer** — see the RFQ (delivery state only) and only your own quote.
