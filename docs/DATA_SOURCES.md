@@ -46,6 +46,26 @@ source does not distinguish on-demand/spot/reserved.
 
 Source: https://gpucompare.com/price-index
 
+## Hardware specifications — vendor pages
+
+Accessed 2026-12-26. Used in the asset catalog validation
+(`src/rfq_desk.py`) and the Market view hardware table. Only values seen
+on the fetched vendor pages are claimed.
+
+| GPU / system | Memory | Interconnect | Power | Source |
+|---|---|---|---|---|
+| A100 80GB SXM4 | 80 GB HBM2e | NVLink 3rd-gen, 600 GB/s | 400 W | https://www.nvidia.com/en-us/data-center/a100 |
+| H100 SXM5 | 80 GB HBM3 | NVLink 4th-gen, 900 GB/s | up to 700 W | https://www.nvidia.com/en-us/data-center/h100.html |
+| H200 SXM | 141 GB HBM3e | NVLink 900 GB/s | up to 700 W | https://www.nvidia.com/en-gb/data-center/h200 |
+| B200 SXM6 (HGX) | 180 GB HBM3e per GPU | NVLink 5th-gen, 1.8 TB/s per GPU | up to 1,000 W per GPU | https://docs.nvidia.com/reference-architectures/hgx-ai-factory/components |
+| GB200 NVL72 | 72 GPUs, one NVLink domain | 130 TB/s rack NVLink | 120 kW designed rack power, liquid-cooled | https://developer.nvidia.com/blog/nvidia-gb200-nvl72-delivers-trillion-parameter-llm-training-and-real-time-inference |
+
+Form-factor rules derived from the same pages: HGX nodes carry 4 or 8
+GPUs depending on generation; NVL72 is a 72-GPU rack-scale system, not a
+node. Per-GPU memory for the HGX B300 module was not verified on a
+fetched vendor page, so the catalog stores it as unknown rather than
+assuming a figure.
+
 ## Demo data (seeded, not real)
 
 Everything in the Buyer/Dealer flow is a seeded scenario, labelled "Demo"

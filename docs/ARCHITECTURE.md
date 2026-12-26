@@ -4,7 +4,7 @@ Two surfaces, one set of invariants:
 
 1. **Python core** (`src/rfq_desk.py` + `src/app.py`) — the correctness
    engine. Standard library + SQLite, no installs, invariant tests in
-   `tests/test_rfq_desk.py`.
+   `tests/test_rfq_desk.py` and `tests/test_hardening.py` (21 total).
 2. **Static web app** (`web/index.html`) — the shareable, no-login demo.
    Single self-contained file, vanilla JS, in-browser seeded state,
    deployable free on any static host. It mirrors the core invariants
@@ -40,10 +40,13 @@ flowchart LR
 
 | Component | File | Responsibility |
 |---|---|---|
-| Domain core | `src/rfq_desk.py` | All rules: KYB gating, RFQ validation, blind quotes, landed-cost normalisation, compliance, atomic award, settlement state machine, audit, settled-only mark, idempotency |
-| HTTP API | `src/app.py` | Thin JSON layer over the core; seeded-organisation identity stub via `X-Org-Id`; `--demo` walkthrough |
+| Domain core | `src/rfq_desk.py` | All rules: KYB gating, RFQ + hardware-catalog validation, blind quotes, landed-cost normalisation, compliance, atomic award, settlement state machine, double-entry ledger, reconciliation, metrics, audit, SQL settled-only mark, idempotency |
+| Schema | `src/schema.sql` | Single source of truth loaded by the core and pipeline; CHECK/UNIQUE constraints as second line of defence |
+| HTTP API | `src/app.py` | Thin JSON layer; `X-Org-Id` identity stub; `/health` (runs reconciliation), `/metrics`, `/ledger/balances`; one structured JSON log line per request; `--demo` walkthrough |
+| Data pipeline | `src/pipeline.py` + `src/market_seed.json` | Cited public market data: validate (schema/range/unit/staleness/duplicates) → idempotent load → cross-source reconciliation that flags disagreement |
+| Internal tool | `src/rfq_cli.py` | Messy text → validated RFQ draft; never invents fields; dry-run default; human binding-ack to submit; optional LLM adapter interface (shipped adapter is a labelled no-key stub) |
 | Web demo | `web/index.html` | Role-choice home, buyer/dealer/market views, same invariants in JS, real cited data + labelled demo scenario, reset |
-| Tests | `tests/test_rfq_desk.py` | 10 invariant tests (see below) |
+| Tests | `tests/test_rfq_desk.py`, `tests/test_hardening.py` | 21 tests: invariants, threaded concurrency, ledger/escrow, pipeline, CLI, catalog |
 | Deploy config | `netlify.toml`, `vercel.json`, `render.yaml`, `web/_headers` | Publish only `web/` on a free static host |
 
 ## Data model (SQLite, core)
@@ -71,6 +74,16 @@ flowchart LR
 - `idempotency_keys` — `PRIMARY KEY(org_id, key, endpoint)` with SHA-256
   request hash and stored response. Replay returns the original; reusing a
   key with a different payload is a 409 conflict.
+- `ledger_entries` — double-entry settlement ledger. Award journal:
+  Dr `buyer_receivable:<buyer>` / Cr `dealer_payable:<dealer>`.
+  Payment secured: Dr `escrow_cash` / Cr buyer receivable. Settled:
+  Dr dealer payable / Cr `escrow_cash`. Cancel-after-payment writes
+  obligation + refund journals. Every journal balances; `reconcile()`
+  checks journals, escrow vs open trades, audit presence, award/trade
+  consistency — all in SQL.
+- `market_observations` — pipeline-loaded cited public data (reference
+  values, median asks, rental medians) with source URL, observed/accessed
+  dates, unit, and a UNIQUE key making reloads idempotent.
 
 ## Landed cost and compliance
 
@@ -130,7 +143,9 @@ POST /rfqs/{id}/cancel
 POST /trades/{id}/transition        {to_status, note}
 GET  /trades/{id}/timeline          audit events
 GET  /pricing/mark?gpu_slug=h100-sxm5&asset_type=node&grade=C
-GET  /health
+GET  /health                        liveness + reconciliation (503 if broken)
+GET  /metrics                       counts by state, stuck trades, audit gaps
+GET  /ledger/balances               account balances + reconciliation
 ```
 
 Errors are `DeskError(status, message)` → HTTP status + `{"error": ...}`:
@@ -155,12 +170,30 @@ Errors are `DeskError(status, message)` → HTTP status + `{"error": ...}`:
    never silently mixed in; no counterparty exposure.
 8. Idempotent RFQ creation and quote submission.
 
-Tests (`tests/test_rfq_desk.py`, 10): unverified dealer blocked, invalid
-RFQ rejected, blind bidding + delivery privacy, cheapest headline
-non-compliant, config minimum-vs-exact, idempotent replay + conflict,
-atomic single winner + cents math ($213k × 4 = 85,200,000 cents),
-owner-only accept + expired quote, settlement machine + inspection
-failure, settled-only mark.
+Tests (21): the 10 invariant tests above (unverified dealer, blind
+bidding + privacy, non-compliant cheapest, config minimum-vs-exact,
+idempotency, atomic winner + cents math, expired quote, settlement
+machine, settled-only mark) plus hardening tests: threaded concurrent
+double-award yields exactly one trade, cancelled-RFQ award rejected,
+quote retry safety, ledger balance/escrow lifecycle, cancel-after-payment
+refund reconciliation, metrics snapshot, form-factor/memory catalog
+validation, pipeline load + idempotent rerun, atomic rejection of bad
+records, disagreement flagging, CLI extraction/no-invention/human-ack.
+
+## Failure modes
+
+| Failure | Detection | Behaviour / recovery |
+|---|---|---|
+| Two accepts race (double-click, two tabs, retry) | 409 to the loser; one trade row | `BEGIN IMMEDIATE` serialises; unique constraints backstop; loser sees awarded state |
+| Client retries create/quote after timeout | Idempotency-Key replay | Original response returned; same key + different payload = 409, original stands |
+| Quote expires / RFQ cancelled before award | 409 on accept | No trade, no ledger journal; buyer re-opens a new RFQ |
+| Inspection fails | Settlement blocked from `inspection_failed` | Dispute path; cancel writes escrow refund journals; never force-settle |
+| Cancel after payment secured | Ledger refund journals | Escrow returns to zero for the trade; reconciliation stays green |
+| Ledger/audit divergence (bug or manual DB edit) | `/health` 503, `reconcile()` check false | Freeze awards, snapshot DB, investigate from audit timeline; append-only history makes the divergence explainable |
+| Bad external market data (stale, wrong unit, duplicate) | Pipeline validation, non-zero exit | Whole batch refused atomically; fix at source, rerun (idempotent) |
+| Sources disagree on a price | Reconciliation DISAGREEMENT flag (>10%) | Report both with dates/definitions; never silently average |
+| Process crash mid-award | Transaction rollback | Award is all-or-nothing: quotes, RFQ, trade, audit, ledger commit together or not at all |
+| Stuck settlement | `/metrics` stuck list (>14 days non-terminal) | Runbook escalation: timeline → counterparty → dispute |
 
 ## Security / privacy posture
 
@@ -188,6 +221,7 @@ server state to migrate.
    integrations behind the settlement states.
 3. Multi-user persistence for the web surface (the core API is the seam).
 4. Full hardware catalog, sell-side RFQs, partial fills, negotiation.
-5. Notifications, rate limiting, observability, backups.
+5. Notifications, rate limiting, hosted alerting, backups (endpoint +
+   structured logs + runbook exist; the hosted stack does not).
 6. Price-index hardening: observation thresholds, outlier handling,
    age/condition splits — only with real settled-trade volume behind it.

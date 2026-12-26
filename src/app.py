@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -52,6 +53,10 @@ def demo() -> None:
                  "inspection_passed", "settled"]:
         print(" ", d.transition_trade(trade["trade_id"], "ops-1", step))
     print("H100 used node mark:", d.price_mark("h100-sxm5", "node", "C"))
+    print("Ledger balances:", d.ledger_balances())
+    print("Reconciliation:", d.reconcile()["checks"], "ok =", d.reconcile()["ok"])
+    print("Metrics:", {k: d.metrics()[k] for k in
+          ("trades_by_status", "settled_value_cents", "audit_gap_trades")})
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -74,7 +79,14 @@ class Handler(BaseHTTPRequestHandler):
         query = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
         try:
             if method == "GET" and parts == ["health"]:
-                return 200, {"ok": True}
+                rec = desk.reconcile()
+                return (200 if rec["ok"] else 503), {
+                    "ok": rec["ok"], "reconciliation": rec["checks"]}
+            if method == "GET" and parts == ["metrics"]:
+                return 200, desk.metrics()
+            if method == "GET" and parts == ["ledger", "balances"]:
+                return 200, {"balances_cents": desk.ledger_balances(),
+                             "reconciliation": desk.reconcile()}
             if method == "POST" and parts == ["rfqs"]:
                 return 201, desk.create_rfq(org, self._body(), idem)
             if method == "GET" and len(parts) == 2 and parts[0] == "rfqs":
@@ -106,13 +118,25 @@ class Handler(BaseHTTPRequestHandler):
             return 422, {"error": str(e)}
 
     def do_GET(self):
-        self._send(*self._route("GET"))
+        self._handle("GET")
 
     def do_POST(self):
-        self._send(*self._route("POST"))
+        self._handle("POST")
 
     def log_message(self, *args):
-        pass
+        pass  # structured access log is emitted in _handle instead
+
+    def _handle(self, method):
+        started = time.time()
+        status, obj = self._route(method)
+        # One structured JSON log line per request: greppable, alertable.
+        print(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                          "method": method, "path": self.path,
+                          "org": self.headers.get("X-Org-Id", ""),
+                          "status": status,
+                          "ms": round((time.time() - started) * 1000, 1)}),
+              file=sys.stderr, flush=True)
+        self._send(status, obj)
 
 
 if __name__ == "__main__":

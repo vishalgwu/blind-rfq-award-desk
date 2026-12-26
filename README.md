@@ -16,9 +16,12 @@ The demo opens with **no login**. Pick a role on the home page:
 - **Market view** — cited public hardware reference data, rental list-price
   medians, and the settled-trade price mark.
 
-Suggested 2-minute path: Buyer → tick the binding acknowledgement →
-accept Dealer B → advance settlement to Settled → Market view to see the
-mark appear. Then switch to Dealer and confirm no rival price is visible.
+Suggested 60-second path (also on the home page): Buyer → notice the
+cheapest quote is flagged non-compliant → tick the binding
+acknowledgement → accept Dealer B → try a second award (blocked) →
+advance settlement to Settled → Market view to see the mark appear,
+separated from cited real data. Then switch to Dealer and confirm no
+rival price, rank, or buyer street address is visible.
 
 ## Situation
 
@@ -67,6 +70,21 @@ shareable, no-login web demo seeded with cited public market data.
 - **Honest price mark:** median of settled trades only, observation count
   and confidence shown, firm quotes never mixed in, counterparties never
   exposed. A quote is an opinion; a settled trade is a receipt.
+- **Double-entry settlement ledger.** Award, payment-secured, settlement
+  and cancel-refund each write balanced journals (buyer receivable, dealer
+  payable, escrow cash). `reconcile()` proves in SQL that journals
+  balance and escrow equals paid-but-unsettled trade totals.
+- **Data pipeline with a validation gate.** `src/pipeline.py` ingests
+  cited public market data, rejects stale/wrong-unit/duplicate records
+  atomically, loads idempotently, and reports cross-source disagreement
+  instead of averaging it away.
+- **Agent-safe internal tool.** `src/rfq_cli.py` turns messy RFQ text
+  into a validated draft, never invents missing fields (it asks), and
+  requires a human binding acknowledgement to submit. Software drafts
+  and validates; a human binds.
+- **Operable.** `/health` runs reconciliation, `/metrics` shows state
+  counts, stuck trades and audit gaps, every request logs one structured
+  JSON line, and `docs/RUNBOOK.md` covers alerts and rollback.
 - **Real vs demo data, always labelled.** The Market view shows cited
   public reference values, asking prices, and rental list-price medians
   with source and date (`docs/DATA_SOURCES.md`). The buyer/dealer scenario
@@ -74,16 +92,23 @@ shareable, no-login web demo seeded with cited public market data.
 
 ## Result
 
-A working end-to-end award desk with invariant tests covering blind
-bidding, delivery privacy, non-compliant cheapest quotes, config
-minimum-vs-exact validation, idempotent replay, double-award rejection,
-expired-quote rejection, illegal settlement transitions, and a
-settled-only price mark — and a no-login web demo of the same flow.
+A working end-to-end award desk with 21 tests covering blind bidding,
+delivery privacy, non-compliant cheapest quotes, config
+minimum-vs-exact and hardware-catalog validation, idempotent replay,
+threaded concurrent double-award (exactly one trade), expired-quote and
+cancelled-RFQ rejection, illegal settlement transitions, ledger/escrow
+reconciliation including cancel-after-payment refunds, pipeline
+validation and idempotent rerun, CLI no-invention behaviour, and a
+settled-only price mark — plus a no-login web demo of the same flow.
+`docs/REQUIREMENTS_COVERAGE.md` maps each responsibility of the target
+role to its evidence in this repo, gaps included.
 
 ```bash
 python3 src/app.py --demo          # walkthrough, seeded data
-python3 -m unittest discover -s tests -v
-python3 src/app.py                 # API on http://127.0.0.1:8000
+python3 -m unittest discover -s tests -v   # 21 tests
+python3 src/pipeline.py            # cited market data: validate/load/reconcile
+python3 src/rfq_cli.py draft "need 4x H100 nodes used, 12mo warranty, delivery TX within 45 days"
+python3 src/app.py                 # API on http://127.0.0.1:8000 (/health /metrics)
 python3 -m http.server -d web 8765 # web demo on http://127.0.0.1:8765
 ```
 
@@ -96,6 +121,12 @@ python3 -m http.server -d web 8765 # web demo on http://127.0.0.1:8765
   what was deliberately excluded.
 - `docs/DEPLOYMENT.md` — verified free hosting options, chosen route,
   exact steps, rollback.
+- `docs/REQUIREMENTS_COVERAGE.md` — role responsibilities mapped to
+  evidence in this repo, with honest gaps.
+- `docs/RUNBOOK.md` — signals, first checks, incidents, rollback,
+  on-call checklist.
+- `docs/adr/` — decision records: blind quotes, atomic award, settled-only
+  mark.
 
 API identity is a seeded-organisation stub (`X-Org-Id: buyer-1`,
 `dealer-a`, `ops-1`); every authorisation rule beneath it is enforced.

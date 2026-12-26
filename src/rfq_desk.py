@@ -18,14 +18,32 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
-import statistics
 import uuid
 from datetime import datetime, timedelta, timezone
 
 GRADES = {"A": 3, "B": 2, "C": 1}  # A new/sealed, B refurbished, C used
 CATALOG = {"a100-80gb", "h100-sxm5", "h200-sxm5", "b200-sxm6", "b300-sxm6"}
 ASSET_TYPES = {"bare", "node", "rack"}
+# GPUs per asset by form factor. HGX nodes are 4 or 8 GPUs depending on
+# generation; NVL72 is a 72-GPU rack-scale NVLink domain, not a node.
+# Specs below are cited in docs/DATA_SOURCES.md (vendor pages, 2026-12-26).
+GPU_COUNTS_BY_ASSET = {"bare": {1}, "node": {4, 8}, "rack": {72}}
+ASSET_CATALOG = {
+    "a100-80gb": {"gpu_memory_gb": 80, "memory_type": "HBM2e",
+                  "nvlink_gbps": 600, "max_tdp_w": 400, "form_factor": "SXM4"},
+    "h100-sxm5": {"gpu_memory_gb": 80, "memory_type": "HBM3",
+                  "nvlink_gbps": 900, "max_tdp_w": 700, "form_factor": "SXM5"},
+    "h200-sxm5": {"gpu_memory_gb": 141, "memory_type": "HBM3e",
+                  "nvlink_gbps": 900, "max_tdp_w": 700, "form_factor": "SXM"},
+    "b200-sxm6": {"gpu_memory_gb": 180, "memory_type": "HBM3e",
+                  "nvlink_gbps": 1800, "max_tdp_w": 1000, "form_factor": "SXM6"},
+    # Per-GPU memory for the HGX B300 module was not verified on a fetched
+    # vendor page, so it is deliberately None rather than assumed.
+    "b300-sxm6": {"gpu_memory_gb": None, "memory_type": "HBM3e",
+                  "nvlink_gbps": 1800, "max_tdp_w": None, "form_factor": "SXM6"},
+}
 
 SETTLEMENT_TRANSITIONS = {
     "confirmed": {"payment_secured", "cancelled"},
@@ -60,66 +78,17 @@ class RFQDesk:
         self.db = sqlite3.connect(db_path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
+        self.db.execute("PRAGMA busy_timeout = 5000")
+        if db_path != ":memory:":
+            self.db.execute("PRAGMA journal_mode = WAL")
         self._schema()
 
     # -- schema ---------------------------------------------------------
     def _schema(self) -> None:
-        self.db.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS organizations (
-                id TEXT PRIMARY KEY, name TEXT NOT NULL,
-                type TEXT NOT NULL CHECK (type IN ('buyer','dealer','ops')),
-                kyb_status TEXT NOT NULL CHECK (kyb_status IN ('verified','pending','rejected'))
-            );
-            CREATE TABLE IF NOT EXISTS rfqs (
-                id TEXT PRIMARY KEY, buyer_org_id TEXT NOT NULL,
-                direction TEXT NOT NULL DEFAULT 'BUY',
-                asset_type TEXT NOT NULL, gpu_slug TEXT NOT NULL,
-                gpu_count_per_node INTEGER NOT NULL, quantity INTEGER NOT NULL,
-                grade_minimum TEXT NOT NULL, grade_is_exact INTEGER NOT NULL DEFAULT 0,
-                config_json TEXT NOT NULL DEFAULT '{}',
-                exact_axes_json TEXT NOT NULL DEFAULT '[]',
-                delivery_state TEXT NOT NULL,
-                delivery_city_private TEXT, delivery_street_private TEXT,
-                delivery_deadline TEXT, max_lead_time_days INTEGER,
-                quote_deadline_at TEXT NOT NULL, warranty_min_months INTEGER NOT NULL DEFAULT 0,
-                status TEXT NOT NULL DEFAULT 'open',
-                version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS quotes (
-                id TEXT PRIMARY KEY, rfq_id TEXT NOT NULL, dealer_org_id TEXT NOT NULL,
-                unit_price_cents INTEGER NOT NULL, shipping_cents INTEGER NOT NULL DEFAULT 0,
-                quantity_offered INTEGER NOT NULL, grade_offered TEXT NOT NULL,
-                lead_time_days INTEGER NOT NULL, warranty_months INTEGER NOT NULL,
-                config_json TEXT NOT NULL DEFAULT '{}',
-                status TEXT NOT NULL DEFAULT 'submitted',
-                expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
-                UNIQUE (rfq_id, dealer_org_id)
-            );
-            CREATE TABLE IF NOT EXISTS trades (
-                id TEXT PRIMARY KEY, rfq_id TEXT NOT NULL UNIQUE,
-                accepted_quote_id TEXT NOT NULL UNIQUE,
-                buyer_org_id TEXT NOT NULL, dealer_org_id TEXT NOT NULL,
-                unit_price_cents INTEGER NOT NULL, quantity INTEGER NOT NULL,
-                total_price_cents INTEGER NOT NULL,
-                status TEXT NOT NULL DEFAULT 'confirmed',
-                version INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL, settled_at TEXT
-            );
-            CREATE TABLE IF NOT EXISTS audit_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                entity_type TEXT NOT NULL, entity_id TEXT NOT NULL,
-                actor_org_id TEXT, event_type TEXT NOT NULL,
-                old_status TEXT, new_status TEXT,
-                payload_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS idempotency_keys (
-                org_id TEXT NOT NULL, key TEXT NOT NULL, endpoint TEXT NOT NULL,
-                request_hash TEXT NOT NULL, response_json TEXT NOT NULL,
-                PRIMARY KEY (org_id, key, endpoint)
-            );
-            """
-        )
+        schema_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   "schema.sql")
+        with open(schema_path, encoding="utf-8") as fh:
+            self.db.executescript(fh.read())
         self.db.commit()
 
     # -- helpers --------------------------------------------------------
@@ -197,6 +166,19 @@ class RFQDesk:
         errors = []
         if spec.get("asset_type") not in ASSET_TYPES:
             errors.append("asset_type must be bare, node or rack")
+        elif int(spec.get("gpu_count_per_node", 8)) \
+                not in GPU_COUNTS_BY_ASSET[spec["asset_type"]]:
+            errors.append(
+                f"gpu_count_per_node is incompatible with a "
+                f"{spec['asset_type']} form factor "
+                f"(allowed: {sorted(GPU_COUNTS_BY_ASSET[spec['asset_type']])})")
+        catalog = ASSET_CATALOG.get(spec.get("gpu_slug"), {})
+        claimed_memory = (spec.get("config") or {}).get("gpu_memory_gb")
+        if (claimed_memory is not None and catalog.get("gpu_memory_gb")
+                and claimed_memory != catalog["gpu_memory_gb"]):
+            errors.append(
+                f"gpu_memory_gb {claimed_memory} does not match the "
+                f"{spec['gpu_slug']} catalog value {catalog['gpu_memory_gb']} GB")
         if spec.get("gpu_slug") not in CATALOG:
             errors.append("unknown gpu_slug")
         if not isinstance(spec.get("quantity"), int) or not 1 <= spec["quantity"] <= 1000:
@@ -405,6 +387,10 @@ class RFQDesk:
             self._audit("rfq", rfq_id, buyer_org_id, "rfq_awarded", "open", "awarded")
             self._audit("trade", trade_id, buyer_org_id, "trade_created", None, "confirmed",
                         {"total_price_cents": total})
+            self._ledger(trade_id, "award", [
+                (f"buyer_receivable:{buyer_org_id}", total, 0),
+                (f"dealer_payable:{quote['dealer_org_id']}", 0, total),
+            ])
             self.db.commit()
         except BaseException:
             self.db.rollback()
@@ -433,6 +419,32 @@ class RFQDesk:
                 (to_status, settled_at, trade_id))
             self._audit("trade", trade_id, actor_org_id, "settlement_transition",
                         trade["status"], to_status, {"note": note})
+            total = trade["total_price_cents"]
+            if to_status == "payment_secured":
+                # Buyer funds land in escrow; receivable is cleared.
+                self._ledger(trade_id, "payment_secured", [
+                    ("escrow_cash", total, 0),
+                    (f"buyer_receivable:{trade['buyer_org_id']}", 0, total),
+                ])
+            elif to_status == "cancelled" and trade["status"] in (
+                    "payment_secured", "shipped", "delivered",
+                    "inspection_passed", "inspection_failed", "disputed"):
+                # Escrow was funded: cancel the dealer payable and refund
+                # the buyer from escrow. Two balanced journals.
+                self._ledger(trade_id, "cancellation_obligation", [
+                    (f"dealer_payable:{trade['dealer_org_id']}", total, 0),
+                    (f"buyer_refund_payable:{trade['buyer_org_id']}", 0, total),
+                ])
+                self._ledger(trade_id, "cancellation_refund", [
+                    (f"buyer_refund_payable:{trade['buyer_org_id']}", total, 0),
+                    ("escrow_cash", 0, total),
+                ])
+            elif to_status == "settled":
+                # Escrow releases to the dealer; payable is cleared.
+                self._ledger(trade_id, "settlement_release", [
+                    (f"dealer_payable:{trade['dealer_org_id']}", total, 0),
+                    ("escrow_cash", 0, total),
+                ])
         return {"trade_id": trade_id, "status": to_status}
 
     def trade_timeline(self, trade_id: str) -> list[dict]:
@@ -442,23 +454,106 @@ class RFQDesk:
             (trade_id, trade_id)).fetchall()
         return [{k: r[k] for k in r.keys()} for r in rows]
 
+
+    # -- ledger / reconciliation / metrics ------------------------------
+    def _ledger(self, trade_id: str, memo: str, lines: list[tuple]) -> str:
+        """Write one balanced double-entry journal. Caller owns transaction."""
+        debits = sum(d for _, d, _ in lines)
+        credits = sum(c for _, _, c in lines)
+        if debits != credits or debits <= 0:
+            raise DeskError(500, f"unbalanced journal {memo}: {debits} != {credits}")
+        journal_id = f"jrnl-{uuid.uuid4().hex[:10]}"
+        for account, debit, credit in lines:
+            self.db.execute(
+                "INSERT INTO ledger_entries (journal_id, trade_id, account,"
+                " debit_cents, credit_cents, memo, created_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (journal_id, trade_id, account, debit, credit, memo, _iso(_now())))
+        return journal_id
+
+    def ledger_balances(self) -> dict:
+        rows = self.db.execute(
+            "SELECT account, SUM(debit_cents) - SUM(credit_cents) AS balance_cents"
+            " FROM ledger_entries GROUP BY account ORDER BY account").fetchall()
+        return {r["account"]: r["balance_cents"] for r in rows}
+
+    def reconcile(self) -> dict:
+        """Consistency checks across trades, ledger and audit. All SQL."""
+        unbalanced = self.db.execute(
+            "SELECT journal_id FROM ledger_entries GROUP BY journal_id"
+            " HAVING SUM(debit_cents) != SUM(credit_cents)").fetchall()
+        escrow = self.db.execute(
+            "SELECT COALESCE(SUM(debit_cents) - SUM(credit_cents), 0) AS bal"
+            " FROM ledger_entries WHERE account = 'escrow_cash'").fetchone()["bal"]
+        # Escrow must equal totals of trades paid but not yet settled/cancelled.
+        expected_escrow = self.db.execute(
+            "SELECT COALESCE(SUM(total_price_cents), 0) AS t FROM trades"
+            " WHERE status IN ('payment_secured','shipped','delivered',"
+            " 'inspection_passed','inspection_failed','disputed')").fetchone()["t"]
+        trades_without_audit = self.db.execute(
+            "SELECT t.id FROM trades t LEFT JOIN audit_events a"
+            " ON a.entity_type='trade' AND a.entity_id=t.id"
+            " WHERE a.id IS NULL").fetchall()
+        awarded_without_trade = self.db.execute(
+            "SELECT r.id FROM rfqs r LEFT JOIN trades t ON t.rfq_id=r.id"
+            " WHERE r.status='awarded' AND t.id IS NULL").fetchall()
+        checks = {
+            "all_journals_balanced": len(unbalanced) == 0,
+            "escrow_matches_open_trades": escrow == expected_escrow,
+            "every_trade_has_audit": len(trades_without_audit) == 0,
+            "every_award_has_trade": len(awarded_without_trade) == 0,
+        }
+        return {"ok": all(checks.values()), "checks": checks,
+                "escrow_cents": escrow, "expected_escrow_cents": expected_escrow,
+                "balances": self.ledger_balances()}
+
+    def metrics(self, stuck_after_days: int = 14) -> dict:
+        """Operational snapshot for /metrics and the runbook."""
+        def counts(table):
+            return {r["status"]: r["n"] for r in self.db.execute(
+                f"SELECT status, COUNT(*) AS n FROM {table} GROUP BY status")}
+        cutoff = _iso(_now() - timedelta(days=stuck_after_days))
+        stuck = [r["id"] for r in self.db.execute(
+            "SELECT id FROM trades WHERE status NOT IN ('settled','cancelled')"
+            " AND created_at < ?", (cutoff,))]
+        audit_gaps = self.db.execute(
+            "SELECT COUNT(*) AS n FROM trades t WHERE NOT EXISTS"
+            " (SELECT 1 FROM audit_events a WHERE a.entity_type='trade'"
+            "  AND a.entity_id=t.id AND a.event_type='trade_created')"
+        ).fetchone()["n"]
+        settled_value = self.db.execute(
+            "SELECT COALESCE(SUM(total_price_cents),0) AS t FROM trades"
+            " WHERE status='settled'").fetchone()["t"]
+        return {"rfqs_by_status": counts("rfqs"),
+                "quotes_by_status": counts("quotes"),
+                "trades_by_status": counts("trades"),
+                "stuck_trade_ids": stuck,
+                "audit_gap_trades": audit_gaps,
+                "settled_value_cents": settled_value,
+                "reconciliation_ok": self.reconcile()["ok"],
+                "as_of": _iso(_now())}
+
     # -- pricing --------------------------------------------------------
     def price_mark(self, gpu_slug: str, asset_type: str = "node",
                    grade: str = "C") -> dict:
-        """Median settled-trade mark. Quotes never enter the settled mark."""
-        rows = self.db.execute(
-            "SELECT t.unit_price_cents FROM trades t"
-            " JOIN rfqs r ON r.id = t.rfq_id"
-            " JOIN quotes q ON q.id = t.accepted_quote_id"
-            " WHERE t.status='settled' AND r.gpu_slug=? AND r.asset_type=?"
-            " AND q.grade_offered=?",
-            (gpu_slug, asset_type, grade)).fetchall()
-        prices = [r["unit_price_cents"] for r in rows]
-        if not prices:
+        """Median settled-trade mark, computed in SQL. Quotes never enter."""
+        base = (" FROM trades t JOIN rfqs r ON r.id = t.rfq_id"
+                " JOIN quotes q ON q.id = t.accepted_quote_id"
+                " WHERE t.status='settled' AND r.gpu_slug=?"
+                " AND r.asset_type=? AND q.grade_offered=?")
+        params = (gpu_slug, asset_type, grade)
+        n = self.db.execute("SELECT COUNT(*) AS n" + base, params).fetchone()["n"]
+        if n == 0:
             return {"gpu_slug": gpu_slug, "asset_type": asset_type, "grade": grade,
                     "mark_cents": None, "n": 0, "confidence": "no_data",
                     "as_of": _iso(_now())}
+        # Median via ordered window: middle row, or mean of two middle rows.
+        rows = self.db.execute(
+            "SELECT t.unit_price_cents AS p" + base +
+            " ORDER BY t.unit_price_cents LIMIT ? OFFSET ?",
+            (*params, 2 - (n % 2), (n - 1) // 2)).fetchall()
+        mark = sum(r["p"] for r in rows) // len(rows)
         return {"gpu_slug": gpu_slug, "asset_type": asset_type, "grade": grade,
-                "mark_cents": int(statistics.median(prices)), "n": len(prices),
-                "confidence": "low" if len(prices) < 3 else "normal",
+                "mark_cents": int(mark), "n": n,
+                "confidence": "low" if n < 3 else "normal",
                 "as_of": _iso(_now())}

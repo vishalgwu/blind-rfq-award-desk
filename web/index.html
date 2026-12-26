@@ -74,6 +74,17 @@
   .tab.active{border-color:var(--accent2);color:var(--accent2);font-weight:700}
   footer{color:var(--muted);font-size:13px;margin-top:36px;border-top:1px solid var(--line);padding-top:16px}
   .hidden{display:none}
+  .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:16px 0}
+  .metric{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px}
+  .metric b{font-size:22px;display:block}
+  .metric small{color:var(--muted)}
+  .bar-row{display:grid;grid-template-columns:190px 1fr 110px;gap:10px;align-items:center;margin:8px 0;font-size:13px}
+  .bar-track{background:var(--panel2);border-radius:8px;height:20px;overflow:hidden}
+  .bar-fill{height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));border-radius:8px}
+  .bar-fill.demo{background:linear-gradient(90deg,var(--warn),#ff8a5c)}
+  ol.guide{margin:8px 0;padding-left:22px;color:var(--muted)}
+  ol.guide b{color:var(--text)}
+  @media(max-width:640px){.bar-row{grid-template-columns:120px 1fr 84px}}
   @media(max-width:640px){h1{font-size:24px} th,td{padding:8px 5px;font-size:13px}}
 </style>
 </head>
@@ -97,6 +108,25 @@
     and accepting one quote creates a binding trade that is tracked to
     settlement. The price mark comes from settled trades only: a quote is an
     opinion, a settled trade is a receipt.</p>
+
+  <div class="metrics" aria-label="Key metrics">
+    <div class="metric"><b>3 roles, 0 logins</b><small>Buyer, Dealer and Market views open instantly for review.</small></div>
+    <div class="metric"><b>$852,000</b><small>Demo binding award: 4 nodes at $213,000 landed, stored as 85,200,000 cents.</small></div>
+    <div class="metric"><b>Exactly 1 winner</b><small>Atomic award; a second acceptance is blocked by construction.</small></div>
+    <div class="metric"><b>Cited real data</b><small>Public reference values and asks, source and date on every number.</small></div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0">60-second guided demo</h3>
+    <ol class="guide">
+      <li><b>Buyer:</b> notice the cheapest quote ($205,000) is flagged non-compliant — 90-day lead, no warranty.</li>
+      <li><b>Tick the binding acknowledgement</b> and accept Dealer B ($213,000, compliant). Try accepting another quote: it is blocked.</li>
+      <li><b>Advance settlement</b> step by step to Settled. Steps cannot be skipped.</li>
+      <li><b>Market view:</b> the settled-trade mark appears (n=1, low confidence), separated from cited real data.</li>
+      <li><b>Dealer:</b> confirm no rival price, rank, or buyer street address is visible.</li>
+    </ol>
+    <button class="btn" id="guideBtn" type="button">Start guided demo as Buyer</button>
+  </div>
 
   <h2>Choose your role</h2>
   <div class="roles" role="tablist" aria-label="Choose role">
@@ -166,6 +196,13 @@ var REAL_RENTAL = [
   {gpu:"H200 SXM5", median:"$5.40 / GPU-hour", providers:19},
   {gpu:"B200", median:"$9.29 / GPU-hour", providers:13},
   {gpu:"B300", median:"$10.55 / GPU-hour", providers:14}
+];
+var HARDWARE_SPECS = [
+  {gpu:"A100 80GB SXM4", memory:"80 GB HBM2e", nvlink:"NVLink 3rd-gen, 600 GB/s", tdp:"400 W", url:"https://www.nvidia.com/en-us/data-center/a100"},
+  {gpu:"H100 SXM5", memory:"80 GB HBM3", nvlink:"NVLink 4th-gen, 900 GB/s", tdp:"up to 700 W", url:"https://www.nvidia.com/en-us/data-center/h100.html"},
+  {gpu:"H200 SXM", memory:"141 GB HBM3e", nvlink:"NVLink 900 GB/s", tdp:"up to 700 W", url:"https://www.nvidia.com/en-gb/data-center/h200"},
+  {gpu:"B200 SXM6 (HGX)", memory:"180 GB HBM3e / GPU", nvlink:"NVLink 5th-gen, 1.8 TB/s / GPU", tdp:"up to 1,000 W / GPU", url:"https://docs.nvidia.com/reference-architectures/hgx-ai-factory/components"},
+  {gpu:"GB200 NVL72 rack", memory:"72 GPUs, one NVLink domain", nvlink:"130 TB/s rack NVLink", tdp:"120 kW designed rack power, liquid-cooled", url:"https://developer.nvidia.com/blog/nvidia-gb200-nvl72-delivers-trillion-parameter-llm-training-and-real-time-inference"}
 ];
 var RENTAL_SOURCE = "gpucompare.com price index, list-price medians checked 2026-12-26 07:40 UTC";
 var RENTAL_URL = "https://gpucompare.com/price-index";
@@ -411,6 +448,41 @@ function dealerView(){
     body + '</div>' + (S.trade && S.trade.dealer===S.dealerTab ? tradeCard() : "") + auditCard();
 }
 
+function chartCard(){
+  var dm = demoMark();
+  var rowsData = REAL_MARKS.map(function(m){
+    return {label:m.sku.split(" — ")[0] + " used", cents:m.priceCents, demo:false}; });
+  if (dm.markCents !== null)
+    rowsData.push({label:"H100 settled mark (demo)", cents:dm.markCents, demo:true});
+  var max = Math.max.apply(null, rowsData.map(function(r){ return r.cents; }));
+  var bars = rowsData.map(function(r){
+    return '<div class="bar-row"><span>' + esc(r.label) + '</span>' +
+      '<div class="bar-track"><div class="bar-fill' + (r.demo ? " demo" : "") +
+      '" style="width:' + Math.max(4, Math.round(r.cents / max * 100)) + '%"></div></div>' +
+      '<b>' + fmt(r.cents) + '</b></div>';
+  }).join("");
+  return '<div class="card"><h3 style="margin-top:0">Price index view — 8-GPU node values ' +
+    '<span class="badge b-real">Real public data</span>' +
+    (dm.markCents !== null ? ' <span class="badge b-demo">Demo settled mark</span>' : '') + '</h3>' +
+    '<p class="muted">Reference values from the cited source below. The demo settled-trade ' +
+    'mark, once a demo trade settles, is drawn separately and never mixed into real data.</p>' +
+    bars + '</div>';
+}
+function hardwareCard(){
+  var rows = HARDWARE_SPECS.map(function(h){
+    return '<tr><td><b>' + esc(h.gpu) + '</b></td><td>' + esc(h.memory) + '</td><td>' +
+      esc(h.nvlink) + '</td><td>' + esc(h.tdp) + '</td><td><a href="' + esc(h.url) +
+      '" target="_blank" rel="noopener">vendor source</a></td></tr>';
+  }).join("");
+  return '<div class="card"><h3 style="margin-top:0">Hardware reference — why configuration is validated ' +
+    '<span class="badge b-real">Real public data</span></h3>' +
+    '<p class="muted">Form factor changes the specification: an NVL72 is a 72-GPU rack-scale ' +
+    'NVLink domain, not an 8-GPU node, and power/cooling is a hard facility constraint. ' +
+    'The RFQ validator rejects form-factor and GPU-memory claims that contradict this catalog.</p>' +
+    '<div style="overflow-x:auto"><table><thead><tr><th>GPU / system</th><th>Memory</th>' +
+    '<th>Interconnect</th><th>Power</th><th>Source</th></tr></thead><tbody>' + rows +
+    '</tbody></table></div></div>';
+}
 function marketView(){
   var markRows = REAL_MARKS.map(function(m){
     return '<tr><td>' + esc(m.sku) + '</td><td>' + esc(m.condition) + '</td><td><b>' +
@@ -432,7 +504,8 @@ function marketView(){
       m.providers + ' providers</td></tr>';
   }).join("");
   var dm = demoMark();
-  return '<div class="card"><h3 style="margin-top:0">Public hardware reference values ' +
+  return chartCard() + hardwareCard() +
+    '<div class="card"><h3 style="margin-top:0">Public hardware reference values ' +
     '<span class="badge b-real">Real public data</span></h3>' +
     '<p class="muted">Appraisal/reference values from the named source and date — not live quotes. ' +
     'Different sources disagree; that is exactly why a settled-trade mark matters.</p>' +
@@ -520,6 +593,12 @@ if (typeof document !== "undefined"){
   document.getElementById("resetBtn").addEventListener("click", function(){
     var role = S.role; S = seedState(); S.role = role; render();
     toast("Demo reset to the seeded scenario.");
+  });
+  var guide = document.getElementById("guideBtn");
+  if (guide) guide.addEventListener("click", function(){
+    S.role = "buyer"; render();
+    document.getElementById("view").scrollIntoView({behavior:"smooth", block:"start"});
+    toast("Guided demo: compare the quotes, tick the binding acknowledgement, accept Dealer B.");
   });
   render();
 }

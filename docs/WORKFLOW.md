@@ -70,6 +70,19 @@ service at zero cost.
 | 4.4 | README: STAR, live-demo section, role choice, real-vs-demo honesty | Agent | `README.md` | a first-time reader can run demo + tests + open link | ✅ Done 2026-12-26 |
 | 4.5 | Final verification: tests, demo, web logic, wording scan | Agent | verification log | all green, scan clean | ✅ Done 2026-12-26 — 10/10 tests, demo OK, web logic checks pass, local serve HTTP 200, wording scan clean |
 
+## Phase 6 — Depth: ledger, pipeline, tooling, operability
+
+| # | Step | Output | Done-check | Status |
+|---|------|--------|------------|--------|
+| 6.1 | Explicit SQL schema as single source; analytical SQL in code (median mark, balances, reconciliation, metrics) | `src/schema.sql` | core + pipeline load it; tests pass | ✅ Done 2026-12-26 |
+| 6.2 | Double-entry settlement ledger + escrow reconciliation | `ledger_entries`, `reconcile()` | journals balance; cancel-refund reconciles; tests pass | ✅ Done 2026-12-26 |
+| 6.3 | Market-data pipeline: validate → idempotent load → disagreement report | `src/pipeline.py`, `src/market_seed.json` | rerun inserts 0; bad batch refused atomically | ✅ Done 2026-12-26 |
+| 6.4 | Concurrency proof: threaded double-award, exactly one trade | `tests/test_hardening.py` | 21 tests pass | ✅ Done 2026-12-26 |
+| 6.5 | Internal tool: messy text → validated draft, human binds | `src/rfq_cli.py` | no invented fields; submit needs human ack | ✅ Done 2026-12-26 (LLM adapter is a labelled stub) |
+| 6.6 | Monitoring: /health, /metrics, structured logs, runbook | `src/app.py`, `docs/RUNBOOK.md` | health runs reconciliation | ✅ Done 2026-12-26 |
+| 6.7 | Cited hardware catalog + form-factor/memory validation; Market-view chart, hardware table, 60-second guided demo, key metrics | `ASSET_CATALOG`, `web/index.html` | JS check + Node assertions + local serve 200 | ✅ Done 2026-12-26 |
+| 6.8 | Requirements coverage map + ADRs; docs re-checked against code | `docs/REQUIREMENTS_COVERAGE.md`, `docs/adr/` | every claim points at a file/test | ✅ Done 2026-12-26 |
+
 ## Phase 5 — Handoff
 
 | # | Step | Owner | Output | Done-check |
