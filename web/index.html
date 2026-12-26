@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
+<meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
+<style>
+  :root{
+    --bg:#0b1220; --panel:#111a2e; --panel2:#16223c; --line:#24345a;
+    --text:#e8eefc; --muted:#9db0d6; --accent:#4f8cff; --accent2:#22c7a9;
+    --warn:#ffb454; --bad:#ff6b7a; --good:#3ddc97; --radius:14px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    background:linear-gradient(180deg,#0b1220 0%,#0d1730 60%,#0b1220 100%);color:var(--text);line-height:1.5}
+  a{color:var(--accent)}
+  .wrap{max-width:1080px;margin:0 auto;padding:20px 16px 64px}
+  header.top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px 0 6px}
+  .brand{font-weight:800;font-size:20px;letter-spacing:.2px}
+  .brand span{color:var(--accent2)}
+  .tag{color:var(--muted);font-size:13px}
+  h1{font-size:30px;line-height:1.2;margin:22px 0 8px}
+  h2{font-size:20px;margin:26px 0 10px}
+  h3{font-size:16px;margin:18px 0 8px}
+  p.lead{color:var(--muted);max-width:760px;margin:0 0 18px}
+  .roles{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin:18px 0}
+  .role{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:18px;cursor:pointer;text-align:left;color:var(--text);width:100%}
+  .role:hover{border-color:var(--accent)}
+  .role.active{border-color:var(--accent2);background:var(--panel2)}
+  .role b{font-size:17px;display:block;margin-bottom:6px}
+  .role small{color:var(--muted);font-size:13px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin:14px 0}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+  .kv{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .kv small{display:block;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.6px}
+  .kv b{font-size:16px}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th,td{padding:10px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+  th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.6px}
+  .badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700}
+  .b-good{background:rgba(61,220,151,.15);color:var(--good)}
+  .b-bad{background:rgba(255,107,122,.15);color:var(--bad)}
+  .b-warn{background:rgba(255,180,84,.15);color:var(--warn)}
+  .b-info{background:rgba(79,140,255,.16);color:var(--accent)}
+  .b-demo{background:rgba(255,180,84,.15);color:var(--warn)}
+  .b-real{background:rgba(34,199,169,.16);color:var(--accent2)}
+  button.btn{background:var(--accent);color:#fff;border:0;border-radius:10px;padding:10px 16px;
+    font-weight:700;cursor:pointer;font-size:14px}
+  button.btn:hover{filter:brightness(1.1)}
+  button.btn.secondary{background:transparent;border:1px solid var(--line);color:var(--text)}
+  button.btn:disabled{opacity:.45;cursor:not-allowed}
+  .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+  .muted{color:var(--muted);font-size:13px}
+  .steps{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+  .step{padding:6px 11px;border-radius:999px;border:1px solid var(--line);font-size:13px;color:var(--muted)}
+  .step.done{border-color:var(--accent2);color:var(--accent2)}
+  .step.now{border-color:var(--accent);color:#fff;background:rgba(79,140,255,.18);font-weight:700}
+  ul.timeline{list-style:none;margin:0;padding:0}
+  ul.timeline li{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+  ul.timeline li:last-child{border-bottom:0}
+  .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:22px;max-width:92vw;
+    background:#1b2a4a;border:1px solid var(--accent);color:var(--text);border-radius:12px;
+    padding:12px 16px;font-size:14px;display:none;z-index:50;box-shadow:0 10px 40px rgba(0,0,0,.5)}
+  .toast.err{border-color:var(--bad)}
+  label{font-size:13px;color:var(--muted);display:block;margin-bottom:4px}
+  input,select{background:var(--panel2);border:1px solid var(--line);color:var(--text);
+    border-radius:9px;padding:9px 11px;font-size:14px;width:100%}
+  .formgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:12px 0}
+  .tabs{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+  .tab{background:transparent;border:1px solid var(--line);color:var(--text);border-radius:999px;
+    padding:7px 14px;cursor:pointer;font-size:14px}
+  .tab.active{border-color:var(--accent2);color:var(--accent2);font-weight:700}
+  footer{color:var(--muted);font-size:13px;margin-top:36px;border-top:1px solid var(--line);padding-top:16px}
+  .hidden{display:none}
+  @media(max-width:640px){h1{font-size:24px} th,td{padding:8px 5px;font-size:13px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <div class="brand">Blind RFQ <span>Award Desk</span></div>
+      <div class="tag">Market infrastructure for AI hardware</div>
+    </div>
+    <div class="row">
+      <span class="badge b-demo">Interactive demo — no login needed</span>
+      <button class="btn secondary" id="resetBtn" type="button">Reset demo</button>
+    </div>
+  </header>
+
+  <h1>One RFQ. Blind firm quotes. Exactly one binding award.</h1>
+  <p class="lead">A verified buyer posts a single request for quote for GPU hardware.
+    Verified dealers answer blind — no dealer sees a rival's price. Quotes are
+    normalised to a comparable landed cost, non-compliant quotes are flagged,
+    and accepting one quote creates a binding trade that is tracked to
+    settlement. The price mark comes from settled trades only: a quote is an
+    opinion, a settled trade is a receipt.</p>
+
+  <h2>Choose your role</h2>
+  <div class="roles" role="tablist" aria-label="Choose role">
+    <button class="role" id="role-buyer" type="button">
+      <b>Buyer</b>
+      <small>Post the RFQ, compare blind quotes on landed cost, award exactly one.</small>
+    </button>
+    <button class="role" id="role-dealer" type="button">
+      <b>Dealer</b>
+      <small>See the RFQ (delivery state only) and your own quote — never a rival's.</small>
+    </button>
+    <button class="role" id="role-market" type="button">
+      <b>Market view</b>
+      <small>Public price marks with sources, the settled-trade mark, and the audit record.</small>
+    </button>
+  </div>
+
+  <div id="view"></div>
+
+  <footer>
+    <p><span class="badge b-real">Real public mark</span> = published market data, source and date shown.
+       <span class="badge b-demo">Demo</span> = seeded scenario data created for this walkthrough; it is not a real quote or trade.</p>
+    <p>Money is handled in integer cents in the logic and displayed in dollars.
+       The same invariants are enforced by the Python core and its test suite in the project repository.</p>
+  </footer>
+</div>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+"use strict";
+/* ------------------------------------------------------------------ */
+/* Data. REAL_MARKS: published public marks, verified against source.  */
+/* Demo quotes/trades are seeded scenario data and labelled as such.   */
+/* ------------------------------------------------------------------ */
+/* Verified 2026-12-26 against the source pages below; see docs/DATA_SOURCES.md.
+   Values are appraisal/reference values, not live quotes. */
+var REAL_MARKS = [
+  {sku:"A100 80GB SXM4 — 8-GPU HGX node", condition:"Used", priceCents:9520000,
+   source:"American Compute, Oct 2026 Rack Report (data through Aug 2026)",
+   url:"https://www.amcompute.com/appraisals/a100"},
+  {sku:"H100 SXM5 — 8-GPU HGX node", condition:"Used", priceCents:19500000,
+   source:"American Compute, Oct 2026 Rack Report (data through Aug 2026)",
+   url:"https://www.amcompute.com/appraisals/h100"},
+  {sku:"H200 SXM5 — 8-GPU HGX node", condition:"Used", priceCents:34850000,
+   source:"American Compute, Oct 2026 Rack Report (data through Aug 2026), limited sample",
+   url:"https://www.amcompute.com/appraisals/h200"}
+];
+var REAL_RANGES = [
+  {sku:"B200 — 8-GPU HGX node", condition:"New", display:"$360,000–$470,000 (indicative range)",
+   source:"American Compute, Oct 2026 Rack Report (data through Aug 2026)",
+   url:"https://www.amcompute.com/appraisals/b200"},
+  {sku:"B300 — 8-GPU HGX node", condition:"New", display:"$400,000–$450,000 volume / $490,000–$520,000 single-unit (indicative)",
+   source:"American Compute, Oct 2026 Rack Report (data through Aug 2026)",
+   url:"https://www.amcompute.com/appraisals/b300"}
+];
+var REAL_ASKS = [
+  {label:"H100 8-GPU server — median seller ask, new", display:"$215,000 (range $183,000–$299,000)",
+   source:"FastGPU listings read 2026-12-25/26; asking prices, tax & shipping extra",
+   url:"https://fastgpu.co/gpu-server-prices/h100-sxm"},
+  {label:"H100 8-GPU server — median seller ask, used", display:"$196,000 (range $163,000–$215,000)",
+   source:"FastGPU listings read 2026-12-25/26; asking prices, tax & shipping extra",
+   url:"https://fastgpu.co/gpu-server-prices/h100-sxm"}
+];
+var REAL_RENTAL = [
+  {gpu:"A100 80GB SXM4", median:"$2.24 / GPU-hour", providers:16},
+  {gpu:"H100 SXM5", median:"$4.48 / GPU-hour", providers:24},
+  {gpu:"H200 SXM5", median:"$5.40 / GPU-hour", providers:19},
+  {gpu:"B200", median:"$9.29 / GPU-hour", providers:13},
+  {gpu:"B300", median:"$10.55 / GPU-hour", providers:14}
+];
+var RENTAL_SOURCE = "gpucompare.com price index, list-price medians checked 2026-12-26 07:40 UTC";
+var RENTAL_URL = "https://gpucompare.com/price-index";
+
+var GRADES = {A:3, B:2, C:1};
+var SETTLEMENT_ORDER = ["confirmed","payment_secured","shipped","delivered",
+  "inspection_passed","settled"];
+var SETTLEMENT_LABELS = {confirmed:"Confirmed", payment_secured:"Payment secured",
+  shipped:"Shipped", delivered:"Delivered", inspection_passed:"Inspection passed",
+  inspection_failed:"Inspection failed", settled:"Settled", disputed:"Disputed",
+  cancelled:"Cancelled"};
+var LEGAL_NEXT = {
+  confirmed:["payment_secured","cancelled"],
+  payment_secured:["shipped","cancelled","disputed"],
+  shipped:["delivered","disputed"],
+  delivered:["inspection_passed","inspection_failed","disputed"],
+  inspection_passed:["settled","disputed"],
+  inspection_failed:["disputed","cancelled"],
+  disputed:["cancelled","settled"],
+  settled:[], cancelled:[]
+};
+
+function fmt(cents){
+  return "$" + (cents/100).toLocaleString("en-US",{maximumFractionDigits:0});
+}
+function nowIso(){ return new Date().toISOString(); }
+
+function seedState(){
+  return {
+    role: null,
+    dealerTab: "dealer-a",
+    rfq: {
+      id:"rfq-demo-1", buyer:"Northwind AI (demo buyer)", status:"open",
+      asset:"8-GPU node", gpu:"H100 SXM5", quantity:4,
+      gradeMinimum:"C", warrantyMinMonths:12, maxLeadDays:45,
+      deliveryState:"TX", deliveryCity:"Dallas", deliveryStreet:"1 Example Way",
+      config:{system_memory_gb:2048, nic_speed_gbps:400}, exactAxes:["nic_speed_gbps"]
+    },
+    quotes: [
+      {id:"q-a", dealer:"dealer-a", dealerName:"Dealer A", unitCents:20500000,
+       shippingCents:0, quantityOffered:4, grade:"C", leadDays:90, warrantyMonths:0,
+       config:{system_memory_gb:2048, nic_speed_gbps:400}, status:"submitted"},
+      {id:"q-b", dealer:"dealer-b", dealerName:"Dealer B", unitCents:21300000,
+       shippingCents:0, quantityOffered:4, grade:"C", leadDays:30, warrantyMonths:12,
+       config:{system_memory_gb:2048, nic_speed_gbps:400}, status:"submitted"},
+      {id:"q-c", dealer:"dealer-c", dealerName:"Dealer C", unitCents:21800000,
+       shippingCents:0, quantityOffered:4, grade:"B", leadDays:20, warrantyMonths:12,
+       config:{system_memory_gb:2048, nic_speed_gbps:400}, status:"submitted"}
+    ],
+    trade: null,
+    settledDemoObservations: [],   /* cents, settled demo trades only */
+    audit: [
+      {at:nowIso(), actor:"Buyer", event:"RFQ created — 4 × H100 SXM5 8-GPU nodes, grade C minimum, 12-month warranty floor, max 45-day lead, delivery TX"},
+      {at:nowIso(), actor:"Dealer A", event:"Blind firm quote submitted"},
+      {at:nowIso(), actor:"Dealer B", event:"Blind firm quote submitted"},
+      {at:nowIso(), actor:"Dealer C", event:"Blind firm quote submitted"}
+    ]
+  };
+}
+var S = seedState();
+
+/* ---- domain logic (mirrors src/rfq_desk.py invariants) ---- */
+function quoteView(rfq, q){
+  var reasons = [];
+  if (GRADES[q.grade] < GRADES[rfq.gradeMinimum]) reasons.push("grade below minimum");
+  if (rfq.maxLeadDays && q.leadDays > rfq.maxLeadDays) reasons.push("lead time exceeds maximum");
+  if (q.warrantyMonths < rfq.warrantyMinMonths) reasons.push("warranty below minimum");
+  if (q.quantityOffered < rfq.quantity) reasons.push("quantity below requested");
+  Object.keys(rfq.config).forEach(function(axis){
+    var need = rfq.config[axis], got = q.config[axis];
+    if (got === undefined) reasons.push("missing config " + axis);
+    else if (rfq.exactAxes.indexOf(axis) >= 0 && got !== need)
+      reasons.push(axis + " must be exactly " + need);
+    else if (typeof need === "number" && got < need)
+      reasons.push(axis + " below minimum " + need);
+  });
+  var landedUnit = q.unitCents + Math.floor(q.shippingCents / Math.max(q.quantityOffered,1));
+  return {quote:q, reasons:reasons, compliant:reasons.length===0,
+          landedUnitCents:landedUnit, landedTotalCents:landedUnit * rfq.quantity};
+}
+function rankedQuotes(){
+  return S.quotes.map(function(q){ return quoteView(S.rfq,q); })
+    .sort(function(a,b){
+      if (a.compliant !== b.compliant) return a.compliant ? -1 : 1;
+      return a.landedUnitCents - b.landedUnitCents;
+    });
+}
+function acceptQuote(quoteId, bindingAck){
+  if (!bindingAck) return {error:"Binding acknowledgement is required: acceptance creates a binding trade."};
+  if (S.rfq.status !== "open")
+    return {error:"This RFQ is already " + S.rfq.status + ". Exactly one award is possible — a second award is blocked."};
+  var q = S.quotes.filter(function(x){return x.id===quoteId;})[0];
+  if (!q) return {error:"Quote not found on this RFQ."};
+  if (q.status !== "submitted") return {error:"Quote is " + q.status + "."};
+  var v = quoteView(S.rfq, q);
+  if (!v.compliant) return {error:"Quote is non-compliant: " + v.reasons.join(", ") + ". It cannot win."};
+  q.status = "accepted";
+  S.quotes.forEach(function(x){ if (x.id!==q.id && x.status==="submitted") x.status="rejected"; });
+  S.rfq.status = "awarded";
+  S.trade = {id:"trade-demo-1", dealer:q.dealer, dealerName:q.dealerName,
+    unitCents:v.landedUnitCents, quantity:S.rfq.quantity,
+    totalCents:v.landedTotalCents, status:"confirmed"};
+  S.audit.push({at:nowIso(), actor:"Buyer", event:"Quote accepted from " + q.dealerName +
+    " — binding trade created, total " + fmt(v.landedTotalCents) + " (" + v.landedTotalCents + " cents)"});
+  S.audit.push({at:nowIso(), actor:"System", event:"All other quotes rejected; RFQ awarded"});
+  return {ok:true, trade:S.trade};
+}
+function transitionTrade(to){
+  if (!S.trade) return {error:"No trade yet."};
+  var allowed = LEGAL_NEXT[S.trade.status] || [];
+  if (allowed.indexOf(to) < 0)
+    return {error:"Illegal transition " + S.trade.status + " → " + to + ". Settlement steps cannot be skipped."};
+  var from = S.trade.status;
+  S.trade.status = to;
+  S.audit.push({at:nowIso(), actor:"Operations", event:"Settlement: " +
+    SETTLEMENT_LABELS[from] + " → " + SETTLEMENT_LABELS[to]});
+  if (to === "settled"){
+    S.settledDemoObservations.push(S.trade.unitCents);
+    S.audit.push({at:nowIso(), actor:"System",
+      event:"Settled trade emitted one anonymised price observation (no counterparty named)"});
+  }
+  return {ok:true};
+}
+function demoMark(){
+  var p = S.settledDemoObservations.slice().sort(function(a,b){return a-b;});
+  if (!p.length) return {markCents:null, n:0, confidence:"no data"};
+  var mid = Math.floor(p.length/2);
+  var median = p.length % 2 ? p[mid] : Math.round((p[mid-1]+p[mid])/2);
+  return {markCents:median, n:p.length, confidence:p.length<3 ? "low" : "normal"};
+}
+
+/* ---- rendering (browser only) ---- */
+function esc(s){ return String(s).replace(/[&<>"']/g, function(c){
+  return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
+function toast(msg, isErr){
+  var t = document.getElementById("toast");
+  t.textContent = msg; t.className = "toast" + (isErr ? " err" : "");
+  t.style.display = "block";
+  setTimeout(function(){ t.style.display = "none"; }, 5200);
+}
+function rfqCard(showPrivate){
+  var r = S.rfq;
+  return '<div class="card"><div class="row"><h3 style="margin:0">RFQ ' + esc(r.id) +
+    '</h3><span class="badge b-demo">Demo scenario</span>' +
+    '<span class="badge ' + (r.status==="open" ? "b-info" : "b-warn") + '">' + esc(r.status) + '</span></div>' +
+    '<div class="grid" style="margin-top:12px">' +
+    kv("Asset", r.quantity + " × " + r.gpu + " " + r.asset) +
+    kv("Grade minimum", r.gradeMinimum + " (A new · B refurbished · C used)") +
+    kv("Warranty floor", r.warrantyMinMonths + " months") +
+    kv("Max lead time", r.maxLeadDays + " days") +
+    kv("Delivery", showPrivate ? (r.deliveryCity + ", " + r.deliveryState + " — " + r.deliveryStreet)
+                               : (r.deliveryState + " (city/street hidden until award)")) +
+    kv("Config", "RAM ≥ " + r.config.system_memory_gb + " GB · NIC exactly " + r.config.nic_speed_gbps + " Gbps") +
+    '</div></div>';
+}
+function kv(k,v){ return '<div class="kv"><small>' + esc(k) + '</small><b>' + esc(v) + '</b></div>'; }
+
+function tradeCard(){
+  if (!S.trade) return "";
+  var t = S.trade;
+  var steps = SETTLEMENT_ORDER.map(function(s){
+    var idx = SETTLEMENT_ORDER.indexOf(s), cur = SETTLEMENT_ORDER.indexOf(t.status);
+    var cls = t.status===s ? "now" : (cur>idx ? "done" : "");
+    return '<span class="step ' + cls + '">' + SETTLEMENT_LABELS[s] + '</span>';
+  }).join("");
+  var next = (LEGAL_NEXT[t.status]||[]).map(function(n){
+    return '<button class="btn secondary" data-transition="' + n + '" type="button">Advance: ' +
+      SETTLEMENT_LABELS[n] + '</button>';
+  }).join(" ");
+  return '<div class="card"><h3 style="margin-top:0">Binding trade <span class="badge b-demo">Demo</span></h3>' +
+    '<div class="grid">' + kv("Winner", t.dealerName) +
+    kv("Landed unit price", fmt(t.unitCents) + " / node") +
+    kv("Quantity", t.quantity + " nodes") +
+    kv("Total", fmt(t.totalCents) + "  (" + t.totalCents.toLocaleString() + " cents)") +
+    kv("Settlement status", SETTLEMENT_LABELS[t.status]) + '</div>' +
+    '<div class="steps">' + steps + '</div>' +
+    (next ? '<div class="row">' + next + '</div><p class="muted">Settlement is advanced by Operations in production; here you can step it through. Illegal jumps are rejected.</p>'
+          : '<p class="muted">Trade is ' + esc(t.status) + ' — no further transitions.</p>') +
+    '</div>';
+}
+function auditCard(){
+  var items = S.audit.map(function(a){
+    return '<li><span class="muted">' + esc(a.at.slice(0,19).replace("T"," ")) + ' UTC</span> · <b>' +
+      esc(a.actor) + '</b> — ' + esc(a.event) + '</li>';
+  }).join("");
+  return '<div class="card"><h3 style="margin-top:0">Audit timeline (append-only)</h3>' +
+    '<ul class="timeline">' + items + '</ul></div>';
+}
+
+function buyerView(){
+  var rows = rankedQuotes().map(function(v){
+    var q = v.quote;
+    var badge = v.compliant ? '<span class="badge b-good">Compliant</span>'
+      : '<span class="badge b-bad">Non-compliant</span><div class="muted">' + esc(v.reasons.join("; ")) + '</div>';
+    var status = q.status!=="submitted" ? ' <span class="badge b-warn">' + esc(q.status) + '</span>' : "";
+    return '<tr><td><b>' + esc(q.dealerName) + '</b>' + status + '</td>' +
+      '<td>' + fmt(q.unitCents) + '</td><td><b>' + fmt(v.landedUnitCents) + '</b></td>' +
+      '<td>' + fmt(v.landedTotalCents) + '</td>' +
+      '<td>Grade ' + esc(q.grade) + ' · ' + q.leadDays + 'd lead · ' + q.warrantyMonths + ' mo warranty</td>' +
+      '<td>' + badge + '</td>' +
+      '<td><button class="btn" data-accept="' + q.id + '" type="button">Accept</button></td></tr>';
+  }).join("");
+  return rfqCard(true) +
+    '<div class="card"><h3 style="margin-top:0">Blind quotes, ranked by landed cost ' +
+    '<span class="badge b-demo">Demo quotes</span></h3>' +
+    '<p class="muted">Cheapest headline does not win if it breaks the RFQ terms. ' +
+    'Accepting requires the binding acknowledgement and can happen exactly once.</p>' +
+    '<div style="overflow-x:auto"><table><thead><tr><th>Dealer</th><th>Unit price</th>' +
+    '<th>Landed / node</th><th>Landed total</th><th>Terms</th><th>Compliance</th><th></th></tr></thead>' +
+    '<tbody>' + rows + '</tbody></table></div>' +
+    '<label style="margin-top:14px"><input type="checkbox" id="bindingAck" style="width:auto"> ' +
+    'I understand acceptance creates a <b>binding trade</b> at the landed total.</label></div>' +
+    tradeCard() + auditCard();
+}
+
+function dealerView(){
+  var tabs = ["dealer-a","dealer-b","dealer-c"].map(function(d){
+    var name = "Dealer " + d.slice(-1).toUpperCase();
+    return '<button class="tab' + (S.dealerTab===d ? " active" : "") + '" data-dealer="' + d +
+      '" type="button">' + name + '</button>';
+  }).join("");
+  var mine = S.quotes.filter(function(q){ return q.dealer===S.dealerTab; });
+  var body;
+  if (!mine.length){
+    body = '<p class="muted">You have not quoted on this RFQ yet.</p>' +
+      '<div class="formgrid">' +
+      '<div><label>Unit price per node (USD)</label><input id="dq-price" type="number" min="1" placeholder="213000"></div>' +
+      '<div><label>Lead time (days)</label><input id="dq-lead" type="number" min="1" value="30"></div>' +
+      '<div><label>Warranty (months)</label><input id="dq-warranty" type="number" min="0" value="12"></div>' +
+      '<div><label>Grade offered</label><select id="dq-grade"><option>C</option><option>B</option><option>A</option></select></div>' +
+      '</div><button class="btn" id="dq-submit" type="button">Submit blind firm quote</button>';
+  } else {
+    var q = mine[0], v = quoteView(S.rfq, q);
+    body = '<div class="grid">' + kv("Your unit price", fmt(q.unitCents) + " / node") +
+      kv("Your landed price", fmt(v.landedUnitCents) + " / node") +
+      kv("Your terms", "Grade " + q.grade + " · " + q.leadDays + "d · " + q.warrantyMonths + " mo") +
+      kv("Quote status", q.status) + '</div>' +
+      '<p class="muted">Blind market: you cannot see any other dealer price, identity in the ranking, or your rank. ' +
+      'One quote per dealer per RFQ.</p>';
+  }
+  return '<div class="tabs">' + tabs + '</div>' + rfqCard(false) +
+    '<div class="card"><h3 style="margin-top:0">Your quote <span class="badge b-demo">Demo</span></h3>' +
+    body + '</div>' + (S.trade && S.trade.dealer===S.dealerTab ? tradeCard() : "") + auditCard();
+}
+
+function marketView(){
+  var markRows = REAL_MARKS.map(function(m){
+    return '<tr><td>' + esc(m.sku) + '</td><td>' + esc(m.condition) + '</td><td><b>' +
+      fmt(m.priceCents) + '</b></td><td class="muted">' + esc(m.source) +
+      ' · <a href="' + esc(m.url) + '" target="_blank" rel="noopener">source</a></td></tr>';
+  }).join("");
+  var rangeRows = REAL_RANGES.map(function(m){
+    return '<tr><td>' + esc(m.sku) + '</td><td>' + esc(m.condition) + '</td><td><b>' +
+      esc(m.display) + '</b></td><td class="muted">' + esc(m.source) +
+      ' · <a href="' + esc(m.url) + '" target="_blank" rel="noopener">source</a></td></tr>';
+  }).join("");
+  var askRows = REAL_ASKS.map(function(m){
+    return '<tr><td colspan="2">' + esc(m.label) + '</td><td><b>' + esc(m.display) +
+      '</b></td><td class="muted">' + esc(m.source) + ' · <a href="' + esc(m.url) +
+      '" target="_blank" rel="noopener">source</a></td></tr>';
+  }).join("");
+  var rentalRows = REAL_RENTAL.map(function(m){
+    return '<tr><td>' + esc(m.gpu) + '</td><td><b>' + esc(m.median) + '</b></td><td>' +
+      m.providers + ' providers</td></tr>';
+  }).join("");
+  var dm = demoMark();
+  return '<div class="card"><h3 style="margin-top:0">Public hardware reference values ' +
+    '<span class="badge b-real">Real public data</span></h3>' +
+    '<p class="muted">Appraisal/reference values from the named source and date — not live quotes. ' +
+    'Different sources disagree; that is exactly why a settled-trade mark matters.</p>' +
+    '<div style="overflow-x:auto"><table><thead><tr><th>Configuration</th><th>Condition</th>' +
+    '<th>Reference value</th><th>Source</th></tr></thead><tbody>' +
+    markRows + rangeRows + askRows + '</tbody></table></div></div>' +
+    '<div class="card"><h3 style="margin-top:0">Rental list-price medians ' +
+    '<span class="badge b-real">Real public data</span></h3>' +
+    '<p class="muted">' + esc(RENTAL_SOURCE) + ' · <a href="' + esc(RENTAL_URL) +
+    '" target="_blank" rel="noopener">source</a>. Rental list prices — not hardware values, not executed trades.</p>' +
+    '<div style="overflow-x:auto"><table><thead><tr><th>GPU</th><th>Median list price</th>' +
+    '<th>Basis</th></tr></thead><tbody>' + rentalRows + '</tbody></table></div></div>' +
+    '<div class="card"><h3 style="margin-top:0">Settled-trade price mark — H100 SXM5 node, grade C ' +
+    '<span class="badge b-demo">Demo</span></h3>' +
+    (dm.markCents === null
+      ? '<p class="muted">No settled demo trade yet (n=0, confidence: no data). Award a quote as Buyer and step settlement to “Settled” — only then does a mark appear. Quotes never enter the mark.</p>'
+      : '<div class="grid">' + kv("Mark (median settled)", fmt(dm.markCents) + " / node") +
+        kv("Observations (n)", String(dm.n)) + kv("Confidence", dm.confidence) +
+        kv("Counterparties", "never shown") + '</div>') +
+    '</div>' + auditCard();
+}
+
+function render(){
+  ["buyer","dealer","market"].forEach(function(r){
+    document.getElementById("role-" + r).className =
+      "role" + (S.role===r ? " active" : "");
+  });
+  var view = document.getElementById("view");
+  if (!S.role){
+    view.innerHTML = '<div class="card"><p style="margin:0">Pick a role above to enter the desk. ' +
+      'Suggested 2-minute path: <b>Buyer</b> → compare quotes → tick the binding acknowledgement → ' +
+      'accept Dealer B → advance settlement to Settled → <b>Market view</b> to see the mark. ' +
+      'Then try <b>Dealer</b> and confirm no rival price is visible.</p></div>';
+    return;
+  }
+  view.innerHTML = S.role==="buyer" ? buyerView()
+                 : S.role==="dealer" ? dealerView() : marketView();
+  bindViewEvents();
+}
+function bindViewEvents(){
+  Array.prototype.forEach.call(document.querySelectorAll("[data-accept]"), function(btn){
+    btn.addEventListener("click", function(){
+      var ack = document.getElementById("bindingAck");
+      var res = acceptQuote(btn.getAttribute("data-accept"), ack && ack.checked);
+      if (res.error) toast(res.error, true);
+      else toast("Binding trade created: " + fmt(res.trade.totalCents) + " total. All other quotes rejected.");
+      render();
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-transition]"), function(btn){
+    btn.addEventListener("click", function(){
+      var res = transitionTrade(btn.getAttribute("data-transition"));
+      if (res.error) toast(res.error, true);
+      else toast("Settlement advanced to " + SETTLEMENT_LABELS[S.trade.status] + ".");
+      render();
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-dealer]"), function(btn){
+    btn.addEventListener("click", function(){ S.dealerTab = btn.getAttribute("data-dealer"); render(); });
+  });
+  var submit = document.getElementById("dq-submit");
+  if (submit) submit.addEventListener("click", function(){
+    var dollars = parseFloat(document.getElementById("dq-price").value);
+    if (!dollars || dollars <= 0){ toast("Enter a positive unit price in dollars.", true); return; }
+    if (S.rfq.status !== "open"){ toast("RFQ is " + S.rfq.status + "; quotes are closed.", true); return; }
+    var name = "Dealer " + S.dealerTab.slice(-1).toUpperCase();
+    S.quotes.push({id:"q-" + S.dealerTab + "-" + Date.now(), dealer:S.dealerTab, dealerName:name,
+      unitCents:Math.round(dollars*100), shippingCents:0, quantityOffered:S.rfq.quantity,
+      grade:document.getElementById("dq-grade").value,
+      leadDays:parseInt(document.getElementById("dq-lead").value,10)||30,
+      warrantyMonths:parseInt(document.getElementById("dq-warranty").value,10)||0,
+      config:{system_memory_gb:2048, nic_speed_gbps:400}, status:"submitted"});
+    S.audit.push({at:nowIso(), actor:name, event:"Blind firm quote submitted"});
+    toast("Blind quote submitted. Switch to Buyer to compare — other dealers still cannot see it.");
+    render();
+  });
+}
+if (typeof document !== "undefined"){
+  ["buyer","dealer","market"].forEach(function(r){
+    document.getElementById("role-" + r).addEventListener("click", function(){
+      S.role = r; render();
+      document.getElementById("view").scrollIntoView({behavior:"smooth", block:"start"});
+    });
+  });
+  document.getElementById("resetBtn").addEventListener("click", function(){
+    var role = S.role; S = seedState(); S.role = role; render();
+    toast("Demo reset to the seeded scenario.");
+  });
+  render();
+}
+if (typeof module !== "undefined" && module.exports){
+  module.exports = {seedState:seedState, quoteView:quoteView, rankedQuotes:rankedQuotes,
+    acceptQuote:acceptQuote, transitionTrade:transitionTrade, demoMark:demoMark,
+    getState:function(){ return S; }, setState:function(s){ S = s; },
+    REAL_MARKS:REAL_MARKS, fmt:fmt};
+}
+</script>
+</body>
+</html>

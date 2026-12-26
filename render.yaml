@@ -1,0 +1,7 @@
+# Render static site (free). Publish only web/.
+services:
+  - type: web
+    name: blind-rfq-award-desk
+    env: static
+    buildCommand: echo "static site, no build step"
+    staticPublishPath: ./web
