@@ -96,7 +96,7 @@
       <div class="tag">Market infrastructure for AI hardware</div>
     </div>
     <div class="row">
-      <button class="btn secondary" id="resetBtn" type="button">Reset demo</button>
+      <button class="btn secondary" id="resetBtn" type="button">Reset</button>
     </div>
   </header>
 
@@ -110,7 +110,7 @@
 
   <div class="metrics" aria-label="Key metrics">
     <div class="metric"><b>3 views</b><small>Buyer, Dealer and Market.</small></div>
-    <div class="metric"><b>$852,000</b><small>Demo binding award: 4 nodes at $213,000 landed, stored as 85,200,000 cents.</small></div>
+    <div class="metric"><b>$852,000</b><small>Binding award example: 4 nodes at $213,000 landed, stored as 85,200,000 cents.</small></div>
     <div class="metric"><b>Exactly 1 winner</b><small>Atomic award; a second acceptance is blocked by construction.</small></div>
     <div class="metric"><b>Cited real data</b><small>Public reference values and asks, source and date on every number.</small></div>
   </div>
@@ -147,7 +147,7 @@
 
   <footer>
     <p><span class="badge b-real">Real public mark</span> = published market data, source and date shown.
-       <span class="badge b-demo">Demo</span> = seeded scenario data created for this walkthrough; it is not a real quote or trade.</p>
+       <span class="badge b-demo">Sample</span> = seeded scenario data created for this walkthrough; it is not a real quote or trade.</p>
     <p>Money is handled in integer cents in the logic and displayed in dollars.
        The same invariants are enforced by the Python core and its test suite in the project repository.</p>
   </footer>
@@ -234,7 +234,7 @@ function seedState(){
     role: null,
     dealerTab: "dealer-a",
     rfq: {
-      id:"rfq-demo-1", buyer:"Northwind AI (demo buyer)", status:"open",
+      id:"rfq-demo-1", buyer:"Northwind AI", status:"open",
       asset:"8-GPU node", gpu:"H100 SXM5", quantity:4,
       gradeMinimum:"C", warrantyMinMonths:12, maxLeadDays:45,
       deliveryState:"TX", deliveryCity:"Dallas", deliveryStreet:"1 Example Way",
@@ -345,7 +345,7 @@ function toast(msg, isErr){
 function rfqCard(showPrivate){
   var r = S.rfq;
   return '<div class="card"><div class="row"><h3 style="margin:0">RFQ ' + esc(r.id) +
-    '</h3><span class="badge b-demo">Demo scenario</span>' +
+    '</h3><span class="badge b-demo">Sample scenario</span>' +
     '<span class="badge ' + (r.status==="open" ? "b-info" : "b-warn") + '">' + esc(r.status) + '</span></div>' +
     '<div class="grid" style="margin-top:12px">' +
     kv("Asset", r.quantity + " × " + r.gpu + " " + r.asset) +
@@ -371,7 +371,7 @@ function tradeCard(){
     return '<button class="btn secondary" data-transition="' + n + '" type="button">Advance: ' +
       SETTLEMENT_LABELS[n] + '</button>';
   }).join(" ");
-  return '<div class="card"><h3 style="margin-top:0">Binding trade <span class="badge b-demo">Demo</span></h3>' +
+  return '<div class="card"><h3 style="margin-top:0">Binding trade <span class="badge b-demo">Sample</span></h3>' +
     '<div class="grid">' + kv("Winner", t.dealerName) +
     kv("Landed unit price", fmt(t.unitCents) + " / node") +
     kv("Quantity", t.quantity + " nodes") +
@@ -406,7 +406,7 @@ function buyerView(){
   }).join("");
   return rfqCard(true) +
     '<div class="card"><h3 style="margin-top:0">Blind quotes, ranked by landed cost ' +
-    '<span class="badge b-demo">Demo quotes</span></h3>' +
+    '<span class="badge b-demo">Sample quotes</span></h3>' +
     '<p class="muted">Cheapest headline does not win if it breaks the RFQ terms. ' +
     'Accepting requires the binding acknowledgement and can happen exactly once.</p>' +
     '<div style="overflow-x:auto"><table><thead><tr><th>Dealer</th><th>Unit price</th>' +
@@ -443,7 +443,7 @@ function dealerView(){
       'One quote per dealer per RFQ.</p>';
   }
   return '<div class="tabs">' + tabs + '</div>' + rfqCard(false) +
-    '<div class="card"><h3 style="margin-top:0">Your quote <span class="badge b-demo">Demo</span></h3>' +
+    '<div class="card"><h3 style="margin-top:0">Your quote <span class="badge b-demo">Sample</span></h3>' +
     body + '</div>' + (S.trade && S.trade.dealer===S.dealerTab ? tradeCard() : "") + auditCard();
 }
 
@@ -452,7 +452,7 @@ function chartCard(){
   var rowsData = REAL_MARKS.map(function(m){
     return {label:m.sku.split(" — ")[0] + " used", cents:m.priceCents, demo:false}; });
   if (dm.markCents !== null)
-    rowsData.push({label:"H100 settled mark (demo)", cents:dm.markCents, demo:true});
+    rowsData.push({label:"H100 settled mark (sample)", cents:dm.markCents, demo:true});
   var max = Math.max.apply(null, rowsData.map(function(r){ return r.cents; }));
   var bars = rowsData.map(function(r){
     return '<div class="bar-row"><span>' + esc(r.label) + '</span>' +
@@ -462,9 +462,9 @@ function chartCard(){
   }).join("");
   return '<div class="card"><h3 style="margin-top:0">Price index view — 8-GPU node values ' +
     '<span class="badge b-real">Real public data</span>' +
-    (dm.markCents !== null ? ' <span class="badge b-demo">Demo settled mark</span>' : '') + '</h3>' +
-    '<p class="muted">Reference values from the cited source below. The demo settled-trade ' +
-    'mark, once a demo trade settles, is drawn separately and never mixed into real data.</p>' +
+    (dm.markCents !== null ? ' <span class="badge b-demo">Sample settled mark</span>' : '') + '</h3>' +
+    '<p class="muted">Reference values from the cited source below. The sample settled-trade ' +
+    'mark, once a sample trade settles, is drawn separately and never mixed into real data.</p>' +
     bars + '</div>';
 }
 function hardwareCard(){
@@ -518,9 +518,9 @@ function marketView(){
     '<div style="overflow-x:auto"><table><thead><tr><th>GPU</th><th>Median list price</th>' +
     '<th>Basis</th></tr></thead><tbody>' + rentalRows + '</tbody></table></div></div>' +
     '<div class="card"><h3 style="margin-top:0">Settled-trade price mark — H100 SXM5 node, grade C ' +
-    '<span class="badge b-demo">Demo</span></h3>' +
+    '<span class="badge b-demo">Sample</span></h3>' +
     (dm.markCents === null
-      ? '<p class="muted">No settled demo trade yet (n=0, confidence: no data). Award a quote as Buyer and step settlement to “Settled” — only then does a mark appear. Quotes never enter the mark.</p>'
+      ? '<p class="muted">No settled sample trade yet (n=0, confidence: no data). Award a quote as Buyer and step settlement to “Settled” — only then does a mark appear. Quotes never enter the mark.</p>'
       : '<div class="grid">' + kv("Mark (median settled)", fmt(dm.markCents) + " / node") +
         kv("Observations (n)", String(dm.n)) + kv("Confidence", dm.confidence) +
         kv("Counterparties", "never shown") + '</div>') +
@@ -591,7 +591,7 @@ if (typeof document !== "undefined"){
   });
   document.getElementById("resetBtn").addEventListener("click", function(){
     var role = S.role; S = seedState(); S.role = role; render();
-    toast("Demo reset to the seeded scenario.");
+    toast("Reset to the seeded scenario.");
   });
   var guide = document.getElementById("guideBtn");
   if (guide) guide.addEventListener("click", function(){

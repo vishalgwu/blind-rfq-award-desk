@@ -5,9 +5,9 @@ for quote, verified dealers answer with blind firm quotes, and the buyer
 awards exactly one — creating a binding trade both sides can track to
 settlement, with every state change on the record.
 
-## Live demo
+## Live site
 
-**Demo link:** https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev/
+**Live link:** https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev/
 
 Pick a role on the home page:
 
@@ -39,14 +39,14 @@ Build the smallest venue that fixes the comparison and the record:
 structured RFQs, blind firm quotes normalised to a comparable landed cost,
 an atomic single-winner award, a legal settlement path, an append-only
 audit trail, and a price mark derived only from settled trades — plus a
-shareable, no-login web demo seeded with cited public market data.
+shareable web app seeded with cited public market data.
 
 ## Action
 
 - **Backend-first, correctness before polish.** Python standard library +
   SQLite, so the whole system runs anywhere with no installs. Domain rules
   live in `src/rfq_desk.py`; `src/app.py` is a thin HTTP layer.
-- **Static web demo** (`web/index.html`, single file, vanilla JS) mirrors
+- **Static web app** (`web/index.html`, single file, vanilla JS) mirrors
   the same invariants in the browser: role-choice home, blind dealer view,
   landed-cost ranking with non-compliant quotes flagged, binding
   single-winner award (a second award is blocked), legal settlement
@@ -99,7 +99,7 @@ threaded concurrent double-award (exactly one trade), expired-quote and
 cancelled-RFQ rejection, illegal settlement transitions, ledger/escrow
 reconciliation including cancel-after-payment refunds, pipeline
 validation and idempotent rerun, CLI no-invention behaviour, and a
-settled-only price mark — plus a no-login web demo of the same flow.
+settled-only price mark — plus a web app of the same flow.
 `docs/REQUIREMENTS_COVERAGE.md` maps each responsibility of the target
 role to its evidence in this repo, gaps included.
 
@@ -109,7 +109,7 @@ python3 -m unittest discover -s tests -v   # 21 tests
 python3 src/pipeline.py            # cited market data: validate/load/reconcile
 python3 src/rfq_cli.py draft "need 4x H100 nodes used, 12mo warranty, delivery TX within 45 days"
 python3 src/app.py                 # API on http://127.0.0.1:8000 (/health /metrics)
-python3 -m http.server -d web 8765 # web demo on http://127.0.0.1:8765
+python3 -m http.server -d web 8765 # web app on http://127.0.0.1:8765
 ```
 
 ## Docs
