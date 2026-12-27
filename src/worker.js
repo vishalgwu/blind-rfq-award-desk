@@ -721,26 +721,33 @@ async function ensureCoreSchemaInner(db) {
       attempts: "INTEGER NOT NULL DEFAULT 0",
       next_attempt_at: "TEXT", sent_at: "TEXT", last_error: "TEXT" },
   };
-  // One probe query for columns, table existence, the quotes and
-  // notifications table SQL (CHECK widening checks), so the
-  // cold-start cost is a single round trip (latency budget).
-  const probe = (await db.prepare(
-    "SELECT 'rfqs' AS t, name FROM pragma_table_info('rfqs') " +
-    "UNION ALL SELECT 'quotes', name FROM pragma_table_info('quotes') " +
-    "UNION ALL SELECT 'trades', name FROM pragma_table_info('trades') " +
-    "UNION ALL SELECT 'market_observations', name FROM " +
-    "pragma_table_info('market_observations') " +
-    "UNION ALL SELECT 'notifications', name FROM " +
-    "pragma_table_info('notifications') " +
-    "UNION ALL SELECT 'quotes_sql', sql FROM sqlite_master " +
-    "WHERE type = 'table' AND name = 'quotes' " +
-    "UNION ALL SELECT 'notifications_sql', sql FROM sqlite_master " +
-    "WHERE type = 'table' AND name = 'notifications' " +
-    "UNION ALL SELECT 'table', name FROM sqlite_master " +
-    "WHERE type = 'table' AND name IN " +
-    "('trade_inspections','participant_applications','notifications'," +
-    "'system_secrets')")
-    .all()).results;
+  // Probe columns/tables in ONE batch (one D1 query). A UNION ALL
+  // probe hit D1's compound-SELECT term limit in production once
+  // the migrated tables grew past ~100 columns total.
+  const probeBatch = await db.batch([
+    db.prepare("SELECT name FROM pragma_table_info('rfqs')"),
+    db.prepare("SELECT name FROM pragma_table_info('quotes')"),
+    db.prepare("SELECT name FROM pragma_table_info('trades')"),
+    db.prepare(
+      "SELECT name FROM pragma_table_info('market_observations')"),
+    db.prepare("SELECT name FROM pragma_table_info('notifications')"),
+    db.prepare(
+      "SELECT name, sql FROM sqlite_master WHERE type = 'table' " +
+      "AND name IN ('quotes','notifications','trade_inspections'," +
+      "'participant_applications','system_secrets')"),
+  ]);
+  const probe = [];
+  ["rfqs", "quotes", "trades", "market_observations", "notifications"]
+    .forEach((t, i) => {
+      for (const r of probeBatch[i].results) probe.push({ t, name: r.name });
+    });
+  for (const r of probeBatch[5].results) {
+    probe.push({ t: "table", name: r.name });
+    if (r.name === "quotes")
+      probe.push({ t: "quotes_sql", name: r.sql });
+    if (r.name === "notifications")
+      probe.push({ t: "notifications_sql", name: r.sql });
+  }
   const have = new Set(probe.map((r) => r.t + "." + r.name));
   const finish = async () => {
     await loadAliasSecret(db);
