@@ -1,4 +1,0 @@
-# Static deploy: publish only web/ (the no-login demo). Free tier.
-[build]
-  publish = "web"
-  command = "echo 'static site, no build step'"
