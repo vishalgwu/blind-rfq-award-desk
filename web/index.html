@@ -536,30 +536,117 @@
   .statusbar .ok{color:var(--c-light)} .statusbar .bad{color:var(--c-o5)}
   .statusbar .keys{color:rgba(249,247,246,.6)} .statusbar .keys b{color:var(--c-light)}
 
+
+  /* ===== Nifty-style simple marketplace (owner reference 2026-12-26) ===== */
+  :root{--radius:20px;--shadow:0 10px 34px rgba(38,38,38,.08);
+    --font:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+  html{font-size:15.5px}
+  body{background:var(--c-surface);color:var(--c-ink);font-family:var(--font);line-height:1.55;padding:0}
+  .fcode,.cmdline,.statusbar,#cmdkBtn,.nav-section,.apistat{display:none!important}
+  .shell{margin:20px;background:var(--c-bg);border-radius:28px;overflow:hidden;
+    box-shadow:0 18px 50px rgba(38,38,38,.10);min-height:calc(100vh - 40px)}
+  aside.side{width:112px;flex:0 0 112px;background:var(--c-bg);color:var(--c-ink);
+    border-right:1px solid rgba(115,115,115,.18)}
+  .side .brand{flex-direction:column;gap:6px;text-align:center;padding:22px 8px 16px;
+    color:var(--c-ink);border-bottom:0;font-size:14px;text-transform:none;letter-spacing:0}
+  .brand .mark{width:42px;height:42px;flex-basis:42px;border-radius:14px;background:var(--c-primary);
+    color:var(--c-bg);font-size:19px}
+  .brand small{color:var(--c-grey);text-transform:none;letter-spacing:0;font-size:11px}
+  nav.side-nav{padding:8px 10px}
+  nav.side-nav a{flex-direction:column;gap:5px;text-align:center;padding:12px 4px;margin:4px 0;
+    border-radius:18px;border-left:0;color:var(--c-grey);font-size:12.5px;font-weight:600}
+  nav.side-nav a .ic{font-size:20px;color:var(--c-grey);width:auto;flex:none}
+  nav.side-nav a:hover{background:var(--c-surface);color:var(--c-ink)}
+  nav.side-nav a.active{background:var(--c-ink);color:var(--c-bg)}
+  nav.side-nav a.active .ic{color:var(--c-light)}
+  .side-foot{border-top:0;padding:12px 10px;text-align:center}
+  .side-foot .env{color:var(--c-grey);justify-content:center;font-size:11px}
+  .side-foot button.btn.secondary{color:var(--c-grey);border-color:rgba(115,115,115,.35);font-size:11px;padding:6px}
+  header.topbar{background:var(--c-bg);border-bottom:1px solid rgba(115,115,115,.18);padding:14px 30px}
+  .crumbs{color:var(--c-grey);font-size:15px;text-transform:none;letter-spacing:0}
+  .crumbs b{color:var(--c-burnt);border-bottom:3px solid var(--c-primary);padding-bottom:10px}
+  .account .avatar{border-radius:50%;background:rgba(255,150,80,.22);color:var(--c-burnt);border:0;width:36px;height:36px}
+  header.topbar select{background:var(--c-bg);color:var(--c-ink);border:1px solid rgba(115,115,115,.35);border-radius:999px;padding:8px 14px}
+  .mstrip{background:var(--c-bg);border-bottom:1px solid rgba(115,115,115,.14);color:var(--c-ink);
+    padding:16px 30px;gap:14px;flex-wrap:wrap;white-space:normal}
+  .mstrip .cell{border:1px solid rgba(115,115,115,.16);border-radius:18px;padding:12px 18px;background:var(--c-surface);min-width:170px}
+  .mstrip .cell small{color:var(--c-grey);font-size:11px;text-transform:none;letter-spacing:0;font-weight:600}
+  .mstrip .cell b{color:var(--c-ink);font-size:21px;font-weight:700}
+  .mstrip .lane{color:var(--c-burnt);text-transform:none}
+  .mstrip .clock{color:var(--c-grey);font-family:var(--font)}
+  .content{max-width:1260px;padding:10px 30px 56px}
+  h1{font-size:29px;font-weight:700;text-transform:none;letter-spacing:-.4px;margin:24px 0 8px;color:var(--c-ink)}
+  h1::before{content:""}
+  h2{font-size:19px;text-transform:none;letter-spacing:0;color:var(--c-ink);margin:28px 0 12px}
+  h3{font-size:16px;text-transform:none;letter-spacing:0;color:var(--c-ink)}
+  p.lead{font-size:15px;max-width:760px}
+  .card,.metric,.how .stepcard,.queue-item{background:var(--c-bg);border:1px solid rgba(115,115,115,.16);
+    border-radius:22px;box-shadow:0 8px 28px rgba(38,38,38,.06);padding:24px;margin:18px 0}
+  .card>h3:first-child{border-bottom:0;padding-bottom:0}
+  .metrics{gap:16px}
+  .metric{border-top:1px solid rgba(115,115,115,.16);padding:20px 22px}
+  .metric .klabel{color:var(--c-grey);text-transform:none;letter-spacing:0;font-size:13px;font-weight:600}
+  .metric b{font-size:34px;font-weight:700}
+  .kv{background:var(--c-surface);border:0;border-radius:16px;padding:14px 16px}
+  .kv small{color:var(--c-grey);text-transform:none;letter-spacing:0;font-size:12px}
+  table{font-size:14.5px}
+  thead th{background:var(--c-surface);color:var(--c-grey);text-transform:none;letter-spacing:0;
+    font-size:13px;font-weight:600;border-bottom:0;padding:13px 16px}
+  thead th:first-child{border-radius:14px 0 0 14px} thead th:last-child{border-radius:0 14px 14px 0}
+  th,td{padding:17px 16px;border-bottom:1px solid rgba(115,115,115,.14);vertical-align:middle}
+  tbody tr:hover{background:rgba(255,150,80,.10)}
+  td.num,th.num{font-size:17px;font-weight:700;color:var(--c-ink);text-align:left}
+  .badge{border-radius:999px;padding:3px 11px;font-size:12px;text-transform:none;letter-spacing:0;font-weight:650}
+  .badge::before{content:"● ";font-size:9px;vertical-align:2px}
+  .b-firm{background:var(--c-ink);color:var(--c-bg)} .b-settled{background:var(--c-primary);color:var(--c-bg)}
+  button.btn,a.btn{background:var(--c-primary);color:var(--c-bg);border:0;border-radius:999px;
+    padding:11px 22px;font-weight:650;text-transform:none;font-size:14.5px;letter-spacing:0}
+  button.btn:hover,a.btn:hover{background:var(--c-o2)}
+  button.btn.secondary,a.btn.secondary{background:var(--c-bg);border:1px solid rgba(115,115,115,.4);color:var(--c-ink)}
+  label{color:var(--c-ink);text-transform:none;letter-spacing:0;font-size:13.5px;font-weight:600}
+  input,select,textarea{background:var(--c-bg);border:1px solid rgba(115,115,115,.4);border-radius:14px;
+    padding:11px 14px;font-family:var(--font);font-size:14.5px;color:var(--c-ink)}
+  .steps .step{border-radius:999px!important;padding:8px 16px;margin:3px;text-transform:none;font-size:13px}
+  .step.now{background:var(--c-primary);color:var(--c-bg)}
+  .modal{border-radius:24px;border:0;padding:28px}
+  .check,.dropzone{border-radius:18px}
+  .dropzone{border:2px dashed var(--c-o5);padding:36px 20px}
+  .toast{border-radius:16px}
+  .palette-box{border-radius:22px;border:0}
+  .palette-box input{text-transform:none}
+  footer{border-top:1px solid rgba(115,115,115,.16)}
+  @media(max-width:860px){
+    .shell{margin:0;border-radius:0}
+    aside.side{width:100%;flex:none}
+    nav.side-nav{display:flex;flex-wrap:wrap}
+    nav.side-nav a{flex:1 1 22%}
+    .content,header.topbar,.mstrip{padding-left:16px;padding-right:16px}
+    th,td{padding:12px 8px;font-size:13px}
+  }
 </style>
 </head>
 <body>
 <div class="shell">
 <aside class="side">
   <a class="brand" href="#/dashboard"><span class="mark">B</span>
-    <span>Blind RFQ Award Desk<small>AI hardware markets</small></span></a>
+    <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>
-    <a href="#/dashboard" data-route="dashboard"><span class="ic">▦</span>Trading Desk<span class="fcode">DESK</span></a>
-    <a href="#/rfqs" data-route="rfqs"><span class="ic">⇄</span>RFQ Blotter<span class="fcode">RFQ</span></a>
-    <a href="#/rfqs/new" data-route="rfq-new"><span class="ic">＋</span>Create RFQ<span class="fcode">NEW</span></a>
-    <a href="#/intake" data-route="intake"><span class="ic">⤓</span>Intake<span class="fcode">INTK</span></a>
+    <a href="#/dashboard" data-route="dashboard"><span class="ic">▦</span>Home<span class="fcode">DESK</span></a>
+    <a href="#/rfqs" data-route="rfqs"><span class="ic">⇄</span>Requests<span class="fcode">RFQ</span></a>
+    <a href="#/rfqs/new" data-route="rfq-new"><span class="ic">＋</span>New request<span class="fcode">NEW</span></a>
+    <a href="#/intake" data-route="intake"><span class="ic">⤓</span>Upload file<span class="fcode">INTK</span></a>
     <div class="nav-section">Intelligence</div>
-    <a href="#/market" data-route="market"><span class="ic">↗</span>Market Board<span class="fcode">MKT</span></a>
+    <a href="#/market" data-route="market"><span class="ic">↗</span>Prices<span class="fcode">MKT</span></a>
     <a href="#/research" data-route="research"><span class="ic">◈</span>Research<span class="fcode">RSCH</span></a>
-    <a href="#/activity" data-route="activity"><span class="ic">≡</span>Activity Tape<span class="fcode">TAPE</span></a>
+    <a href="#/activity" data-route="activity"><span class="ic">≡</span>Activity<span class="fcode">TAPE</span></a>
     <div class="nav-section">Workspace</div>
-    <a href="#/participants" data-route="participants"><span class="ic">◎</span>Participants<span class="fcode">KYB</span></a>
+    <a href="#/participants" data-route="participants"><span class="ic">◎</span>People<span class="fcode">KYB</span></a>
     <a href="#/settings" data-route="settings"><span class="ic">⚙</span>Settings<span class="fcode">SET</span></a>
   </nav>
   <div class="side-foot">
     <div class="env"><span class="dot" id="apiDot"></span><span id="apiStat">checking API…</span></div>
-    <button class="btn secondary small" id="resetBtn" type="button">Reset sample data</button>
+    <button class="btn secondary small" id="resetBtn" type="button">Reset data</button>
   </div>
 </aside>
 
@@ -571,7 +658,7 @@
     <button class="btn secondary small cmdk-btn" id="cmdkBtn" type="button" title="Command palette">⌘K / Ctrl+K</button><span class="apistat">Production</span>
     <div class="account">
       <span class="avatar" id="acctAvatar" aria-hidden="true">B</span>
-      <label class="muted" for="roleSel" style="margin:0">Acting as</label>
+      <label class="muted" for="roleSel" style="margin:0">View as</label>
       <select class="rolesel" id="roleSel" aria-label="Acting role">
         <option value="buyer:buyer-1">Buyer</option>
         <option value="dealer:dealer-a">Dealer A</option>
@@ -897,14 +984,14 @@ function loadMarketStrip(){
   });
 }
 var PALETTE_COMMANDS = [
-  {code:"DESK", label:"Trading Desk", hash:"#/dashboard"},
-  {code:"RFQ", label:"RFQ Blotter", hash:"#/rfqs"},
-  {code:"NEW", label:"Create RFQ", hash:"#/rfqs/new"},
-  {code:"INTK", label:"Intake — messy data in", hash:"#/intake"},
-  {code:"MKT", label:"Market Board", hash:"#/market"},
+  {code:"DESK", label:"Home", hash:"#/dashboard"},
+  {code:"RFQ", label:"Requests", hash:"#/rfqs"},
+  {code:"NEW", label:"New request", hash:"#/rfqs/new"},
+  {code:"INTK", label:"Upload file", hash:"#/intake"},
+  {code:"MKT", label:"Prices", hash:"#/market"},
   {code:"RSCH", label:"Research", hash:"#/research"},
-  {code:"TAPE", label:"Activity Tape", hash:"#/activity"},
-  {code:"KYB", label:"Participants", hash:"#/participants"},
+  {code:"TAPE", label:"Activity", hash:"#/activity"},
+  {code:"KYB", label:"People", hash:"#/participants"},
   {code:"SET", label:"Settings", hash:"#/settings"}
 ];
 function initPalette(){
@@ -986,7 +1073,7 @@ function dashboardView(){
     var mark = markOf(boot.market || {});
     var recent = rfqs.slice(0, 5);
     setView(
-      '<h1>Trading Desk — AI hardware, traded like a physical commodity.</h1>' +
+      '<h1>Home</h1>' +
       '<p class="lead">A verified buyer posts a single request for quote for GPU hardware. ' +
       'Verified dealers answer blind — no dealer sees a rival\u2019s price. Quotes are normalised to a ' +
       'comparable landed cost, non-compliant quotes are flagged, and accepting one quote creates a ' +
@@ -1019,7 +1106,7 @@ function dashboardView(){
       '</ol>' +
       '<div class="row"><button class="btn" id="guideBtn" type="button">Start walkthrough as Buyer</button>' +
       '<a class="btn secondary" href="#/rfqs">Browse RFQs</a>' +
-      (session.role === "buyer" ? '<a class="btn secondary" href="#/rfqs/new">Create RFQ</a>' : "") +
+      (session.role === "buyer" ? '<a class="btn secondary" href="#/rfqs/new">New request</a>' : "") +
       '</div></div>' +
       chartCard(mark) +
       '<div class="card"><div class="spread"><h3 style="margin:0">RFQ blotter</h3>' +
@@ -1161,10 +1248,10 @@ function rfqListView(){
   return api("/api/rfqs").then(function(data){
     var rfqs = unwrapRfqs(Array.isArray(data) ? data : data.rfqs);
     setView(
-      '<div class="spread"><h1 style="margin-bottom:0">RFQ Blotter</h1>' +
+      '<div class="spread"><h1 style="margin-bottom:0">Requests</h1>' +
       (session.role === "buyer"
-        ? '<a class="btn" href="#/rfqs/new">Create RFQ</a>'
-        : '<span class="muted">Acting as ' + esc(actorLabel()) + ' — switch to Buyer to create an RFQ.</span>') +
+        ? '<a class="btn" href="#/rfqs/new">New request</a>'
+        : '<span class="muted">View as ' + esc(actorLabel()) + ' — switch to Buyer to create an RFQ.</span>') +
       '</div>' +
       '<p class="lead">Every RFQ below is stored in the backend database. ' +
       (session.role === "dealer"
@@ -1222,7 +1309,7 @@ function createRfqView(){
     return '<option value="' + g + '"' + (g === "H100" ? " selected" : "") + '>' + g + ' — 8-GPU node</option>';
   }).join("");
   setView(
-    '<h1>Create RFQ</h1>' +
+    '<h1>New request</h1>' +
     '<p class="lead">Structured terms are what make dealer quotes comparable. ' +
     'Dealers will see the delivery state only; city and street stay private until award.</p>' +
     '<form id="rfqForm" class="card" novalidate>' +
@@ -1445,7 +1532,7 @@ function renderRfqDetail(id, data){
   var audit = data.audit || [];
   var body = '<p style="margin:18px 0 0"><a href="#/rfqs">← All RFQs</a></p>' +
     '<h1 style="margin-top:8px">' + esc(rfqQty(rfq)) + ' × ' + esc(rfqGpu(rfq)) + ' nodes</h1>' +
-    '<p class="lead">Acting as <b>' + esc(actorLabel()) + '</b>. ' +
+    '<p class="lead">View as <b>' + esc(actorLabel()) + '</b>. ' +
     (session.role === "buyer" ? "You see every blind quote, ranked by landed cost."
       : session.role === "dealer" ? "You see the terms and only your own quote — the market stays blind."
       : "Market role sees public terms only; private quotes and addresses are withheld by the API.") + '</p>' +
@@ -1580,7 +1667,7 @@ function marketView(){
     var observations = data.observations || [];
     var mark = markOf(data);
     setView(
-      '<h1>Market Board</h1>' +
+      '<h1>Prices</h1>' +
       '<p class="lead">Two kinds of numbers live here and they are never mixed: cited public ' +
       'reference data, and the settled-trade mark from this desk. A quote is an opinion; ' +
       'a settled trade is a receipt.</p>' +
@@ -1827,7 +1914,7 @@ function researchView(){
 /* ---------- Audit ---------- */
 function auditView(){
   if (session.role === "market"){
-    setView('<h1>Activity Tape</h1><div class="card"><h3 style="margin-top:0">Participants only</h3>' +
+    setView('<h1>Activity</h1><div class="card"><h3 style="margin-top:0">Participants only</h3>' +
       '<p class="muted">The audit record names counterparties, so the API withholds it from the Market role. ' +
       'Switch to Buyer or a Dealer above to see the record for RFQs you are part of.</p></div>');
     return Promise.resolve();
@@ -1836,7 +1923,7 @@ function auditView(){
   return api("/api/rfqs").then(function(data){
     var rfqs = unwrapRfqs(Array.isArray(data) ? data : data.rfqs);
     if (!rfqs.length){
-      setView('<h1>Activity Tape</h1><div class="card">' +
+      setView('<h1>Activity</h1><div class="card">' +
         emptyHtml("No RFQs yet, so no audit events. Create an RFQ as Buyer to start the record.") + '</div>');
       return null;
     }
@@ -1858,9 +1945,9 @@ function auditView(){
           '<a href="#/rfqs/' + encodeURIComponent(x.rfqId) + '">' + esc(x.rfqId) + '</a> · <b>' +
           esc(auditActor(x.a)) + '</b> — ' + esc(auditEvent(x.a)) + '</li>';
       }).join("");
-      setView('<h1>Activity Tape</h1>' +
+      setView('<h1>Activity</h1>' +
         '<p class="lead">Append-only record of every RFQ, quote, award and settlement step, ' +
-        'as stored by the backend. Acting as <b>' + esc(actorLabel()) +
+        'as stored by the backend. View as <b>' + esc(actorLabel()) +
         '</b> — the API filters what each role may see.</p>' +
         '<div class="card"><h3 style="margin-top:0">Audit timeline (append-only)</h3>' +
         (items ? '<ul class="timeline">' + items + '</ul>'
@@ -1880,7 +1967,7 @@ function participantsView(){
         '<td>' + (verified ? '<span class="badge b-good">✓ KYB verified</span>'
                            : '<span class="badge b-warn">' + esc(pt.kyb_status || "pending") + '</span>') + '</td></tr>';
     }).join("");
-    setView('<h1>Participants</h1>' +
+    setView('<h1>People</h1>' +
       '<p class="lead">Verified counterparties on this desk. Only KYB-verified participants can ' +
       'post RFQs or submit firm quotes; the API rejects everyone else.</p>' +
       '<div class="card">' + (rows
@@ -1907,7 +1994,7 @@ function activityView(){
       return '<li><span class="muted">' + esc(when) + (when ? " UTC" : "") + '</span> · <b>' +
         esc(auditActor(a)) + '</b> — ' + esc(auditEvent(a)) + '</li>';
     }).join("");
-    setView('<h1>Activity Tape</h1><p class="lead">Most recent events across the desk, newest first. Role-filtered by the API.</p>' +
+    setView('<h1>Activity</h1><p class="lead">Most recent events across the desk, newest first. Role-filtered by the API.</p>' +
       '<div class="card">' + tapeTable(events) + '</div>');
   }).catch(function(){ return auditView(); });
 }
@@ -1917,7 +2004,7 @@ function settingsView(){
   setView('<h1>Settings</h1>' +
     '<p class="lead">Workspace controls for this desk.</p>' +
     '<div class="card"><h3>Session</h3>' +
-    '<div class="grid">' + kv("Acting as", actorLabel()) +
+    '<div class="grid">' + kv("View as", actorLabel()) +
     kv("Role", session.role) + kv("Actor id", session.actor) +
     kv("API", apiOnline === false ? "unreachable" : "live") + '</div>' +
     '<p class="muted">Switch role from the account menu in the top bar. The API enforces ' +
@@ -1926,7 +2013,7 @@ function settingsView(){
     '<p class="muted">Reset restores the seeded sample scenario in the database ' +
     '(one open H100 RFQ, three blind quotes) and clears trades, audit and sample observations. ' +
     'Cited real public data is kept.</p>' +
-    '<button class="btn secondary" type="button" id="settingsReset">Reset sample data</button></div>' +
+    '<button class="btn secondary" type="button" id="settingsReset">Reset data</button></div>' +
     '<div class="card"><h3>Data labels</h3>' +
     '<p class="muted"><span class="badge b-real">Real public data</span> published market data with source and date. ' +
     '<span class="badge b-sample">Sample</span> seeded scenario data — not a real quote or trade. ' +
@@ -2037,7 +2124,7 @@ function detectSourceType(filename, mime){
 }
 function intakeView(){
   setView(
-    '<h1>Intake</h1>' +
+    '<h1>Upload file</h1>' +
     '<p class="lead">Real deals arrive messy — phone notes, dealer email, Excel inventory, ' +
     'PDF term sheets, screenshots. Drop them here: text is extracted in your browser and shown ' +
     'verbatim for editing, then the server extracts structured fields behind guardrails — ' +
@@ -2078,7 +2165,7 @@ function intakeView(){
     'If extraction fails, the item says so; nothing is invented.</p>' +
     '<div id="queueBody"></div></div>' +
     '<div id="reviewBody"></div>' +
-    '<div class="card"><div class="spread"><h3 style="margin:0">Intake history</h3>' +
+    '<div class="card"><div class="spread"><h3 style="margin:0">Upload history</h3>' +
     '<button class="btn secondary small" type="button" id="refreshHistory">Refresh</button></div>' +
     '<div id="historyBody"><div class="loading">Loading intake history…</div></div></div>'
   );
