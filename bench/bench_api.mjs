@@ -145,7 +145,7 @@ function seedScale(db) {
   s.exec("COMMIT");
 }
 
-const env = { DB: fakeD1(),
+const env = { AUTH_ALLOW_HEADER_ACTORS: "1", DB: fakeD1(),
   ASSETS: { fetch: async () => new Response("static") } };
 seedScale(env.DB);
 

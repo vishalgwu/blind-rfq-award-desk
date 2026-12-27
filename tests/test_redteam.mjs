@@ -37,7 +37,7 @@ function fakeD1() {
         sqlite.exec("COMMIT"); return out;
       } catch (e) { sqlite.exec("ROLLBACK"); throw e; } } };
 }
-const makeEnv = (extra = {}) => ({ DB: fakeD1(),
+const makeEnv = (extra = {}) => ({ AUTH_ALLOW_HEADER_ACTORS: "1", DB: fakeD1(),
   ASSETS: { fetch: async () => new Response("static", { status: 200 }) }, ...extra });
 async function call(env, method, path, { role, actor, body, rawBody, headers = {} } = {}) {
   const h = { ...headers };

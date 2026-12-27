@@ -83,7 +83,7 @@ const p95 = (xs) => {
   return s[Math.min(s.length - 1, Math.floor(0.95 * s.length))];
 };
 
-const env = { DB: fakeD1(),
+const env = { AUTH_ALLOW_HEADER_ACTORS: "1", DB: fakeD1(),
   ASSETS: { fetch: async () => new Response("static", { status: 200 }) } };
 
 async function call(method, path, { role, actor, body, headers = {} } = {}) {

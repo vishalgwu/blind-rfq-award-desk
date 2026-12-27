@@ -15,22 +15,24 @@ that the code does not have.
 
 ## Current deployment mode: review mode (read this first)
 
-The deployed product runs with **sample accounts and no passwords**.
-The client sends `x-role: buyer|dealer|market` and
-`x-actor: buyer-1|buyer-2|buyer-3|dealer-a|dealer-b|dealer-c|dealer-d|dealer-e`;
-the server validates
-that actor against the `participants` table (role must match,
-`kyb_status` must be `verified`) but there is **no credential proving
-the caller is that actor**. Anyone with the link can pick any role,
-act as any sample participant. The one gated exception is
-`POST /api/reset`: operator-only, requiring `x-admin-token` matching
+The deployed product has **real login with Sample accounts**.
+Buyers/dealers authenticate with email + password (PBKDF2-HMAC-SHA256
+salted hashes); the server derives the actor from the session cookie /
+Bearer token (hashed at rest, expiry + logout revocation enforced).
+Client `x-role`/`x-actor` headers cannot impersonate anyone
+(`AUTH_ALLOW_HEADER_ACTORS` is pinned `"0"` in production config; it
+exists only for in-process test suites). The remaining review-mode
+boundary: seeded Sample credentials are public/documented, so anyone
+can log in as a Sample company; never put real prices or data in
+those accounts. `POST /api/reset` is additionally operator-only,
+requiring `x-admin-token` matching
 the `ADMIN_TOKEN` Worker secret (unset = disabled), so the market
 and audit trail cannot be wiped by link holders.
 
 That is a deliberate, documented boundary for a reviewable product
-with sample data. It is **not** an authentication design. No real
-funds, real counterparty data, or real personal data may be put into
-this deployment. The section "Before real money" below lists the
+with sample data: authentication is real, Sample credentials are
+public. No real funds, real counterparty data, or real personal data
+may be put into Sample accounts. The section "Before real money" below lists the
 exact changes required to leave review mode.
 
 ## What the server enforces today
@@ -205,7 +207,8 @@ demonstrated impact.
 
 ## Honest limits today
 
-- Sample accounts, no passwords (above) — the single biggest gap.
+- Public Sample credentials (above); production needs private
+  credentials, email verification, password reset and/or OIDC.
 - KYB status is seeded, not verified against any registry or vendor.
 - Escrow is a ledger model; no real payments, contracts, e-signature,
   shipping, or inspection integrations exist.

@@ -701,18 +701,10 @@
     <button class="btn secondary small cmdk-btn" id="cmdkBtn" type="button" title="Command palette">⌘K / Ctrl+K</button><span class="apistat">Production</span>
     <div class="account">
       <span class="avatar" id="acctAvatar" aria-hidden="true">B</span>
-      <label class="muted" for="roleSel" style="margin:0">View as</label>
-      <select class="rolesel" id="roleSel" aria-label="Acting role">
-        <option value="buyer:buyer-1">Buyer 1</option>
-        <option value="buyer:buyer-2">Buyer 2</option>
-        <option value="buyer:buyer-3">Buyer 3</option>
-        <option value="dealer:dealer-a">Dealer A</option>
-        <option value="dealer:dealer-b">Dealer B</option>
-        <option value="dealer:dealer-c">Dealer C</option>
-        <option value="dealer:dealer-d">Dealer D</option>
-        <option value="dealer:dealer-e">Dealer E</option>
-        <option value="market:market">Market</option>
-      </select>
+      <span id="acctLabel" class="muted">Market · public prices</span>
+      <a class="btn secondary small" href="#/market">Market</a>
+      <a class="btn small" id="loginBtn" href="#/login">Log in</a>
+      <button class="btn secondary small" id="logoutBtn" type="button" hidden>Log out</button>
     </div>
   </div>
 </header>
@@ -817,21 +809,33 @@ var LEGAL_NEXT = {
 };
 var GPUS = ["A100","H100","H200","B200","B300"];
 
-/* ---- session / role ---- */
-var session = {role:"buyer", actor:"buyer-1"};
-try {
-  var saved = localStorage.getItem("rfq-desk-session");
-  if (saved) { var p = JSON.parse(saved); if (p.role && p.actor) session = p; }
-} catch (e) { /* storage unavailable; default buyer */ }
+/* ---- session / identity ----
+   Real login: the server derives who you are from the session cookie.
+   Signed out = public Market (prices only). There is no role switcher:
+   to act as a buyer or dealer you log in as that company. */
+var session = {role:"market", actor:"market", user:null};
 var apiOnline = null; /* null=unknown, true, false */
 
-function setSession(role, actor){
-  session = {role:role, actor:actor};
-  try { localStorage.setItem("rfq-desk-session", JSON.stringify(session)); } catch (e) {}
-  var sel = document.getElementById("roleSel");
-  if (sel) sel.value = role + ":" + actor;
+function setIdentity(user){
+  session = user
+    ? {role:user.role, actor:user.participant_id, user:user}
+    : {role:"market", actor:"market", user:null};
+  var label = document.getElementById("acctLabel");
+  if (label) label.textContent = user
+    ? (user.name + " · " + actorLabel() +
+       (user.sample_account ? " · Sample account" : ""))
+    : "Market · public prices";
+  var loginBtn = document.getElementById("loginBtn");
+  var logoutBtn = document.getElementById("logoutBtn");
+  if (loginBtn) loginBtn.hidden = !!user;
+  if (logoutBtn) logoutBtn.hidden = !user;
   if (typeof updateRoleChrome === "function") updateRoleChrome();
   if (typeof updateStatusBar === "function") updateStatusBar();
+}
+function refreshIdentity(){
+  return api("/api/auth/me").then(function(d){
+    setIdentity(d && d.user); return session.user;
+  }).catch(function(){ setIdentity(null); return null; });
 }
 function actorLabel(){
   if (session.role === "buyer") return "Buyer " + session.actor.slice(-1);
@@ -842,21 +846,22 @@ function roleBannerHtml(){
   var label = actorLabel();
   if (session.role === "buyer") return '<div class="role-banner role-buyer">' +
     '<div><span class="role-chip"><span class="role-dot"></span>Viewing as ' + esc(label) + '</span>' +
-    '<p>Viewing as ' + esc(label) + ' — your own requests and quotes only. ' +
+    '<p>Logged in as ' + esc(label) + ' — your own requests and quotes only. ' +
     'Only dealers you invite see each request; dealers cannot see each other.</p></div>' +
     '<div class="role-actions"><a class="btn" href="#/rfqs">Review quotes &amp; award</a>' +
     '<a class="btn secondary" href="#/rfqs/new">New request</a></div></div>';
   if (session.role === "dealer") return '<div class="role-banner role-dealer">' +
     '<div><span class="role-chip"><span class="role-dot"></span>Viewing as ' + esc(label) + '</span>' +
-    '<p>Viewing as ' + esc(label) + ' — requests you are invited to only, ' +
+    '<p>Logged in as ' + esc(label) + ' — requests you are invited to only, ' +
     'your own quote only, rivals hidden. Bid on invited requests below.</p></div>' +
     '<div class="role-actions"><a class="btn" href="#/rfqs">Bid on open requests</a>' +
     '<a class="btn secondary" href="#/rfqs">My quotes</a></div></div>';
   return '<div class="role-banner role-market">' +
-    '<div><span class="role-chip"><span class="role-dot"></span>Viewing as Market</span>' +
-    '<p>Prices only. Private requests, quotes and addresses are hidden.</p></div>' +
-    '<div class="role-actions"><a class="btn" href="#/market">See prices</a>' +
-    '<a class="btn secondary" href="#/research">Research</a></div></div>';
+    '<div><span class="role-chip"><span class="role-dot"></span>Market · public</span>' +
+    '<p>Prices only. Log in as a buyer or dealer to see your own requests and quotes; ' +
+    'private requests, quotes and addresses stay hidden.</p></div>' +
+    '<div class="role-actions"><a class="btn" href="#/login">Log in</a>' +
+    '<a class="btn secondary" href="#/market">See prices</a></div></div>';
 }
 function updateRoleChrome(){
   if (document.body){
@@ -871,17 +876,18 @@ function updateRoleChrome(){
     : session.role === "buyer" ? "B" + session.actor.slice(-1) : "M";
 }
 
-/* ---- API client (contract: same-origin /api, x-role + x-actor) ---- */
+/* ---- API client (contract: same-origin /api, session cookie) ---- */
 function apiError(message, code, offline){
   var err = new Error(message); err.code = code || null; err.offline = !!offline; return err;
 }
 function api(path, opts){
   opts = opts || {};
-  var headers = {"x-role":session.role, "x-actor":session.actor};
+  var headers = {};
   if (opts.body !== undefined) headers["content-type"] = "application/json";
   if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
   return fetch(path, {
     method: opts.method || "GET",
+    credentials: "same-origin",
     headers: headers,
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
   }).then(function(res){
@@ -891,7 +897,7 @@ function api(path, opts){
       if (!res.ok){
         var msg = (data && data.error) ? data.error
           : ("Request failed (" + res.status + ")" + (text && !data ? ": " + text.slice(0,160) : ""));
-        throw apiError(msg, data && data.code, false);
+        var e = apiError(msg, data && data.code, false); e.status = res.status; throw e;
       }
       setApiOnline(true);
       return data;
@@ -1226,7 +1232,7 @@ function dashboardView(){
       '<li><b>Accept Dealer B</b> ($213,000, compliant) and tick the binding acknowledgement in the confirmation. Try a second award: the server blocks it.</li>' +
       '<li><b>Advance settlement</b> step by step to Settled. Steps cannot be skipped.</li>' +
       '<li><b>Market:</b> the settled-trade mark appears (n=1, low confidence), kept separate from cited real data.</li>' +
-      '<li><b>Dealer:</b> switch role above and confirm no rival price, rank, or buyer street address is visible.</li>' +
+      '<li><b>Dealer:</b> log out, log in as a dealer, and confirm no rival price, rank, or buyer street address is visible.</li>' +
       '</ol>' +
       '<div class="row"><button class="btn" id="guideBtn" type="button">Start walkthrough as Buyer</button>' +
       '<a class="btn secondary" href="#/rfqs">Browse RFQs</a>' +
@@ -1246,7 +1252,7 @@ function dashboardView(){
     );
     var guide = document.getElementById("guideBtn");
     if (guide) guide.addEventListener("click", function(){
-      setSession("buyer", "buyer-1");
+      if (session.role !== "buyer"){ location.hash = "#/login"; return; }
       var target = rfqs.filter(function(r){ return r.status === "open"; })[0] || rfqs[0];
       location.hash = target ? "#/rfqs/" + encodeURIComponent(target.id) : "#/rfqs";
       toast("Walkthrough: compare the quotes, accept Dealer B, tick the binding acknowledgement.");
@@ -1376,7 +1382,7 @@ function rfqListView(){
       '<div class="spread"><h1 style="margin-bottom:0">Requests</h1>' +
       (session.role === "buyer"
         ? '<a class="btn" href="#/rfqs/new">New request</a>'
-        : '<span class="muted">View as ' + esc(actorLabel()) + ' — switch to Buyer to create an RFQ.</span>') +
+        : '<span class="muted">Logged in as ' + esc(actorLabel()) + ' — log in as a buyer to create an RFQ.</span>') +
       '</div>' +
       '<p class="lead">Every RFQ below is stored in the backend database. ' +
       (session.role === "dealer"
@@ -1677,7 +1683,7 @@ function renderRfqDetail(id, data){
   var audit = data.audit || [];
   var body = '<p style="margin:18px 0 0"><a href="#/rfqs">← All RFQs</a></p>' +
     '<h1 style="margin-top:8px">' + esc(rfqQty(rfq)) + ' × ' + esc(rfqGpu(rfq)) + ' nodes</h1>' +
-    '<p class="lead">View as <b>' + esc(actorLabel()) + '</b>. ' +
+    '<p class="lead">Logged in as <b>' + esc(actorLabel()) + '</b>. ' +
     (session.role === "buyer" ? "You see every blind quote, ranked by landed cost."
       : session.role === "dealer" ? "You see the terms and only your own quote — the market stays blind."
       : "Market role sees public terms only; private quotes and addresses are withheld by the API.") + '</p>' +
@@ -2069,7 +2075,7 @@ function auditView(){
   if (session.role === "market"){
     setView('<h1>Activity</h1><div class="card"><h3 style="margin-top:0">Participants only</h3>' +
       '<p class="muted">The audit record names counterparties, so the API withholds it from the Market role. ' +
-      'Switch to Buyer or a Dealer above to see the record for RFQs you are part of.</p></div>');
+      'Log in as a buyer or dealer to see the record for RFQs you are part of.</p></div>');
     return Promise.resolve();
   }
   setView(loadingHtml());
@@ -2100,7 +2106,7 @@ function auditView(){
       }).join("");
       setView('<h1>Activity</h1>' +
         '<p class="lead">Append-only record of every RFQ, quote, award and settlement step, ' +
-        'as stored by the backend. View as <b>' + esc(actorLabel()) +
+        'as stored by the backend. Logged in as <b>' + esc(actorLabel()) +
         '</b> — the API filters what each role may see.</p>' +
         '<div class="card"><h3 style="margin-top:0">Audit timeline (append-only)</h3>' +
         (items ? '<ul class="timeline">' + items + '</ul>'
@@ -2152,16 +2158,110 @@ function activityView(){
   }).catch(function(){ return auditView(); });
 }
 
+
+/* ---------- Login ---------- */
+var SAMPLE_ACCOUNTS = [
+  ["Buyer 1 · Northwind AI", "buyer1@northwind.example", "Buyer1-Sample-2026!"],
+  ["Buyer 2 · Helios Compute", "buyer2@helios.example", "Buyer2-Sample-2026!"],
+  ["Buyer 3 · Vertex Labs", "buyer3@vertex.example", "Buyer3-Sample-2026!"],
+  ["Dealer A", "dealera@dealer-a.example", "DealerA-Sample-2026!"],
+  ["Dealer B", "dealerb@dealer-b.example", "DealerB-Sample-2026!"],
+  ["Dealer C", "dealerc@dealer-c.example", "DealerC-Sample-2026!"],
+  ["Dealer D", "dealerd@dealer-d.example", "DealerD-Sample-2026!"],
+  ["Dealer E", "dealere@dealer-e.example", "DealerE-Sample-2026!"]
+];
+function loginView(){
+  if (session.user){
+    setView('<h1>Logged in</h1><div class="card">' +
+      '<p>You are logged in as <b>' + esc(session.user.name) + '</b> (' +
+      esc(session.user.email) + '), ' + esc(actorLabel()) +
+      (session.user.sample_account ? ' · <span class="badge b-sample">Sample account</span>' : '') +
+      '.</p><p class="muted">You see only your own company data. ' +
+      'Log out to sign in as a different buyer or dealer.</p>' +
+      '<div class="row"><a class="btn" href="#/rfqs">My requests</a>' +
+      '<button class="btn secondary" type="button" id="loginLogout">Log out</button></div></div>');
+    document.getElementById("loginLogout").addEventListener("click", function(){
+      document.getElementById("logoutBtn").click(); });
+    return Promise.resolve();
+  }
+  var rows = SAMPLE_ACCOUNTS.map(function(a, i){
+    return '<tr><td>' + esc(a[0]) + '</td><td>' + esc(a[1]) + '</td><td>' +
+      esc(a[2]) + '</td><td><button class="btn secondary small" type="button" ' +
+      'data-sample="' + i + '">Use</button></td></tr>';
+  }).join("");
+  setView('<h1>Log in</h1>' +
+    '<p class="lead">Buyers and dealers log in to their own platform: your requests, ' +
+    'your quotes, nothing of anyone else. Market prices stay public — ' +
+    '<a href="#/market">see prices without logging in</a>.</p>' +
+    '<div class="card"><form id="loginForm">' +
+    '<label for="loginEmail">Email</label>' +
+    '<input id="loginEmail" type="email" autocomplete="username" required ' +
+    'placeholder="buyer1@northwind.example">' +
+    '<label for="loginPassword">Password</label>' +
+    '<input id="loginPassword" type="password" autocomplete="current-password" required>' +
+    '<p id="loginError" class="muted" role="alert"></p>' +
+    '<button class="btn" type="submit" id="loginSubmit">Log in</button>' +
+    '</form></div>' +
+    '<div class="card"><h3 style="margin-top:0">Sample accounts ' +
+    '<span class="badge b-sample">Sample</span></h3>' +
+    '<p class="muted">Seeded accounts for review. Each one sees only its own data — ' +
+    'log in as Dealer A, then as Buyer 1, and compare.</p>' +
+    '<div style="overflow-x:auto"><table><thead><tr><th>Company</th><th>Email</th>' +
+    '<th>Password</th><th></th></tr></thead><tbody>' + rows +
+    '</tbody></table></div></div>');
+  Array.prototype.forEach.call(document.querySelectorAll("[data-sample]"), function(btn){
+    btn.addEventListener("click", function(){
+      var a = SAMPLE_ACCOUNTS[Number(btn.getAttribute("data-sample"))];
+      document.getElementById("loginEmail").value = a[1];
+      document.getElementById("loginPassword").value = a[2];
+      document.getElementById("loginForm").requestSubmit();
+    });
+  });
+  document.getElementById("loginForm").addEventListener("submit", function(ev){
+    ev.preventDefault();
+    var btn = document.getElementById("loginSubmit");
+    var err = document.getElementById("loginError");
+    btn.disabled = true; err.textContent = "";
+    api("/api/auth/login", {method:"POST", body:{
+      email: document.getElementById("loginEmail").value,
+      password: document.getElementById("loginPassword").value
+    }}).then(function(d){
+      setIdentity(d.user);
+      toast("Logged in as " + d.user.name + " — showing your own data only.");
+      location.hash = "#/rfqs";
+      loadMarketStrip(); checkHealth();
+    }).catch(function(e){
+      err.textContent = e.message;
+      btn.disabled = false;
+    });
+  });
+  return Promise.resolve();
+}
+function logout(){
+  return api("/api/auth/logout", {method:"POST", body:{}})
+    .catch(function(){ return null; })
+    .then(function(){
+      setIdentity(null);
+      toast("Logged out — Market prices are public.");
+      location.hash = "#/market";
+      loadMarketStrip(); checkHealth();
+    });
+}
+
 /* ---------- Settings ---------- */
 function settingsView(){
   setView('<h1>Settings</h1>' +
     '<p class="lead">Workspace controls for this desk.</p>' +
     '<div class="card"><h3>Session</h3>' +
-    '<div class="grid">' + kv("View as", actorLabel()) +
+    '<div class="grid">' + kv("Logged in as",
+      session.user ? session.user.name + " (" + session.user.email + ")" : "Market (public)") +
     kv("Role", session.role) + kv("Actor id", session.actor) +
     kv("API", apiOnline === false ? "unreachable" : "live") + '</div>' +
-    '<p class="muted">Switch role from the account menu in the top bar. The API enforces ' +
-    'what each role can see and do — dealers never see rival quotes or the buyer street address.</p></div>' +
+    '<p class="muted">Your identity comes from your login session — the server enforces ' +
+    'what your company can see and do. Dealers never see rival quotes or the buyer street address.</p>' +
+    (session.user
+      ? '<button class="btn secondary" type="button" id="settingsLogout">Log out</button>'
+      : '<a class="btn" href="#/login">Log in</a>') + '</div>' +
     '<div class="card"><h3>Sample data</h3>' +
     '<p class="muted">Reset restores the seeded sample scenario in the database ' +
     '(one open H100 RFQ, three blind quotes) and clears trades, audit and sample observations. ' +
@@ -2171,6 +2271,9 @@ function settingsView(){
     '<p class="muted"><span class="badge b-real">Real public data</span> published market data with source and date. ' +
     '<span class="badge b-sample">Sample</span> seeded scenario data — not a real quote or trade. ' +
     'The two are never mixed in any mark or chart.</p></div>');
+  var slo = document.getElementById("settingsLogout");
+  if (slo) slo.addEventListener("click", function(){
+    document.getElementById("logoutBtn").click(); });
   document.getElementById("settingsReset").addEventListener("click", function(){
     document.getElementById("resetBtn").click();
   });
@@ -2914,12 +3017,13 @@ function currentRoute(){
   if (parts[0] === "audit" || parts[0] === "activity") return {name:"activity"};
   if (parts[0] === "participants") return {name:"participants"};
   if (parts[0] === "settings") return {name:"settings"};
+  if (parts[0] === "login") return {name:"login"};
   return {name:"dashboard"};
 }
 var CRUMBS = {dashboard:["Trading Desk"], rfqs:["Trading","RFQ Blotter"], "rfq-new":["Trading","RFQs","Create RFQ"],
   "rfq-detail":["Trading","RFQs","Detail"], market:["Intelligence","Market Board"], research:["Intelligence","Research"],
   intake:["Trading","Intake"], "intake-detail":["Trading","Intake","Review"], activity:["Intelligence","Activity Tape"], participants:["Workspace","Participants"],
-  settings:["Workspace","Settings"]};
+  settings:["Workspace","Settings"], login:["Account","Log in"]};
 function renderRoute(){
   var route = currentRoute();
   var crumbs = document.getElementById("crumbs");
@@ -2938,6 +3042,9 @@ function renderRoute(){
       (key === "intake" && route.name === "intake-detail");
     a.className = active ? "active" : "";
   });
+  if (route.name === "login") return loginView();
+  if (!session.user && ["rfqs","rfq-new","rfq-detail","intake",
+      "intake-detail"].includes(route.name)) return loginView();
   if (route.name === "dashboard") return dashboardView();
   if (route.name === "rfqs") return rfqListView();
   if (route.name === "rfq-new") return createRfqView();
@@ -2996,25 +3103,8 @@ function initCommandLine(){
 }
 function init(){
   viewEl = document.getElementById("view");
-  var sel = document.getElementById("roleSel");
-  sel.value = session.role + ":" + session.actor;
-  if (sel.value !== session.role + ":" + session.actor) setSession("buyer", "buyer-1");
-  updateRoleChrome();
-  sel.addEventListener("change", function(){
-    var parts = sel.value.split(":");
-    setSession(parts[0], parts[1]);
-    updateRoleChrome();
-    toast("Viewing as " + actorLabel() + " — data refreshed for this role.");
-    var route = currentRoute();
-    if (session.role === "market" &&
-        (route.name === "rfq-new" || route.name === "intake" || route.name === "intake-detail")){
-      location.hash = "#/market"; /* hashchange refetches the prices view */
-    } else {
-      renderRoute(); /* refetch current view with new x-role/x-actor headers */
-    }
-    loadMarketStrip();
-    checkHealth();
-  });
+  setIdentity(null);
+  document.getElementById("logoutBtn").addEventListener("click", logout);
   document.getElementById("resetBtn").addEventListener("click", function(){
     var btn = this;
     btn.disabled = true;
@@ -3043,9 +3133,11 @@ function init(){
   window.addEventListener("hashchange", function(){ renderRoute(); loadMarketStrip(); });
   initPalette();
   initCommandLine();
-  checkHealth();
-  loadMarketStrip();
-  renderRoute();
+  refreshIdentity().then(function(){
+    checkHealth();
+    loadMarketStrip();
+    renderRoute();
+  });
 }
 if (typeof document !== "undefined" && document.getElementById("view")) init();
 if (typeof module !== "undefined" && module.exports){

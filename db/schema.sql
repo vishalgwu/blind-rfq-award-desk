@@ -27,6 +27,34 @@ CREATE TABLE IF NOT EXISTS participant_applications (
 CREATE INDEX IF NOT EXISTS idx_applications_email
   ON participant_applications(contact_email);
 
+
+-- Login accounts: one user per participant company. Passwords are
+-- PBKDF2-HMAC-SHA256 hashes with per-user salts (never plaintext).
+-- Seeded accounts below are labelled Sample accounts for review;
+-- production needs email verification, password reset and/or OIDC.
+CREATE TABLE IF NOT EXISTS users (
+    id             TEXT PRIMARY KEY,
+    email          TEXT NOT NULL UNIQUE,
+    participant_id TEXT NOT NULL UNIQUE REFERENCES participants(id),
+    password_hash  TEXT NOT NULL,
+    password_salt  TEXT NOT NULL,
+    iterations     INTEGER NOT NULL CHECK (iterations >= 10000),
+    is_sample      INTEGER NOT NULL DEFAULT 0,
+    created_at     TEXT NOT NULL DEFAULT '2026-12-26T00:00:00.000Z',
+    last_login_at  TEXT
+);
+-- Server sessions: only the SHA-256 hash of the bearer/cookie token
+-- is stored, so a database leak does not leak usable sessions.
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES users(id),
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    last_seen_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, expires_at);
+
 CREATE TABLE IF NOT EXISTS rfqs (
     id                  TEXT PRIMARY KEY,
     buyer_id            TEXT NOT NULL REFERENCES participants(id),  -- RFQ creator (buyer on buy side, fleet holder on sell side)
@@ -213,6 +241,20 @@ INSERT OR IGNORE INTO participants (id, name, role, kyb_status, joined_at) VALUE
   ('dealer-c', 'Dealer C',     'dealer', 'verified', '2026-11-16T00:00:00.000Z'),
   ('dealer-d', 'Dealer D',     'dealer', 'verified', '2026-11-20T00:00:00.000Z'),
   ('dealer-e', 'Dealer E',     'dealer', 'verified', '2026-11-24T00:00:00.000Z');
+
+-- Seed: Sample login accounts (passwords documented in README/login
+-- screen for review only; hashes below, never plaintext in the DB).
+INSERT OR IGNORE INTO users
+  (id, email, participant_id, password_hash, password_salt, iterations, is_sample) VALUES
+  ('user-buyer-1', 'buyer1@northwind.example', 'buyer-1', '003120293672f0cdf8f5b69cf6c626915377af23dd17f98fed94024b05f0ad55', '85e9397d76824159f5fa3694a66e12ab', 100000, 1),
+  ('user-buyer-2', 'buyer2@helios.example', 'buyer-2', '40a6c058d57bb5a186a87cc7d1d33121d4e127bab5538398dc2b2f930e0fd9a1', '486ff2e98b9ee4982a3c1a00fbb553dc', 100000, 1),
+  ('user-buyer-3', 'buyer3@vertex.example', 'buyer-3', '0625a8636acb1af93c4fd7cfacc5e76273fb37d37c49c99bfe0d441b4c424e65', '68ba7dfa3655ba30ccab92f103694f4d', 100000, 1),
+  ('user-dealer-a', 'dealera@dealer-a.example', 'dealer-a', 'b8c2f7de8dbedd5d3560b866af3f31cac2a19a18b99ac5e0ce40495408d6c6c6', '5ef0f96c6d2fd6e50aa11e411d470f5d', 100000, 1),
+  ('user-dealer-b', 'dealerb@dealer-b.example', 'dealer-b', 'ff84822dbb8c24d99b5611b94ef9366c3468d555f46aad4a2cbc5c111d474c96', 'f10e33102755c7ddd5ae6653df0b7fb0', 100000, 1),
+  ('user-dealer-c', 'dealerc@dealer-c.example', 'dealer-c', '209388ce957ca1d812b0d2161d91c63e9836a80babbf18af7597d6cc6e343384', 'fc32705cb8838fbe7d29e97392a07c2f', 100000, 1),
+  ('user-dealer-d', 'dealerd@dealer-d.example', 'dealer-d', '75941cc0be485182bd172187894a966d7019db025d73eeeb5382e472aac643d6', '876befd46b51510e34af14dca4033943', 100000, 1),
+  ('user-dealer-e', 'dealere@dealer-e.example', 'dealer-e', '2e28488b995441d601b71ec6280b766831edc65402ecc860cfcae68e3b37ce47', '72532be063e5d91972b030980a14db84', 100000, 1);
+
 
 -- ------------------------------------------- seed: Sample scenario (labelled)
 -- Buyer wants 4 x 8-GPU H100 nodes, used (grade C) or better, 12-month

@@ -80,7 +80,7 @@ if (baseUrl) {
     }), env);
     return { status: res.status, body: await res.json().catch(() => null) };
   };
-  postIntake.makeEnv = () => ({ DB: fakeD1(),
+  postIntake.makeEnv = () => ({ AUTH_ALLOW_HEADER_ACTORS: "1", DB: fakeD1(),
     // EVAL_LLM=1 forwards the key from the shell env into the worker
     // harness for LLM-vs-deterministic comparison; never printed.
     ...(process.env.EVAL_LLM === "1" && process.env.OPENAI_API_KEY

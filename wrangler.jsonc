@@ -20,7 +20,11 @@
     "INTAKE_MAX_CHARS": "200000",
     "INTAKE_LLM_TIMEOUT_MS": "8000",
     "CONFIDENCE_AUTO_THRESHOLD": "0.95",
-    "CONFIDENCE_REVIEW_FLOOR": "0.90"
+    "CONFIDENCE_REVIEW_FLOOR": "0.90",
+    "SESSION_TTL_HOURS": "12",
+    // Test-only header impersonation. MUST stay "0" in production:
+    // buyers/dealers log in with email+password (see README).
+    "AUTH_ALLOW_HEADER_ACTORS": "0"
   },
   "assets": {
     "directory": "./web",

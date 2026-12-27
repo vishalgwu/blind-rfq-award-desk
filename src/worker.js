@@ -2,10 +2,13 @@
 //
 // One Worker serves the static front end (env.ASSETS, ./web) and a JSON
 // REST API under /api/* backed by Cloudflare D1 (env.DB, SQLite).
-// No passwords: the home page picks a role and the client sends
-//   x-role: buyer | dealer | market
-//   x-actor: buyer-1|buyer-2|buyer-3 | dealer-a|dealer-b|dealer-c|dealer-d|dealer-e
-// These are sample accounts. The server — never the client — enforces:
+// Real login: buyers/dealers sign in with email + password
+// (POST /api/auth/login); the actor is derived server-side from the
+// session cookie / Bearer token, never from client role headers.
+// x-role/x-actor impersonation is rejected unless the test-only env
+// flag AUTH_ALLOW_HEADER_ACTORS=1 is set (off in wrangler.jsonc).
+// Market prices stay public without login. Seeded logins are Sample
+// accounts (see README). The server — never the client — enforces:
 //   * only INVITED bidders see a request at all (invited_dealers);
 //     uninvited dealers get no list/inbox/detail/notification rows;
 //   * dealers see only their own quotes and delivery STATE only
@@ -55,15 +58,17 @@ const _rateBuckets = new Map();
 function rateLimit(request, env, path, method) {
   if (method !== "POST") return null;
   const intake = path === "/api/intake" || path === "/api/intake/pdf";
+  const login = path === "/api/auth/login";
   const capEnv = parseInt(env && (intake
-    ? env.RATE_LIMIT_INTAKE_PER_MIN : env.RATE_LIMIT_WRITE_PER_MIN), 10);
+    ? env.RATE_LIMIT_INTAKE_PER_MIN : login
+    ? env.RATE_LIMIT_LOGIN_PER_MIN : env.RATE_LIMIT_WRITE_PER_MIN), 10);
   const cap = Number.isInteger(capEnv) && capEnv > 0
-    ? capEnv : (intake ? 120 : 300);
+    ? capEnv : (intake ? 120 : login ? 30 : 300);
   const ip = request.headers.get("cf-connecting-ip") ||
     (request.headers.get("x-forwarded-for") || "").split(",")[0].trim() ||
     "unknown";
   const now = Date.now(), windowMs = 60000;
-  const key = (intake ? "intake:" : "write:") + ip;
+  const key = (intake ? "intake:" : login ? "login:" : "write:") + ip;
   let b = _rateBuckets.get(key);
   if (!b || now - b.start >= windowMs) {
     b = { start: now, count: 0 };
@@ -105,6 +110,33 @@ const SAMPLE_DISTRIBUTION_SQL = [
  "INSERT INTO notifications (recipient_id, event_type, rfq_id,\n  detail_json, created_at, channel, status)\nSELECT je.value, 'rfq_published', r.id,\n  json_object('side', r.side, 'gpu', r.gpu, 'quantity', r.quantity,\n    'quote_deadline_at', r.quote_deadline_at, 'sample', json('true')),\n  r.created_at, 'in_app', 'pending'\nFROM rfqs r, json_each(r.invited_dealers) je\nWHERE r.is_sample = 1 AND je.value != r.buyer_id\n  AND NOT EXISTS (SELECT 1 FROM notifications n\n    WHERE n.recipient_id = je.value AND n.rfq_id = r.id\n      AND n.event_type = 'rfq_published');",
  "INSERT INTO notifications (recipient_id, event_type, rfq_id,\n  detail_json, created_at, channel, status)\nSELECT je.value, 'quote_deadline', r.id,\n  json_object('side', r.side, 'gpu', r.gpu,\n    'due_at', r.quote_deadline_at, 'sample', json('true')),\n  r.created_at, 'in_app', 'pending'\nFROM rfqs r, json_each(r.invited_dealers) je\nWHERE r.is_sample = 1 AND je.value != r.buyer_id\n  AND NOT EXISTS (SELECT 1 FROM notifications n\n    WHERE n.recipient_id = je.value AND n.rfq_id = r.id\n      AND n.event_type = 'quote_deadline');"
 ];
+
+const AUTH_TABLES_SQL = [
+  "CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, " +
+  "email TEXT NOT NULL UNIQUE, participant_id TEXT NOT NULL UNIQUE " +
+  "REFERENCES participants(id), password_hash TEXT NOT NULL, " +
+  "password_salt TEXT NOT NULL, iterations INTEGER NOT NULL, " +
+  "is_sample INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL " +
+  "DEFAULT '2026-12-26T00:00:00.000Z', last_login_at TEXT)",
+  "CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, " +
+  "user_id TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, " +
+  "expires_at TEXT NOT NULL, revoked_at TEXT, last_seen_at TEXT)",
+  "CREATE INDEX IF NOT EXISTS idx_sessions_user " +
+  "ON sessions(user_id, expires_at)",
+];
+// Sample login accounts: PBKDF2-HMAC-SHA256 hashes only; the sample
+// passwords are documented in README.md / the login screen for review.
+const AUTH_SEED_SQL =
+  "INSERT OR IGNORE INTO users (id, email, participant_id, " +
+  "password_hash, password_salt, iterations, is_sample) VALUES " +
+  "('user-buyer-1','buyer1@northwind.example','buyer-1','003120293672f0cdf8f5b69cf6c626915377af23dd17f98fed94024b05f0ad55','85e9397d76824159f5fa3694a66e12ab',100000,1)," +
+  "('user-buyer-2','buyer2@helios.example','buyer-2','40a6c058d57bb5a186a87cc7d1d33121d4e127bab5538398dc2b2f930e0fd9a1','486ff2e98b9ee4982a3c1a00fbb553dc',100000,1)," +
+  "('user-buyer-3','buyer3@vertex.example','buyer-3','0625a8636acb1af93c4fd7cfacc5e76273fb37d37c49c99bfe0d441b4c424e65','68ba7dfa3655ba30ccab92f103694f4d',100000,1)," +
+  "('user-dealer-a','dealera@dealer-a.example','dealer-a','b8c2f7de8dbedd5d3560b866af3f31cac2a19a18b99ac5e0ce40495408d6c6c6','5ef0f96c6d2fd6e50aa11e411d470f5d',100000,1)," +
+  "('user-dealer-b','dealerb@dealer-b.example','dealer-b','ff84822dbb8c24d99b5611b94ef9366c3468d555f46aad4a2cbc5c111d474c96','f10e33102755c7ddd5ae6653df0b7fb0',100000,1)," +
+  "('user-dealer-c','dealerc@dealer-c.example','dealer-c','209388ce957ca1d812b0d2161d91c63e9836a80babbf18af7597d6cc6e343384','fc32705cb8838fbe7d29e97392a07c2f',100000,1)," +
+  "('user-dealer-d','dealerd@dealer-d.example','dealer-d','75941cc0be485182bd172187894a966d7019db025d73eeeb5382e472aac643d6','876befd46b51510e34af14dca4033943',100000,1)," +
+  "('user-dealer-e','dealere@dealer-e.example','dealer-e','2e28488b995441d601b71ec6280b766831edc65402ecc860cfcae68e3b37ce47','72532be063e5d91972b030980a14db84',100000,1)";
 
 async function ensureCoreSchema(db) {
   if (_coreSchemaReady.has(db)) return;
@@ -197,6 +229,12 @@ async function ensureCoreSchema(db) {
     "('dealer-d','Dealer D','dealer','verified'," +
     "'2026-11-20T00:00:00.000Z'), ('dealer-e','Dealer E','dealer'," +
     "'verified','2026-11-24T00:00:00.000Z')").run();
+  // Login tables + Sample accounts for databases created before auth
+  // existed (fresh databases get them from db/schema.sql). Idempotent.
+  await db.prepare(AUTH_TABLES_SQL[0]).run();
+  await db.prepare(AUTH_TABLES_SQL[1]).run();
+  await db.prepare(AUTH_TABLES_SQL[2]).run();
+  await db.prepare(AUTH_SEED_SQL).run();
   await db.prepare(CITED_TOPUP_SQL).run();
   await db.prepare(SAMPLE_RFQS_TOPUP_SQL).run();
   await db.prepare(SAMPLE_QUOTES_TOPUP_SQL).run();
@@ -260,14 +298,14 @@ const SAMPLE = {
 
 // ---------------------------------------------------------------- helpers
 function json(body, status = 200) {
-  // Default: private, never shared-cached. Role/actor headers decide
-  // what a response contains, so Vary on them and no-store by default;
+  // Default: private, never shared-cached. The session decides what a
+  // response contains, so Vary on it and no-store by default;
   // only explicitly public GETs use jsonCached() below.
   return new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json; charset=utf-8",
       "cache-control": "private, no-store",
-      vary: "x-role, x-actor, x-agent-uid" },
+      vary: "authorization, cookie, x-role, x-actor, x-agent-uid" },
   });
 }
 // Public, actor-independent GETs (market, history, participants):
@@ -336,14 +374,101 @@ async function readBody(request) {
   try { return await request.json(); } catch { return null; }
 }
 
-// Role/actor from headers, validated against the participants table.
-// Returns {role, actor} or a Response error. Market needs no actor.
-async function authenticate(request, db, { required = true } = {}) {
+// ------------------------------------------------------------ login auth
+// Email + password per participant company. Passwords verified with
+// PBKDF2-HMAC-SHA256 (WebCrypto) against salted hashes; sessions are
+// random tokens stored only as SHA-256 hashes, sent as an HttpOnly
+// cookie (browser) or Bearer token (API clients). The actor/role are
+// derived from the session server-side — client x-role/x-actor headers
+// cannot impersonate anyone unless the test-only flag
+// AUTH_ALLOW_HEADER_ACTORS=1 is set (off by default; wrangler.jsonc
+// pins it to "0"). Market (public prices) needs no login.
+const SESSION_COOKIE = "rfq_session";
+function sessionTtlMs(env) {
+  const h = parseFloat(env && env.SESSION_TTL_HOURS);
+  return (Number.isFinite(h) && h > 0 && h <= 720 ? h : 12) * 3600e3;
+}
+function hexToBytes(hex) {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++)
+    out[i] = parseInt(hex.substr(i * 2, 2), 16);
+  return out;
+}
+function bytesToHex(bytes) {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function pbkdf2Hex(password, saltHex, iterations) {
+  const key = await crypto.subtle.importKey("raw",
+    new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: hexToBytes(saltHex),
+      iterations }, key, 256);
+  return bytesToHex(new Uint8Array(bits));
+}
+function timingSafeEqualHex(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" ||
+      a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+function sessionTokenFrom(request) {
+  const authz = request.headers.get("authorization") || "";
+  const m = authz.match(/^Bearer\s+(.+)$/i);
+  if (m) return m[1].trim();
+  const cookie = request.headers.get("cookie") || "";
+  for (const part of cookie.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq > 0 && part.slice(0, eq).trim() === SESSION_COOKIE)
+      return decodeURIComponent(part.slice(eq + 1).trim());
+  }
+  return "";
+}
+function sessionCookie(token, env, request) {
+  const secure = new URL(request.url).protocol === "https:";
+  return SESSION_COOKIE + "=" + encodeURIComponent(token) +
+    "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" +
+    Math.floor(sessionTtlMs(env) / 1000) + (secure ? "; Secure" : "");
+}
+function clearSessionCookie(request) {
+  const secure = new URL(request.url).protocol === "https:";
+  return SESSION_COOKIE + "=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0" +
+    (secure ? "; Secure" : "");
+}
+function userView(row) {
+  return { id: row.user_id, email: row.email,
+    participant_id: row.participant_id, name: row.name, role: row.role,
+    sample_account: !!row.is_sample };
+}
+async function sessionAuth(request, db) {
+  const token = sessionTokenFrom(request);
+  if (!token) return null;
+  const row = await db.prepare(
+    "SELECT s.expires_at, s.revoked_at, u.id AS user_id, u.email, " +
+    "u.participant_id, u.is_sample, p.name, p.role, p.kyb_status " +
+    "FROM sessions s JOIN users u ON u.id = s.user_id " +
+    "JOIN participants p ON p.id = u.participant_id " +
+    "WHERE s.token_hash = ?")
+    .bind(await sha256HexEarly(token)).first();
+  if (!row || row.revoked_at ||
+      Date.parse(row.expires_at) <= Date.now())
+    return fail(401, "session expired or invalid; log in again",
+      "session_invalid");
+  if (row.kyb_status !== "verified")
+    return fail(403, "participant is not KYB-verified", "not_verified");
+  return { role: row.role, actor: row.participant_id,
+    participant: { id: row.participant_id, name: row.name,
+      role: row.role, kyb_status: row.kyb_status },
+    user: userView(row), session_expires_at: row.expires_at };
+}
+// Test-only header actors (existing suites/sim/bench). Never enable in
+// production: anyone could then impersonate any participant.
+async function headerAuth(request, db, { required = true } = {}) {
   const role = (request.headers.get("x-role") || "").toLowerCase();
   const actor = request.headers.get("x-actor") || "";
   if (!role) {
     if (!required) return { role: "market", actor: null };
-    return fail(401, "x-role header required (buyer|dealer|market)", "unauthorized");
+    return fail(401, "login required", "unauthorized");
   }
   if (!["buyer", "dealer", "market"].includes(role))
     return fail(401, "unknown role: " + role, "unauthorized");
@@ -358,6 +483,72 @@ async function authenticate(request, db, { required = true } = {}) {
   if (p.kyb_status !== "verified")
     return fail(403, "participant is not KYB-verified", "not_verified");
   return { role, actor, participant: p };
+}
+async function authenticate(request, db, env, { required = true } = {}) {
+  const fromSession = await sessionAuth(request, db);
+  if (fromSession) return fromSession; // auth object or 401/403 Response
+  if (env && env.AUTH_ALLOW_HEADER_ACTORS === "1")
+    return headerAuth(request, db, { required });
+  // No session: public Market view only. x-role/x-actor are ignored —
+  // they cannot impersonate a buyer or dealer.
+  if (!required) return { role: "market", actor: null };
+  return fail(401, "login required", "unauthorized");
+}
+async function handleLogin(db, env, request, body) {
+  const email = String((body && body.email) || "").trim().toLowerCase();
+  const password = String((body && body.password) || "");
+  if (!email || !password || email.length > 254 || password.length > 512)
+    return fail(401, "invalid email or password", "invalid_credentials");
+  const row = await db.prepare(
+    "SELECT u.id AS user_id, u.email, u.participant_id, u.is_sample, " +
+    "u.password_hash, u.password_salt, u.iterations, p.name, p.role, " +
+    "p.kyb_status FROM users u JOIN participants p " +
+    "ON p.id = u.participant_id WHERE u.email = ?")
+    .bind(email).first();
+  // Always run PBKDF2 (dummy salt for unknown email) so response time
+  // does not reveal whether the account exists.
+  const presented = await pbkdf2Hex(password,
+    row ? row.password_salt : "00000000000000000000000000000000",
+    row ? row.iterations : 100000);
+  if (!row || !timingSafeEqualHex(presented, row.password_hash))
+    return fail(401, "invalid email or password", "invalid_credentials");
+  if (row.kyb_status !== "verified")
+    return fail(403, "participant is not KYB-verified", "not_verified");
+  const token = "ses_" + crypto.randomUUID().replace(/-/g, "") +
+    crypto.randomUUID().replace(/-/g, "");
+  const when = nowIso();
+  const expires = new Date(Date.now() + sessionTtlMs(env)).toISOString();
+  await db.batch([
+    db.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(when),
+    db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, " +
+      "expires_at, last_seen_at) VALUES (?,?,?,?,?)")
+      .bind(await sha256HexEarly(token), row.user_id, when, expires, when),
+    db.prepare("UPDATE users SET last_login_at = ? WHERE id = ?")
+      .bind(when, row.user_id),
+  ]);
+  const res = json({ user: userView(row), session_token: token,
+    expires_at: expires,
+    note: "Browser sessions use the HttpOnly cookie; API clients may " +
+      "send session_token as a Bearer token." });
+  res.headers.set("set-cookie", sessionCookie(token, env, request));
+  return res;
+}
+async function handleLogout(db, request) {
+  const token = sessionTokenFrom(request);
+  if (token)
+    await db.prepare("UPDATE sessions SET revoked_at = ? " +
+      "WHERE token_hash = ? AND revoked_at IS NULL")
+      .bind(nowIso(), await sha256HexEarly(token)).run();
+  const res = json({ ok: true });
+  res.headers.set("set-cookie", clearSessionCookie(request));
+  return res;
+}
+async function handleMe(db, request) {
+  const auth = await sessionAuth(request, db);
+  if (!auth)
+    return fail(401, "login required", "unauthorized");
+  if (auth instanceof Response) return auth;
+  return json({ user: auth.user, expires_at: auth.session_expires_at });
 }
 
 // ------------------------------------------------------- agent identity
@@ -2153,6 +2344,7 @@ async function handleReset(db) {
   const when = nowIso();
   const r = SAMPLE.rfq;
   const stmts = [
+    db.prepare("DELETE FROM sessions"),
     db.prepare("DELETE FROM notifications"),
     db.prepare("DELETE FROM ledger_entries"),
     db.prepare("DELETE FROM trade_inspections"),
@@ -4419,7 +4611,7 @@ async function handleApi(request, env, url) {
 
   try {
     if (path === "/api/health" && method === "GET") {
-      const healthAuth = await authenticate(request, db,
+      const healthAuth = await authenticate(request, db, env,
         { required: false });
       return await handleHealth(db,
         healthAuth instanceof Response ? null : healthAuth);
@@ -4466,10 +4658,17 @@ async function handleApi(request, env, url) {
       return await handleReset(db);
     }
 
+    if (path === "/api/auth/login" && method === "POST")
+      return await handleLogin(db, env, request, body);
+    if (path === "/api/auth/logout" && method === "POST")
+      return await handleLogout(db, request);
+    if (path === "/api/auth/me" && method === "GET")
+      return await handleMe(db, request);
+
     let auth = await authenticateAgent(request, db);
     if (auth instanceof Response) return auth;
     if (!auth) {
-      auth = await authenticate(request, db,
+      auth = await authenticate(request, db, env,
         { required: path !== "/api/bootstrap" });
       if (auth instanceof Response) return auth;
     }

@@ -58,6 +58,10 @@ function fakeD1() {
 
 function makeEnv(extra = {}) {
   return {
+    // Test-only: legacy suites act via x-role/x-actor headers.
+    // Production auth (login/session) is covered in test_auth.mjs
+    // with this flag OFF, as in wrangler.jsonc.
+    AUTH_ALLOW_HEADER_ACTORS: "1",
     ADMIN_TOKEN: "test-admin-token",
     ...extra,
     DB: fakeD1(),

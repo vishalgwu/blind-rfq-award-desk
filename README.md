@@ -69,7 +69,8 @@ That creates three problems:
 | **Research** | Why this market is broken, the evidence, and a fleet-value calculator |
 | **Activity** | A permanent record of who did what, and when |
 | **People** | Verified buyers and dealers; new companies apply here |
-| **Settings** | Switch your view (Buyer 1–3 / Dealer A–E / Market) and check system status |
+| **Settings** | Your login session and system status |
+| **Log in** | Sign in as your company (buyer or dealer); Market prices need no login |
 
 ## Three views, three levels of trust
 
@@ -82,12 +83,30 @@ the browser — decides what each role may see.
 | **Dealer A–E** | Only requests they are invited to, only their own quote, delivery state only | Send blind quotes |
 | **Market** | Public prices and the settled price only | Read — nothing private |
 
-Switch views at the top right of the site and watch the data change:
-each of the three buyers and five dealers holds different requests,
-quotes, notifications, and activity. A dealer can never see a rival's
-price, the buyer's address before an award, or a request they were not
-invited to. That privacy is enforced by the backend (SQL), not the
-browser, and covered by tests.
+Buyers and dealers **log in with email and password** — each company
+sees only its own requests, quotes, notifications, and activity, and
+gives its own quotes from its own account. There is no view switcher:
+to act as Dealer A you log in as Dealer A. Market prices stay public
+without a login. A dealer can never see a rival's price, the buyer's
+address before an award, or a request they were not invited to. That
+privacy is enforced by the backend (session + SQL), not the browser,
+and covered by tests.
+
+### Sample accounts
+
+Seeded logins for review (labelled **Sample** in the site; passwords
+are stored only as salted PBKDF2 hashes):
+
+| Company | Email | Password |
+|---|---|---|
+| Buyer 1 · Northwind AI | `buyer1@northwind.example` | `Buyer1-Sample-2026!` |
+| Buyer 2 · Helios Compute | `buyer2@helios.example` | `Buyer2-Sample-2026!` |
+| Buyer 3 · Vertex Labs | `buyer3@vertex.example` | `Buyer3-Sample-2026!` |
+| Dealer A | `dealera@dealer-a.example` | `DealerA-Sample-2026!` |
+| Dealer B | `dealerb@dealer-b.example` | `DealerB-Sample-2026!` |
+| Dealer C | `dealerc@dealer-c.example` | `DealerC-Sample-2026!` |
+| Dealer D | `dealerd@dealer-d.example` | `DealerD-Sample-2026!` |
+| Dealer E | `dealere@dealer-e.example` | `DealerE-Sample-2026!` |
 
 ## Real data, clearly labelled
 
@@ -132,8 +151,8 @@ Everything runs on free tiers. No credit card, no paid services.
 ## Run it yourself
 
 ```bash
-# Tests — backend, security red-team, and catalog (93 tests)
-node --test tests/test_worker.mjs tests/test_redteam.mjs tests/test_catalog.mjs
+# Tests — backend, login, security red-team, and catalog (97 tests)
+node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_redteam.mjs tests/test_catalog.mjs
 
 # Python core tests
 python3 -m unittest discover -s tests -p 'test_*.py'
@@ -149,10 +168,11 @@ npx wrangler deploy
 
 This is a working product, not a finished company. Plainly:
 
-- Roles are sample accounts chosen from a menu — there is no password
-  login yet, so anyone with the link can switch views. This is a
-  simulation of the mechanism, not a place for real prices: real
-  identity checks (login per company) must land before real money moves.
+- Login is real (email + password, server sessions, logout and expiry
+  enforced; role headers cannot impersonate anyone), but the seeded
+  accounts are public **Sample accounts** with documented passwords.
+  Production needs private credentials per company, email verification,
+  password reset, and/or OIDC/SSO before real prices or money move.
 - Notifications are recorded in a webhook-ready outbox (`GET /api/notifications`)
   with channel/status/attempts fields; no email or SMS service is connected yet.
 - Basic per-IP rate limits guard intake/PDF and other writes (HTTP 429);

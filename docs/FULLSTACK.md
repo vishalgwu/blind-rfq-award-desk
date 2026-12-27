@@ -20,15 +20,21 @@ public link is a real, stateful product instead of a browser-only page:
 trades persist across refreshes and visitors, and the server — not the
 client — enforces blindness, single-winner award and settlement order.
 
-## Roles (sample accounts, no passwords)
+## Roles and login
 
-The home page offers Buyer 1–3 / Dealer A–E / Market. The client sends
-two headers on every API call:
-
-```
-x-role: buyer | dealer | market
-x-actor: buyer-1|buyer-2|buyer-3 | dealer-a|dealer-b|dealer-c|dealer-d|dealer-e
-```
+Buyers/dealers log in with email + password
+(`POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`).
+Passwords are verified with PBKDF2-HMAC-SHA256 against salted hashes
+(`users` table, one account per participant); sessions are random
+tokens stored only as SHA-256 hashes (`sessions` table), delivered as
+an HttpOnly `rfq_session` cookie (Bearer token also accepted for API
+clients), expiring after `SESSION_TTL_HOURS` (default 12) and revoked
+on logout. The actor/role are derived from the session server-side;
+`x-role`/`x-actor` headers cannot impersonate anyone unless the
+test-only flag `AUTH_ALLOW_HEADER_ACTORS=1` is set (pinned `"0"` in
+`wrangler.jsonc`; legacy test suites/sim/bench set it in-process).
+Seeded logins are labelled Sample accounts (credentials in README).
+Market prices are public without login.
 
 Server-side enforcement, regardless of what the client asks for:
 
@@ -214,16 +220,18 @@ still loads.
 
 ## Honest limits
 
-- **Sample accounts, no passwords.** Anyone with the link can pick any
-  role. Reset is the exception: operator-only via `ADMIN_TOKEN`. Sample-role access is deliberate for a
-  reviewable MVP; production needs real auth (sessions/OIDC), real KYB
-  vendor checks, and per-organization authorization.
+- **Sample accounts, public passwords.** Login/session enforcement is
+  real, but seeded credentials are documented for review. Reset stays
+  operator-only via `ADMIN_TOKEN`. Production needs private
+  credentials, email verification, password reset and/or OIDC, real
+  KYB vendor checks, and per-organization authorization.
 - **No real money movement.** Escrow is a ledger model, not a bank or
   payment integration; contracts, shipping, inspection and settlement
   are state transitions, not integrations.
-- **One sample buyer** and three sample dealers are seeded; new
-  participants apply via KYB onboarding (operator-approved), but there
-  is no password sign-up or real KYB vendor check behind it.
+- **Three sample buyers and five sample dealers** are seeded with
+  login accounts; new participants apply via KYB onboarding
+  (operator-approved), but there is no self-serve sign-up, email
+  verification, or real KYB vendor check behind it yet.
 - **Free-tier ceilings** apply (Workers requests, D1 storage/rows);
   sample traffic is far below them, production volume is not the claim.
 - The price mark starts empty (`n=0`) and only counts settled Sample
