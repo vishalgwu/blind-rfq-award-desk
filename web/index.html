@@ -624,6 +624,27 @@
     .content,header.topbar,.mstrip{padding-left:16px;padding-right:16px}
     th,td{padding:12px 8px;font-size:13px}
   }
+
+  /* ===== Role views: Buyer / Dealer A/B/C / Market look different ===== */
+  .role-banner{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;
+    border-radius:22px;padding:18px 22px;margin:20px 0 4px;border:1px solid rgba(115,115,115,.20);
+    box-shadow:0 8px 28px rgba(38,38,38,.06);background:var(--c-surface)}
+  .role-banner .role-chip{display:inline-flex;align-items:center;gap:9px;font-weight:750;font-size:17px;color:var(--c-ink)}
+  .role-banner .role-dot{width:14px;height:14px;border-radius:50%;background:var(--c-primary);flex:none}
+  .role-banner p{margin:4px 0 0;color:var(--c-grey);font-size:14.5px}
+  .role-banner .role-actions{display:flex;flex-wrap:wrap;gap:10px}
+  .role-banner.role-buyer{background:rgba(255,72,1,.10);border-left:8px solid var(--c-primary)}
+  .role-banner.role-dealer{background:rgba(255,150,80,.18);border-left:8px solid var(--c-o5)}
+  .role-banner.role-dealer .role-dot{background:var(--c-burnt)}
+  .role-banner.role-market{background:var(--c-surface);border-left:8px solid var(--c-grey)}
+  .role-banner.role-market .role-dot{background:var(--c-grey)}
+  .role-panel{border-left:8px solid var(--c-primary)}
+  body[data-role="dealer"] .role-panel{border-left-color:var(--c-o5)}
+  body[data-role="market"] .role-panel{border-left-color:var(--c-grey)}
+  body[data-role="market"] #navlinks a[data-route="rfq-new"],
+  body[data-role="market"] #navlinks a[data-route="intake"]{display:none}
+  body[data-role="dealer"] #navlinks a[data-route="rfq-new"]{opacity:.55}
+  .account .avatar{font-size:12px;font-weight:800}
 </style>
 </head>
 <body>
@@ -673,6 +694,7 @@
 
 <div class="mstrip" id="marketStrip" aria-label="Market strip"><div class="cell"><small>Market</small><b>loading…</b></div></div>
 <div class="content">
+  <div id="roleBanner" aria-live="polite"></div>
   <div id="banner"></div>
   <main id="view" aria-live="polite"><div class="loading">Loading…</div></main>
   <footer>
@@ -783,14 +805,43 @@ function setSession(role, actor){
   try { localStorage.setItem("rfq-desk-session", JSON.stringify(session)); } catch (e) {}
   var sel = document.getElementById("roleSel");
   if (sel) sel.value = role + ":" + actor;
-  var av = document.getElementById("acctAvatar");
-  if (av) av.textContent = actorLabel().charAt(0);
+  if (typeof updateRoleChrome === "function") updateRoleChrome();
   if (typeof updateStatusBar === "function") updateStatusBar();
 }
 function actorLabel(){
   if (session.role === "buyer") return "Buyer";
   if (session.role === "market") return "Market";
   return "Dealer " + session.actor.slice(-1).toUpperCase();
+}
+function roleBannerHtml(){
+  var label = actorLabel();
+  if (session.role === "buyer") return '<div class="role-banner role-buyer">' +
+    '<div><span class="role-chip"><span class="role-dot"></span>Viewing as Buyer</span>' +
+    '<p>Viewing as Buyer — you see all quotes and can award. Dealers cannot see each other.</p></div>' +
+    '<div class="role-actions"><a class="btn" href="#/rfqs">Review quotes &amp; award</a>' +
+    '<a class="btn secondary" href="#/rfqs/new">New request</a></div></div>';
+  if (session.role === "dealer") return '<div class="role-banner role-dealer">' +
+    '<div><span class="role-chip"><span class="role-dot"></span>Viewing as ' + esc(label) + '</span>' +
+    '<p>you see only your quote, rivals hidden. Bid on open requests below.</p></div>' +
+    '<div class="role-actions"><a class="btn" href="#/rfqs">Bid on open requests</a>' +
+    '<a class="btn secondary" href="#/rfqs">My quotes</a></div></div>';
+  return '<div class="role-banner role-market">' +
+    '<div><span class="role-chip"><span class="role-dot"></span>Viewing as Market</span>' +
+    '<p>Prices only. Private requests, quotes and addresses are hidden.</p></div>' +
+    '<div class="role-actions"><a class="btn" href="#/market">See prices</a>' +
+    '<a class="btn secondary" href="#/research">Research</a></div></div>';
+}
+function updateRoleChrome(){
+  if (document.body){
+    document.body.setAttribute("data-role", session.role);
+    document.body.setAttribute("data-actor", session.actor);
+  }
+  var banner = document.getElementById("roleBanner");
+  if (banner) banner.innerHTML = roleBannerHtml();
+  var av = document.getElementById("acctAvatar");
+  if (av) av.textContent = session.role === "dealer"
+    ? "D" + session.actor.slice(-1).toUpperCase()
+    : actorLabel().charAt(0);
 }
 
 /* ---- API client (contract: same-origin /api, x-role + x-actor) ---- */
@@ -1073,8 +1124,34 @@ function dashboardView(){
     var quoteCount = pick(counts, ["quotes","quote_count"], null);
     var mark = markOf(boot.market || {});
     var recent = rfqs.slice(0, 5);
+    var allQuotes = [];
+    details.forEach(function(d){ (d.quotes || []).forEach(function(q){ allQuotes.push(q); }); });
+    var myQuotes = allQuotes.filter(function(q){
+      return (q.dealer_id || q.dealerId) === session.actor; });
+    var inbox = rfqs.filter(function(r){ return r.status === "open"; });
+    var firstOpen = inbox[0];
+    var rolePanel = session.role === "buyer"
+      ? '<div class="card role-panel"><h3 style="margin-top:0">Buyer home — quotes waiting for you</h3>' +
+        '<p class="lead">' + open + ' open request(s) · ' + allQuotes.length +
+        ' quote(s) you can compare. Open a request, check landed cost and compliance, then award one winner.</p>' +
+        '<div class="row">' + (firstOpen
+          ? '<a class="btn" href="#/rfqs/' + encodeURIComponent(firstOpen.id) + '">Review quotes &amp; award</a>' : "") +
+        '<a class="btn secondary" href="#/rfqs/new">New request</a>' +
+        '<a class="btn secondary" href="#/intake">Upload file</a></div></div>'
+      : session.role === "dealer"
+      ? '<div class="card role-panel"><h3 style="margin-top:0">' + esc(actorLabel()) +
+        ' home — your inbox</h3><p class="lead">' + inbox.length +
+        ' open request(s) to bid on · ' + myQuotes.length + ' quote(s) from you. ' +
+        'Rival prices stay hidden; you only ever see your own quote.</p>' +
+        '<div class="row"><a class="btn" href="#/rfqs">Bid on open requests</a>' +
+        '<a class="btn secondary" href="#/rfqs">My quotes (' + myQuotes.length + ')</a></div></div>'
+      : '<div class="card role-panel"><h3 style="margin-top:0">Market home — prices only</h3>' +
+        '<p class="lead">Public cited prices and the settled-trade mark. ' +
+        'Private requests and individual quotes are hidden in this view.</p>' +
+        '<div class="row"><a class="btn" href="#/market">See prices</a>' +
+        '<a class="btn secondary" href="#/research">Research</a></div></div>';
     setView(
-      '<h1>Home</h1>' +
+      '<h1>Home — ' + esc(actorLabel()) + '</h1>' + rolePanel +
       '<p class="lead">A verified buyer posts a single request for quote for GPU hardware. ' +
       'Verified dealers answer blind — no dealer sees a rival\u2019s price. Quotes are normalised to a ' +
       'comparable landed cost, non-compliant quotes are flagged, and accepting one quote creates a ' +
@@ -1091,13 +1168,13 @@ function dashboardView(){
           '<small>cited used-node value <span class="badge b-real">Real public data</span></small>' +
           histSpark + '</div>' +
       '</div>' +
-      '<div class="how" aria-label="How it works">' +
+      (session.role === "market" ? "" : '<div class="how" aria-label="How it works">' +
         howCard(1, "Buyer posts one RFQ", "Configuration, quantity, grade, warranty, lead time and delivery terms — structured, not a forwarded spreadsheet.") +
         howCard(2, "Dealers quote blind", "Firm quotes only. No dealer sees a rival\u2019s price, rank, or the buyer\u2019s street address.") +
         howCard(3, "Award exactly one", "Quotes ranked by landed cost, non-compliant flagged. Acceptance is binding and atomic — a second award is blocked.") +
         howCard(4, "Settle, then mark", "Payment, shipping, delivery, inspection, settlement. Only settled trades enter the price mark.") +
-      '</div>' +
-      '<div class="card"><h3 style="margin-top:0">60-second walkthrough</h3>' +
+      '</div>') +
+      (session.role === "market" ? "" : '<div class="card"><h3 style="margin-top:0">60-second walkthrough</h3>' +
       '<ol class="guide">' +
       '<li><b>Buyer:</b> open the sample RFQ — the cheapest quote ($205,000) is flagged non-compliant: 90-day lead, no warranty.</li>' +
       '<li><b>Accept Dealer B</b> ($213,000, compliant) and tick the binding acknowledgement in the confirmation. Try a second award: the server blocks it.</li>' +
@@ -1108,16 +1185,17 @@ function dashboardView(){
       '<div class="row"><button class="btn" id="guideBtn" type="button">Start walkthrough as Buyer</button>' +
       '<a class="btn secondary" href="#/rfqs">Browse RFQs</a>' +
       (session.role === "buyer" ? '<a class="btn secondary" href="#/rfqs/new">New request</a>' : "") +
-      '</div></div>' +
+      '</div></div>') +
       chartCard(mark) +
-      '<div class="card"><div class="spread"><h3 style="margin:0">RFQ blotter</h3>' +
+      (session.role === "market" ? "" : '<div class="card"><div class="spread"><h3 style="margin:0">' +
+      (session.role === "dealer" ? "Requests to bid on" : "Your requests") + '</h3>' +
       '<a href="#/rfqs">View all</a></div>' +
       (recent.length ? rfqTable(recent) : emptyHtml("No RFQs yet. Create the first one as Buyer.")) +
       '</div>' +
       '<div class="desk-grid"><div>' + tradeBlotterCard(details) + '</div><div>' +
       settlementQueueCard(details) + '</div></div>' +
-      '<div class="card"><h3 style="margin-top:0">Activity tape</h3>' +
-      tapeTable(tapeEvents.slice(0, 12)) + '</div>' +
+      '<div class="card"><h3 style="margin-top:0">Activity</h3>' +
+      tapeTable(tapeEvents.slice(0, 12)) + '</div>') +
       hardwareCard()
     );
     var guide = document.getElementById("guideBtn");
@@ -2847,12 +2925,21 @@ function init(){
   var sel = document.getElementById("roleSel");
   sel.value = session.role + ":" + session.actor;
   if (sel.value !== session.role + ":" + session.actor) setSession("buyer", "buyer-1");
+  updateRoleChrome();
   sel.addEventListener("change", function(){
     var parts = sel.value.split(":");
     setSession(parts[0], parts[1]);
-    toast("Now acting as " + actorLabel() + ". The API enforces what this role can see and do.");
+    updateRoleChrome();
+    toast("Viewing as " + actorLabel() + " — data refreshed for this role.");
+    var route = currentRoute();
+    if (session.role === "market" &&
+        (route.name === "rfq-new" || route.name === "intake" || route.name === "intake-detail")){
+      location.hash = "#/market"; /* hashchange refetches the prices view */
+    } else {
+      renderRoute(); /* refetch current view with new x-role/x-actor headers */
+    }
     loadMarketStrip();
-    renderRoute();
+    checkHealth();
   });
   document.getElementById("resetBtn").addEventListener("click", function(){
     var btn = this;
