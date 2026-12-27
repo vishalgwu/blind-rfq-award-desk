@@ -89,10 +89,15 @@
     .card{padding:20px 16px;border-radius:22px}
   }
 
-  /* Final fit: all 15 sections reachable, simple, mobile */
-  .rail{position:sticky;top:0;height:100vh;overflow:hidden}
-  .nav{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding-right:2px;scrollbar-width:thin}
-  .nav button{padding:8px 12px;line-height:1.3}
+  /* Final fit: nav stretches full height to the owner/log-out block,
+     so all 15 sections use the space with no empty gap. Buttons grow
+     evenly on tall screens; on short screens each keeps a 34px floor
+     and the nav scrolls instead of squeezing. */
+  .rail{position:sticky;top:0;height:100vh;height:100dvh;overflow:hidden}
+  .nav{flex:1;min-height:0;display:flex;flex-direction:column;gap:2px;
+    overflow-y:auto;overflow-x:hidden;padding-right:2px;scrollbar-width:thin}
+  .nav button{flex:1 0 34px;align-items:center;padding:8px 12px;line-height:1.3}
+  .rail .sp{display:none}
   .who,.rail .btn{flex:none}
   .card{min-width:0;overflow-wrap:anywhere}
   code{overflow-wrap:anywhere}
@@ -103,7 +108,7 @@
   .kpis{grid-template-columns:repeat(auto-fit,minmax(min(168px,100%),1fr))}
   @media (max-width:760px){
     .rail{position:static;height:auto;overflow:visible;padding:14px 12px 8px}
-    .nav{display:flex;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;width:100%;padding-bottom:6px;-webkit-overflow-scrolling:touch}
+    .nav{display:flex;flex-direction:row;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;width:100%;padding-bottom:6px;-webkit-overflow-scrolling:touch}
     .nav button{flex:0 0 auto;white-space:nowrap}
     .rail .sp{display:none}
     .who{width:100%}
