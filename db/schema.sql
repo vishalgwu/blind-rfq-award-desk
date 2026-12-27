@@ -181,10 +181,23 @@ CREATE TABLE IF NOT EXISTS notifications (
     rfq_id       TEXT,
     detail_json  TEXT NOT NULL DEFAULT '{}',
     created_at   TEXT NOT NULL,
-    read_at      TEXT
+    read_at      TEXT,
+    -- Webhook/email-ready outbox: a drainer (none connected yet) polls
+    -- status='pending', delivers via channel, stamps sent_at or
+    -- last_error + next_attempt_at with attempts incremented.
+    channel      TEXT NOT NULL DEFAULT 'in_app'
+                 CHECK (channel IN ('in_app','webhook','email')),
+    status       TEXT NOT NULL DEFAULT 'pending'
+                 CHECK (status IN ('pending','sent','failed')),
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,
+    sent_at      TEXT,
+    last_error   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_notifications_recipient
   ON notifications(recipient_id, id);
+CREATE INDEX IF NOT EXISTS idx_notifications_outbox
+  ON notifications(status, next_attempt_at, id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_observations_cited_unique
   ON market_observations (source, metric, gpu, configuration, condition,
     observed_date, unit) WHERE kind = 'cited';

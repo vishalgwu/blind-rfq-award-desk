@@ -2090,4 +2090,41 @@ test("YC criticals: per-lane mark, audit leak, notifications, cross-buyer", asyn
       ...mkt.body.sampleSettledMark.lanes])
     assert.equal(lane.lane,
       `${lane.gpu} ${lane.asset_type} ${lane.condition}`);
+  // Webhook-ready outbox fields on every notification.
+  for (const n of dealerNotes.body.notifications) {
+    assert.equal(n.channel, "in_app");
+    assert.equal(n.status, "pending");
+    assert.equal(n.attempts, 0);
+    assert.equal(n.sent_at, null);
+    assert.equal(n.last_error, null);
+  }
+  // Rate limiting: per-IP caps on intake and writes, 429 JSON.
+  const rlEnv = makeEnv({ RATE_LIMIT_INTAKE_PER_MIN: "2",
+    RATE_LIMIT_WRITE_PER_MIN: "2" });
+  const rlIp = { headers: { "cf-connecting-ip": "203.0.113.9" } };
+  const intakeBody = { source_type: "text", intent: "rfq",
+    content_text: "Need 2x H100 nodes, grade B, Texas" };
+  for (let i = 0; i < 2; i++)
+    assert.notEqual((await call(rlEnv, "POST", "/api/intake",
+      { ...buyer, ...rlIp, body: intakeBody })).status, 429);
+  const limited = await call(rlEnv, "POST", "/api/intake",
+    { ...buyer, ...rlIp, body: intakeBody });
+  assert.equal(limited.status, 429);
+  assert.equal(limited.body.code, "rate_limited");
+  assert.ok(limited.body.retry_after_seconds >= 1);
+  // A different IP is unaffected; writes have their own bucket.
+  assert.notEqual((await call(rlEnv, "POST", "/api/intake",
+    { ...buyer, headers: { "cf-connecting-ip": "203.0.113.10" },
+      body: intakeBody })).status, 429);
+  const rfqBody = { side: "buy", gpu: "H100", quantity: 1,
+    grade_minimum: "B", warranty_min_months: 12, max_lead_days: 45,
+    delivery_city: "Dallas", delivery_state: "TX",
+    delivery_street: "1 Rate Way" };
+  for (let i = 0; i < 2; i++)
+    assert.equal((await call(rlEnv, "POST", "/api/rfqs",
+      { ...buyer, ...rlIp, body: rfqBody })).status, 201);
+  assert.equal((await call(rlEnv, "POST", "/api/rfqs",
+    { ...buyer, ...rlIp, body: rfqBody })).status, 429);
+  // Reads are never rate-limited.
+  assert.equal((await call(rlEnv, "GET", "/api/market", rlIp)).status, 200);
 });

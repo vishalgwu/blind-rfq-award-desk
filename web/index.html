@@ -645,6 +645,19 @@
   body[data-role="market"] #navlinks a[data-route="intake"]{display:none}
   body[data-role="dealer"] #navlinks a[data-route="rfq-new"]{opacity:.55}
   .account .avatar{font-size:12px;font-weight:800}
+  /* Core loop first on Home: the product in one strip, before metrics */
+  .loop-strip{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px;margin:14px 0 4px}
+  .loop-strip a.loop-step{flex:1 1 150px;display:flex;align-items:center;gap:10px;
+    background:var(--c-bg);border:1px solid rgba(115,115,115,.18);border-radius:18px;
+    padding:13px 15px;color:var(--c-ink);text-decoration:none;font-weight:700;font-size:14.5px;
+    box-shadow:0 6px 20px rgba(38,38,38,.05)}
+  .loop-strip a.loop-step:hover{border-color:var(--c-primary)}
+  .loop-strip .loop-n{display:inline-flex;align-items:center;justify-content:center;flex:none;
+    width:27px;height:27px;border-radius:50%;background:var(--c-primary);color:var(--c-bg);
+    font-size:13.5px;font-weight:800}
+  .loop-strip .loop-arrow{align-self:center;color:var(--c-primary);font-weight:800;font-size:17px}
+  @media (max-width:760px){.loop-strip .loop-arrow{display:none}
+    .loop-strip a.loop-step{flex:1 1 42%}}
 </style>
 </head>
 <body>
@@ -740,10 +753,10 @@ var REAL_MARKS = [
    url:"https://www.amcompute.com/appraisals/h200"}
 ];
 var REAL_RANGES = [
-  {sku:"B200 — 8-GPU HGX node", condition:"New", display:"$360,000–$470,000 (indicative range)",
+  {sku:"B200 — 8-GPU HGX node", condition:"New", display:"$360,000–$470,000 (indicative \u2014 cited range)",
    source:"American Compute, Oct 2026 Rack Report (data through Aug 2026)",
    url:"https://www.amcompute.com/appraisals/b200"},
-  {sku:"B300 — 8-GPU HGX node", condition:"New", display:"$400,000–$450,000 volume / $490,000–$520,000 single-unit (indicative)",
+  {sku:"B300 — 8-GPU HGX node", condition:"New", display:"$400,000–$450,000 volume / $490,000–$520,000 single-unit (indicative \u2014 cited)",
    source:"American Compute, Oct 2026 Rack Report (data through Aug 2026)",
    url:"https://www.amcompute.com/appraisals/b300"}
 ];
@@ -1022,7 +1035,7 @@ function countdownText(r){
 function laneBadge(lane){
   if (lane === "firm") return '<span class="badge b-firm">FIRM</span>';
   if (lane === "settled") return '<span class="badge b-settled">SETTLED</span>';
-  return '<span class="badge b-ind">INDICATIVE</span>';
+  return '<span class="badge b-ind">Indicative \u2014 cited reference</span>';
 }
 function loadMarketStrip(){
   var el = document.getElementById("marketStrip");
@@ -1031,7 +1044,7 @@ function loadMarketStrip(){
     var mark = markOf(data || {});
     var cells = REAL_MARKS.map(function(m){
       return '<div class="cell"><small>' + esc(m.sku.split(" — ")[0]) + ' ' + esc(m.condition) +
-        ' node</small><b>' + fmt(m.priceCents) + '</b> <span class="lane">INDICATIVE · cited</span></div>';
+        ' node</small><b>' + fmt(m.priceCents) + '</b> <span class="lane">Indicative \u2014 cited reference, not settled</span></div>';
     }).join("");
     var settled = mark.mark_cents !== null && mark.mark_cents !== undefined
       ? '<b>' + fmt(mark.mark_cents) + '</b>'
@@ -1161,8 +1174,16 @@ function dashboardView(){
         'Private requests and individual quotes are hidden in this view.</p>' +
         '<div class="row"><a class="btn" href="#/market">See prices</a>' +
         '<a class="btn secondary" href="#/research">Research</a></div></div>';
+    var loopStrip =
+      '<nav class="loop-strip" aria-label="How the desk works">' +
+      ["Post request","Blind quotes","Award one","Inspect &amp; settle","Settled price"]
+        .map(function(step, i){
+          return (i ? '<span class="loop-arrow" aria-hidden="true">\u2192</span>' : "") +
+            '<a class="loop-step" href="#/rfqs"><span class="loop-n">' + (i + 1) +
+            '</span>' + step + '</a>';
+        }).join("") + '</nav>';
     setView(
-      '<h1>Home — ' + esc(actorLabel()) + '</h1>' + rolePanel +
+      '<h1>Home — ' + esc(actorLabel()) + '</h1>' + loopStrip + rolePanel +
       '<p class="lead">A verified buyer posts a single request for quote for GPU hardware. ' +
       'Verified dealers answer blind — no dealer sees a rival\u2019s price. Quotes are normalised to a ' +
       'comparable landed cost, non-compliant quotes are flagged, and accepting one quote creates a ' +
@@ -1799,7 +1820,8 @@ function historyBoardCard(hist){
   }).join("");
   return '<div class="card"><h3 style="margin-top:0">Intelligence board — history by lane</h3>' +
     '<p class="muted">Sparklines and change come only from stored history points. ' +
-    'Cited lanes are indicative; settled lanes publish value only at n≥3.</p>' +
+    'Indicative lanes are cited reference values (appraisals/asks) \u2014 not settled ' +
+    'trades and not derived from sample quotes. Settled lanes publish value only at n\u22653.</p>' +
     (rows ? '<div style="overflow-x:auto"><table class="blotter"><thead><tr><th>Series</th><th>Lane</th>' +
       '<th class="num">Last</th><th class="num">Change</th><th>History</th></tr></thead><tbody>' + rows +
       '</tbody></table></div>' : emptyHtml("No history series returned by the API yet.")) + '</div>';

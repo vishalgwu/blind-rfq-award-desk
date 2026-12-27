@@ -45,6 +45,37 @@ function platformFeeBps(env) {
   const n = parseInt(env && env.PLATFORM_FEE_BPS, 10);
   return Number.isInteger(n) && n >= 0 && n <= 1000 ? n : 100; // 1%
 }
+// Basic per-IP rate limiting (in-memory fixed window per isolate;
+// not a distributed quota — platform rate-limit rules are the hard
+// ceiling). Intake/PDF parsing is the expensive path, so it gets the
+// tighter cap. Caps are env-tunable; defaults suit free-tier CPU.
+const _rateBuckets = new Map();
+function rateLimit(request, env, path, method) {
+  if (method !== "POST") return null;
+  const intake = path === "/api/intake" || path === "/api/intake/pdf";
+  const capEnv = parseInt(env && (intake
+    ? env.RATE_LIMIT_INTAKE_PER_MIN : env.RATE_LIMIT_WRITE_PER_MIN), 10);
+  const cap = Number.isInteger(capEnv) && capEnv > 0
+    ? capEnv : (intake ? 120 : 300);
+  const ip = request.headers.get("cf-connecting-ip") ||
+    (request.headers.get("x-forwarded-for") || "").split(",")[0].trim() ||
+    "unknown";
+  const now = Date.now(), windowMs = 60000;
+  const key = (intake ? "intake:" : "write:") + ip;
+  let b = _rateBuckets.get(key);
+  if (!b || now - b.start >= windowMs) {
+    b = { start: now, count: 0 };
+    _rateBuckets.set(key, b);
+    if (_rateBuckets.size > 10000) // bound memory under IP churn
+      for (const [k, v] of _rateBuckets)
+        if (now - v.start >= windowMs) _rateBuckets.delete(k);
+  }
+  b.count += 1;
+  if (b.count <= cap) return null;
+  return fail(429, "rate limit exceeded; retry shortly", "rate_limited",
+    { retry_after_seconds:
+      Math.max(1, Math.ceil((b.start + windowMs - now) / 1000)) });
+}
 // Lazy column migration for D1 databases created before core-gap columns
 // existed; fresh databases get them from db/schema.sql. Once per isolate
 // per DB binding (WeakSet), PRAGMA-checked, idempotent.
@@ -73,6 +104,11 @@ async function ensureCoreSchema(db) {
     market_observations: {
       is_sample: "INTEGER NOT NULL DEFAULT 0",
       asset_type: "TEXT NOT NULL DEFAULT 'node'" },
+    notifications: {
+      channel: "TEXT NOT NULL DEFAULT 'in_app'",
+      status: "TEXT NOT NULL DEFAULT 'pending'",
+      attempts: "INTEGER NOT NULL DEFAULT 0",
+      next_attempt_at: "TEXT", sent_at: "TEXT", last_error: "TEXT" },
   };
   // One probe query for all three tables + inspections existence, so
   // the cold-start cost is a single round trip (latency budget).
@@ -81,6 +117,8 @@ async function ensureCoreSchema(db) {
     "UNION ALL SELECT 'trades', name FROM pragma_table_info('trades') " +
     "UNION ALL SELECT 'market_observations', name FROM " +
     "pragma_table_info('market_observations') " +
+    "UNION ALL SELECT 'notifications', name FROM " +
+    "pragma_table_info('notifications') " +
     "UNION ALL SELECT 'table', name FROM sqlite_master " +
     "WHERE type = 'table' AND name IN " +
     "('trade_inspections','participant_applications','notifications')")
@@ -95,7 +133,9 @@ async function ensureCoreSchema(db) {
   }
   for (const [table, cols] of Object.entries(want))
     for (const [col, decl] of Object.entries(cols))
-      if (!have.has(table + "." + col))
+      // Skip tables not yet created (notifications fallback below).
+      if (!have.has(table + "." + col) &&
+          [...have].some((k) => k.startsWith(table + ".")))
         await db.prepare("ALTER TABLE " + table + " ADD COLUMN " +
           col + " " + decl).run();
   if (!have.has("table.trade_inspections")) await db.prepare(
@@ -119,10 +159,16 @@ async function ensureCoreSchema(db) {
     "event_type TEXT NOT NULL CHECK (event_type IN " +
     "('rfq_published','quote_deadline','award')), rfq_id TEXT, " +
     "detail_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, " +
-    "read_at TEXT)").run();
+    "read_at TEXT, channel TEXT NOT NULL DEFAULT 'in_app', " +
+    "status TEXT NOT NULL DEFAULT 'pending', " +
+    "attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT, " +
+    "sent_at TEXT, last_error TEXT)").run();
   await db.prepare(
     "CREATE INDEX IF NOT EXISTS idx_notifications_recipient " +
     "ON notifications(recipient_id, id)").run();
+  await db.prepare(
+    "CREATE INDEX IF NOT EXISTS idx_notifications_outbox " +
+    "ON notifications(status, next_attempt_at, id)").run();
   // Backfill: pre-is_sample settled rows came from Sample trades only.
   await db.prepare(
     "UPDATE market_observations SET is_sample = 1 WHERE kind = 'settled' " +
@@ -853,12 +899,15 @@ function auditStmt(db, rfqId, entityType, entityId, actorId, event, detail, when
 }
 
 // Notifications outbox: events recorded for recipients to pull via
-// GET /api/notifications. No external email service is connected;
-// a mailer/webhook worker can drain this table later.
+// GET /api/notifications, with webhook/email-ready delivery fields
+// (channel/status/attempts/next_attempt_at/sent_at/last_error).
+// No external email/webhook service is connected; a drainer polls
+// status='pending' rows later (see docs/FULLSTACK.md).
 function notifyStmt(db, recipientId, eventType, rfqId, detail, when) {
   return db.prepare(
     "INSERT INTO notifications (recipient_id, event_type, rfq_id, " +
-    "detail_json, created_at) VALUES (?,?,?,?,?)")
+    "detail_json, created_at, channel, status) " +
+    "VALUES (?,?,?,?,?,'in_app','pending')")
     .bind(recipientId, eventType, rfqId, JSON.stringify(detail || {}), when);
 }
 async function handleNotifications(db, auth, url) {
@@ -868,14 +917,19 @@ async function handleNotifications(db, auth, url) {
   if (limit === null)
     return fail(422, "limit must be an integer 1-200", "invalid_limit");
   const rows = (await db.prepare(
-    "SELECT id, event_type, rfq_id, detail_json, created_at, read_at " +
+    "SELECT id, event_type, rfq_id, detail_json, created_at, read_at, " +
+    "channel, status, attempts, next_attempt_at, sent_at, last_error " +
     "FROM notifications WHERE recipient_id = ? ORDER BY id DESC LIMIT ?")
     .bind(auth.actor, limit).all()).results;
   return json({ notifications: rows.map((r) => {
     let detail = {};
     try { detail = JSON.parse(r.detail_json || "{}"); } catch { detail = {}; }
     return { id: r.id, event_type: r.event_type, rfq_id: r.rfq_id,
-      detail, created_at: r.created_at, read_at: r.read_at };
+      detail, created_at: r.created_at, read_at: r.read_at,
+      channel: r.channel || "in_app", status: r.status || "pending",
+      attempts: r.attempts || 0,
+      next_attempt_at: r.next_attempt_at || null,
+      sent_at: r.sent_at || null, last_error: r.last_error || null };
   }) });
 }
 
@@ -4240,6 +4294,8 @@ async function handleApi(request, env, url) {
       "db_not_configured");
   const path = url.pathname;
   const method = request.method;
+  const limited = rateLimit(request, env, path, method);
+  if (limited) return limited;
   try { await ensureCoreSchema(db); } catch (err) {
     return fail(503, "database schema not loaded yet: run db/schema.sql " +
       "once in the D1 console (" + String(err && err.message || err) + ")",

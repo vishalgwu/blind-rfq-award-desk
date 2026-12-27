@@ -213,6 +213,8 @@ demonstrated impact.
 - Audit rows are append-only by application convention, not by
   storage enforcement; anyone with database write access could alter
   them. WORM export is on the roadmap, not in place.
-- No rate limiting beyond platform defaults; intake and LLM cost
-  abuse are mitigated by size caps and human confirmation, not
-  quotas.
+- Rate limiting is basic: per-IP in-memory fixed windows in the
+  Worker (intake/PDF tighter than other writes, HTTP 429
+  `rate_limited`, env-tunable caps). Per-isolate only, not a
+  distributed quota; platform rate-limit rules remain the hard
+  ceiling before wide sharing.

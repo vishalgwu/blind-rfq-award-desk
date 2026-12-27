@@ -124,7 +124,7 @@ Everything runs on free tiers. No credit card, no paid services.
 ## Run it yourself
 
 ```bash
-# Tests — backend, security red-team, and catalog (91 tests)
+# Tests — backend, security red-team, and catalog (92 tests)
 node --test tests/test_worker.mjs tests/test_redteam.mjs tests/test_catalog.mjs
 
 # Python core tests
@@ -145,8 +145,10 @@ This is a working product, not a finished company. Plainly:
   login yet, so anyone with the link can switch views. This is a
   simulation of the mechanism, not a place for real prices: real
   identity checks (login per company) must land before real money moves.
-- Notifications are recorded in an in-app outbox (`GET /api/notifications`);
-  no email or SMS service is connected yet.
+- Notifications are recorded in a webhook-ready outbox (`GET /api/notifications`)
+  with channel/status/attempts fields; no email or SMS service is connected yet.
+- Basic per-IP rate limits guard intake/PDF and other writes (HTTP 429);
+  they are in-memory per Worker isolate, not a distributed quota.
 - Payments, shipping, and contracts are modelled in the ledger and
   workflow; no bank, carrier, or e-signature service is connected.
 - Company verification (KYB) is an apply-and-approve flow, not a check

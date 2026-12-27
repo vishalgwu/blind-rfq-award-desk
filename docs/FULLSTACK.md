@@ -241,3 +241,25 @@ still loads.
   `platform_fee` line to parties only.
 - **Onboarding**: apply form (`POST /api/participants/apply`) with
   pending state; operator queue is API-only for now.
+
+## Notifications outbox (webhook/email hook, not connected)
+
+`notifications` is a delivery outbox, not just an in-app list. Every
+event (`rfq_published`, `quote_deadline`, `award`) is inserted with
+`channel='in_app'`, `status='pending'`, `attempts=0`. Fields reserved
+for an external drainer: `channel` (`in_app`/`webhook`/`email`),
+`status` (`pending`/`sent`/`failed`), `attempts`, `next_attempt_at`,
+`sent_at`, `last_error`, indexed by `(status, next_attempt_at, id)`.
+
+Email/webhook hook (future, no service connected today): a scheduled
+drainer selects `status='pending' AND (next_attempt_at IS NULL OR
+next_attempt_at <= now)`, resolves the recipient's verified contact
+address (never from notification detail), POSTs/sends a payload of
+`{event_type, rfq_id, detail, created_at}` with the notification `id`
+as the idempotency key, then stamps `status='sent', sent_at=now` or
+increments `attempts`, sets `last_error` and a backoff
+`next_attempt_at`, marking `failed` after a bounded retry count.
+Award notifications to losing dealers stay generic in every channel —
+no winner identity, quote id, or price ever leaves in a payload.
+`GET /api/notifications` remains own-only and exposes the outbox
+fields so recipients can see delivery state.
