@@ -112,7 +112,7 @@ test("health + bootstrap: seeded sample, cited data, role filtering", async () =
   const boot = await call(env, "GET", "/api/bootstrap", buyer);
   assert.equal(boot.status, 200);
   assert.equal(boot.body.participants.length, 4);
-  assert.equal(boot.body.rfqs.length, 2); // buy sample + sell sample
+  assert.equal(boot.body.rfqs.length, 26); // 2 original + 24 expanded Sample
   const detail = boot.body.rfqs.find((d) => d.rfq.id === "rfq-sample-1");
   assert.equal(detail.rfq.delivery_city, "Austin");
   assert.equal(detail.rfq.sample, true);
@@ -477,12 +477,12 @@ test("participants directory + health version", async () => {
 test("rfq filters + pagination with total", async () => {
   const env = makeEnv();
   const sell = await call(env, "GET", "/api/rfqs?side=sell", buyer);
-  assert.equal(sell.body.total, 1);
+  assert.equal(sell.body.total, 9); // 1 original + 8 expanded Sample
   assert.equal(sell.body.rfqs[0].rfq.side, "sell");
   const h100 = await call(env, "GET", "/api/rfqs?gpu=H100&status=open", buyer);
-  assert.equal(h100.body.total, 1);
+  assert.equal(h100.body.total, 5); // 1 original + 4 expanded Sample
   const page = await call(env, "GET", "/api/rfqs?limit=1&offset=1", buyer);
-  assert.equal(page.body.total, 2);
+  assert.equal(page.body.total, 26);
   assert.equal(page.body.rfqs.length, 1);
   assert.equal(page.body.limit, 1);
   assert.equal(page.body.offset, 1);
@@ -581,10 +581,10 @@ test("schema is rerunnable (idempotent fresh D1)", async () => {
   db.exec(SCHEMA);
   db.exec(SCHEMA);
   const n = db.prepare("SELECT COUNT(*) AS n FROM rfqs").get().n;
-  assert.equal(Number(n), 2);
+  assert.equal(Number(n), 26);
   const health = await call(env, "GET", "/api/health", buyer);
-  assert.equal(health.body.counts.rfqs, 2);
-  assert.equal(health.body.counts.quotes, 6);
+  assert.equal(health.body.counts.rfqs, 26);
+  assert.equal(health.body.counts.quotes, 66);
 });
 
 // ---------------------------------------------------------- intake tests
@@ -1381,6 +1381,7 @@ test("latency: bootstrap/list query count bounded (no N+1)", async () => {
       .run("lat-quote-" + i, "lat-rfq-" + i, "dealer-b", 21000000, 0,
         "C", 30, 12, "submitted", 1, "2026-12-26T00:00:00.000Z");
   }
+  await call(env, "GET", "/api/health", buyer); // warm cold-start top-ups
   let prepares = 0;
   const orig = env.DB.prepare;
   env.DB.prepare = (sql) => { prepares++; return orig(sql); };
