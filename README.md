@@ -108,6 +108,18 @@ are stored only as salted PBKDF2 hashes):
 | Dealer D | `dealerd@dealer-d.example` | `DealerD-Sample-2026!` |
 | Dealer E | `dealere@dealer-e.example` | `DealerE-Sample-2026!` |
 
+## Owner dashboard (separate site)
+
+The company owner gets a **separate control-room website** — not
+attached to the buyer/dealer site — showing the whole company:
+requests, quotes, trades, GMV, fees, escrow, settlement pipeline,
+people & KYB approvals, price marks, ledger, audit, notifications,
+intake review, policies, and system health. The owner can approve
+or reject new companies, but cannot bid, award, or move settlement.
+Sample owner login: `owner@awarddesk.example` /
+`Owner-Sample-2026!`. Deploy it as a second free Worker with
+[`docs/OWNER.md`](docs/OWNER.md).
+
 ## Real data, clearly labelled
 
 Prices on the site are not invented. The database holds **38 cited public
@@ -151,8 +163,8 @@ Everything runs on free tiers. No credit card, no paid services.
 ## Run it yourself
 
 ```bash
-# Tests — backend, login, security red-team, and catalog (97 tests)
-node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_redteam.mjs tests/test_catalog.mjs
+# Tests — backend, login, owner, security red-team, and catalog (101 tests)
+node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs
 
 # Python core tests
 python3 -m unittest discover -s tests -p 'test_*.py'
@@ -191,6 +203,7 @@ This is a working product, not a finished company. Plainly:
 - [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) — every price and its source
 - [`docs/SECURITY.md`](docs/SECURITY.md) — threats, fixes, and open risks
 - [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — how the live site is deployed
+- [`docs/OWNER.md`](docs/OWNER.md) — owner dashboard: what it shows and how to deploy the second site
 
 ## License
 

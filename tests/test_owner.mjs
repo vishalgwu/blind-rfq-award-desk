@@ -1,0 +1,224 @@
+// Owner dashboard tests: /api/owner/* is owner-session only.
+// Buyer/dealer sessions get 403, no session 401, header actors never
+// qualify, and the owner cannot trade on the participant surface.
+// Run: node --test tests/test_owner.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import worker from "../src/worker.js";
+
+const SCHEMA = readFileSync(new URL("../db/schema.sql", import.meta.url),
+  "utf8");
+function fakeD1() {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec(SCHEMA);
+  const wrap = (sql, binds = []) => ({
+    bind: (...a) => wrap(sql, a),
+    async first() { const r = sqlite.prepare(sql).get(...binds);
+      return r === undefined ? null : { ...r }; },
+    async all() { return { results: sqlite.prepare(sql).all(...binds)
+      .map((r) => ({ ...r })) }; },
+    async run() { const i = sqlite.prepare(sql).run(...binds);
+      return { success: true, meta: { changes: Number(i.changes),
+        last_row_id: Number(i.lastInsertRowid) } }; },
+    _exec() { return sqlite.prepare(sql).run(...binds); },
+    _batchResult() {
+      if (/^\s*(select|with)\b/i.test(sql))
+        return { success: true,
+          results: sqlite.prepare(sql).all(...binds)
+            .map((r) => ({ ...r })), meta: { changes: 0 } };
+      const i = this._exec();
+      return { success: true, results: [],
+        meta: { changes: Number(i.changes) } };
+    },
+  });
+  return { prepare: (sql) => wrap(sql), _sqlite: sqlite,
+    async batch(stmts) { sqlite.exec("BEGIN");
+      try { const out = stmts.map((s) => s._batchResult());
+        sqlite.exec("COMMIT"); return out;
+      } catch (e) { sqlite.exec("ROLLBACK"); throw e; } } };
+}
+const makeEnv = (extra = {}) => ({ DB: fakeD1(),
+  ASSETS: { fetch: async () => new Response("static", { status: 200 }) },
+  ...extra });
+async function call(env, method, path, { body, headers = {} } = {}) {
+  const h = { ...headers };
+  if (body !== undefined) h["content-type"] = "application/json";
+  const res = await worker.fetch(new Request("http://test" + path,
+    { method, headers: h,
+      body: body === undefined ? undefined : JSON.stringify(body) }), env);
+  const text = await res.text();
+  let parsed = null; try { parsed = JSON.parse(text); } catch {}
+  return { status: res.status, body: parsed, headers: res.headers };
+}
+const OWNER = { email: "owner@awarddesk.example",
+  password: "Owner-Sample-2026!" };
+const BUYER1 = { email: "buyer1@northwind.example",
+  password: "Buyer1-Sample-2026!" };
+const DEALERA = { email: "dealera@dealer-a.example",
+  password: "DealerA-Sample-2026!" };
+async function login(env, creds) {
+  const r = await call(env, "POST", "/api/auth/login", { body: creds });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  return { token: r.body.session_token, user: r.body.user,
+    headers: { authorization: "Bearer " + r.body.session_token } };
+}
+const OWNER_GETS = ["/api/owner/overview", "/api/owner/rfqs",
+  "/api/owner/quotes", "/api/owner/trades", "/api/owner/participants",
+  "/api/owner/market", "/api/owner/ledger", "/api/owner/audit",
+  "/api/owner/notifications", "/api/owner/policies",
+  "/api/owner/intake", "/api/owner/health"];
+
+test("owner: login role owner, not a participant, sees whole company",
+  async () => {
+    const env = makeEnv();
+    const owner = await login(env, OWNER);
+    assert.equal(owner.user.role, "owner");
+    assert.equal(owner.user.participant_id, null);
+    assert.equal(owner.user.sample_account, true);
+    const me = await call(env, "GET", "/api/auth/me",
+      { headers: owner.headers });
+    assert.equal(me.body.user.role, "owner");
+    // Owner is not in the participant directory / counts.
+    const parts = await call(env, "GET", "/api/participants");
+    assert.equal(parts.body.participants.length, 8);
+    assert.ok(!JSON.stringify(parts.body).includes("owner"));
+
+    for (const path of OWNER_GETS) {
+      const r = await call(env, "GET", path, { headers: owner.headers });
+      assert.equal(r.status, 200, path + " " + JSON.stringify(r.body));
+    }
+    const ov = await call(env, "GET", "/api/owner/overview",
+      { headers: owner.headers });
+    assert.equal(ov.body.kpis.rfqs, 26);
+    assert.equal(ov.body.kpis.rfqs_open, 26);
+    assert.equal(ov.body.kpis.quotes, 88);
+    assert.equal(ov.body.kpis.participants, 8);
+    assert.equal(ov.body.kpis.buyers, 3);
+    assert.equal(ov.body.kpis.dealers, 5);
+    assert.equal(ov.body.kpis.cited_observations, 38);
+    assert.equal(ov.body.reconciliation.ok, true);
+    // Owner sees rival quotes + invite lists + full delivery.
+    const quotes = await call(env, "GET", "/api/owner/quotes?limit=500",
+      { headers: owner.headers });
+    assert.equal(quotes.body.quotes.length, 88);
+    const rfqs = await call(env, "GET", "/api/owner/rfqs?limit=500",
+      { headers: owner.headers });
+    const sample1 = rfqs.body.rfqs.find((r) => r.id === "rfq-sample-1");
+    assert.deepEqual(sample1.invited_dealers,
+      ["dealer-a", "dealer-b", "dealer-c"]);
+    assert.equal(sample1.delivery_city, "Austin");
+    assert.ok(sample1.delivery_street);
+    const market = await call(env, "GET", "/api/owner/market",
+      { headers: owner.headers });
+    assert.equal(market.body.cited_count, 38);
+    const health = await call(env, "GET", "/api/owner/health",
+      { headers: owner.headers });
+    assert.equal(health.body.config.header_actors_allowed, false);
+  });
+
+test("owner: buyer/dealer 403, anonymous 401, headers never qualify",
+  async () => {
+    const env = makeEnv();
+    for (const creds of [BUYER1, DEALERA]) {
+      const u = await login(env, creds);
+      for (const path of OWNER_GETS) {
+        const r = await call(env, "GET", path, { headers: u.headers });
+        assert.equal(r.status, 403, creds.email + " " + path);
+        assert.equal(r.body.code, "owner_required");
+      }
+      const kyb = await call(env, "POST",
+        "/api/owner/participants/buyer-1/approve",
+        { headers: u.headers, body: {} });
+      assert.equal(kyb.status, 403);
+    }
+    for (const path of OWNER_GETS)
+      assert.equal((await call(env, "GET", path)).status, 401, path);
+    // Even with the test-only header flag on, headers are not owner.
+    const flagged = makeEnv({ AUTH_ALLOW_HEADER_ACTORS: "1" });
+    for (const headers of [{ "x-role": "owner", "x-actor": "owner-1" },
+        { "x-role": "buyer", "x-actor": "buyer-1" }]) {
+      const r = await call(flagged, "GET", "/api/owner/overview",
+        { headers });
+      assert.ok([401, 403].includes(r.status), JSON.stringify(r));
+    }
+    // Wrong owner password: same 401 oracle as participants.
+    const bad = await call(env, "POST", "/api/auth/login",
+      { body: { ...OWNER, password: "wrong" } });
+    assert.equal(bad.status, 401);
+    assert.equal(bad.body.code, "invalid_credentials");
+  });
+
+test("owner: KYB approve/reject works; owner cannot trade", async () => {
+    const env = makeEnv();
+    const owner = await login(env, OWNER);
+    const applied = await call(env, "POST", "/api/participants/apply",
+      { body: { org_name: "New Compute Co", type: "dealer",
+        region: "Texas", contact_email: "ops@newcompute.example" } });
+    assert.equal(applied.status, 201, JSON.stringify(applied.body));
+    const pid = applied.body.application.participant_id;
+    const people = await call(env, "GET", "/api/owner/participants",
+      { headers: owner.headers });
+    const pending = people.body.participants.find((p) => p.id === pid);
+    assert.equal(pending.kyb_status, "pending");
+    assert.equal(pending.contact_email, "ops@newcompute.example");
+    const approved = await call(env, "POST",
+      `/api/owner/participants/${pid}/approve`,
+      { headers: owner.headers, body: {} });
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    assert.equal(approved.body.participant.kyb_status, "verified");
+    // Second decision on a decided application conflicts.
+    const again = await call(env, "POST",
+      `/api/owner/participants/${pid}/reject`,
+      { headers: owner.headers, body: {} });
+    assert.equal(again.status, 409);
+    // Audit records the owner as actor.
+    const audit = await call(env, "GET", "/api/owner/audit?limit=5",
+      { headers: owner.headers });
+    assert.ok(audit.body.audit.some((a) =>
+      a.event === "kyb_approved" && a.actor_id === "owner-1"));
+
+    // Owner session is refused on the participant/trading surface.
+    for (const [method, path, body] of [
+        ["GET", "/api/rfqs", undefined],
+        ["GET", "/api/bootstrap", undefined],
+        ["POST", "/api/rfqs", { side: "sell", gpu: "H100",
+          quantity: 1, grade_minimum: "C", warranty_min_months: 0,
+          max_lead_days: 30, delivery_city: "Austin",
+          delivery_state: "TX", delivery_street: "1 Owner Way" }],
+        ["POST", "/api/rfqs/rfq-sample-1/award",
+          { quote_id: "quote-sample-b", binding_ack: true }],
+        ["GET", "/api/notifications", undefined],
+        ["GET", "/api/ledger/balances", undefined]]) {
+      const r = await call(env, method, path,
+        { headers: owner.headers, body });
+      assert.equal(r.status, 403, method + " " + path);
+      assert.equal(r.body.code, "owner_dashboard_only");
+    }
+    // Public market + health still work for the owner.
+    assert.equal((await call(env, "GET", "/api/market",
+      { headers: owner.headers })).status, 200);
+    // Logout revokes the owner session.
+    await call(env, "POST", "/api/auth/logout",
+      { headers: owner.headers, body: {} });
+    assert.equal((await call(env, "GET", "/api/owner/overview",
+      { headers: owner.headers })).status, 401);
+  });
+
+test("owner: migration seeds owner tables on pre-owner database",
+  async () => {
+    const env = makeEnv();
+    env.DB._sqlite.exec(
+      "DROP TABLE owner_sessions; DROP TABLE owner_users;");
+    const owner = await login(env, OWNER);
+    const ov = await call(env, "GET", "/api/owner/overview",
+      { headers: owner.headers });
+    assert.equal(ov.status, 200);
+    assert.equal(ov.body.kpis.rfqs, 26);
+    // Main site unchanged: buyer login + own data still work.
+    const buyer = await login(env, BUYER1);
+    const boot = await call(env, "GET", "/api/bootstrap",
+      { headers: buyer.headers });
+    assert.equal(boot.body.rfqs.length, 10);
+  });

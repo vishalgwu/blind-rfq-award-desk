@@ -8,7 +8,10 @@
 // x-role/x-actor impersonation is rejected unless the test-only env
 // flag AUTH_ALLOW_HEADER_ACTORS=1 is set (off in wrangler.jsonc).
 // Market prices stay public without login. Seeded logins are Sample
-// accounts (see README). The server — never the client — enforces:
+// accounts (see README). The company owner/controller has a separate
+// account (role 'owner', never a participant) for /api/owner/* only
+// (separate dashboard site, docs/OWNER.md); owner sessions cannot
+// trade. The server — never the client — enforces:
 //   * only INVITED bidders see a request at all (invited_dealers);
 //     uninvited dealers get no list/inbox/detail/notification rows;
 //   * dealers see only their own quotes and delivery STATE only
@@ -123,7 +126,27 @@ const AUTH_TABLES_SQL = [
   "expires_at TEXT NOT NULL, revoked_at TEXT, last_seen_at TEXT)",
   "CREATE INDEX IF NOT EXISTS idx_sessions_user " +
   "ON sessions(user_id, expires_at)",
+  // Owner/controller credentials: separate tables, never a participant,
+  // so the owner can never be invited, bid, or award (docs/OWNER.md).
+  "CREATE TABLE IF NOT EXISTS owner_users (id TEXT PRIMARY KEY, " +
+  "email TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL " +
+  "DEFAULT 'Company Owner', password_hash TEXT NOT NULL, " +
+  "password_salt TEXT NOT NULL, iterations INTEGER NOT NULL, " +
+  "is_sample INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL " +
+  "DEFAULT '2026-12-26T00:00:00.000Z', last_login_at TEXT)",
+  "CREATE TABLE IF NOT EXISTS owner_sessions (token_hash TEXT " +
+  "PRIMARY KEY, user_id TEXT NOT NULL REFERENCES owner_users(id), " +
+  "created_at TEXT NOT NULL, expires_at TEXT NOT NULL, " +
+  "revoked_at TEXT, last_seen_at TEXT)",
+  "CREATE INDEX IF NOT EXISTS idx_owner_sessions_user " +
+  "ON owner_sessions(user_id, expires_at)",
 ];
+const OWNER_SEED_SQL =
+  "INSERT OR IGNORE INTO owner_users (id, email, display_name, " +
+  "password_hash, password_salt, iterations, is_sample) VALUES " +
+  "('user-owner-1','owner@awarddesk.example','Company Owner'," +
+  "'2406eb69ff1ee624a7e259b6079a3d6d71cc9c0c577ba5056f9b6664f5f3defc'," +
+  "'9c41f7a2b8d34e6f90a1c5d27b3e8f04',100000,1)";
 // Sample login accounts: PBKDF2-HMAC-SHA256 hashes only; the sample
 // passwords are documented in README.md / the login screen for review.
 const AUTH_SEED_SQL =
@@ -231,10 +254,9 @@ async function ensureCoreSchema(db) {
     "'verified','2026-11-24T00:00:00.000Z')").run();
   // Login tables + Sample accounts for databases created before auth
   // existed (fresh databases get them from db/schema.sql). Idempotent.
-  await db.prepare(AUTH_TABLES_SQL[0]).run();
-  await db.prepare(AUTH_TABLES_SQL[1]).run();
-  await db.prepare(AUTH_TABLES_SQL[2]).run();
+  for (const stmt of AUTH_TABLES_SQL) await db.prepare(stmt).run();
   await db.prepare(AUTH_SEED_SQL).run();
+  await db.prepare(OWNER_SEED_SQL).run();
   await db.prepare(CITED_TOPUP_SQL).run();
   await db.prepare(SAMPLE_RFQS_TOPUP_SQL).run();
   await db.prepare(SAMPLE_QUOTES_TOPUP_SQL).run();
@@ -437,19 +459,39 @@ function clearSessionCookie(request) {
 }
 function userView(row) {
   return { id: row.user_id, email: row.email,
-    participant_id: row.participant_id, name: row.name, role: row.role,
+    participant_id: row.participant_id ?? null,
+    name: row.name || row.display_name || null,
+    role: row.role || "owner",
     sample_account: !!row.is_sample };
 }
 async function sessionAuth(request, db) {
   const token = sessionTokenFrom(request);
   if (!token) return null;
+  const tokenHash = await sha256HexEarly(token);
+  // Owner/controller session: role 'owner', actor 'owner-1', no
+  // participant row. Router restricts it to /api/owner/* (+ auth/me,
+  // health, market); it can never trade.
+  const ownerRow = await db.prepare(
+    "SELECT s.expires_at, s.revoked_at, u.id AS user_id, u.email, " +
+    "u.display_name, u.is_sample FROM owner_sessions s " +
+    "JOIN owner_users u ON u.id = s.user_id WHERE s.token_hash = ?")
+    .bind(tokenHash).first();
+  if (ownerRow) {
+    if (ownerRow.revoked_at ||
+        Date.parse(ownerRow.expires_at) <= Date.now())
+      return fail(401, "session expired or invalid; log in again",
+        "session_invalid");
+    return { role: "owner", actor: "owner-1", participant: null,
+      user: userView(ownerRow),
+      session_expires_at: ownerRow.expires_at };
+  }
   const row = await db.prepare(
     "SELECT s.expires_at, s.revoked_at, u.id AS user_id, u.email, " +
     "u.participant_id, u.is_sample, p.name, p.role, p.kyb_status " +
     "FROM sessions s JOIN users u ON u.id = s.user_id " +
     "JOIN participants p ON p.id = u.participant_id " +
     "WHERE s.token_hash = ?")
-    .bind(await sha256HexEarly(token)).first();
+    .bind(tokenHash).first();
   if (!row || row.revoked_at ||
       Date.parse(row.expires_at) <= Date.now())
     return fail(401, "session expired or invalid; log in again",
@@ -499,12 +541,20 @@ async function handleLogin(db, env, request, body) {
   const password = String((body && body.password) || "");
   if (!email || !password || email.length > 254 || password.length > 512)
     return fail(401, "invalid email or password", "invalid_credentials");
-  const row = await db.prepare(
+  let row = await db.prepare(
     "SELECT u.id AS user_id, u.email, u.participant_id, u.is_sample, " +
     "u.password_hash, u.password_salt, u.iterations, p.name, p.role, " +
     "p.kyb_status FROM users u JOIN participants p " +
     "ON p.id = u.participant_id WHERE u.email = ?")
     .bind(email).first();
+  let isOwner = false;
+  if (!row) {
+    row = await db.prepare(
+      "SELECT id AS user_id, email, display_name, is_sample, " +
+      "password_hash, password_salt, iterations FROM owner_users " +
+      "WHERE email = ?").bind(email).first();
+    isOwner = !!row;
+  }
   // Always run PBKDF2 (dummy salt for unknown email) so response time
   // does not reveal whether the account exists.
   const presented = await pbkdf2Hex(password,
@@ -512,19 +562,23 @@ async function handleLogin(db, env, request, body) {
     row ? row.iterations : 100000);
   if (!row || !timingSafeEqualHex(presented, row.password_hash))
     return fail(401, "invalid email or password", "invalid_credentials");
-  if (row.kyb_status !== "verified")
+  if (!isOwner && row.kyb_status !== "verified")
     return fail(403, "participant is not KYB-verified", "not_verified");
   const token = "ses_" + crypto.randomUUID().replace(/-/g, "") +
     crypto.randomUUID().replace(/-/g, "");
   const when = nowIso();
   const expires = new Date(Date.now() + sessionTtlMs(env)).toISOString();
+  const sessTable = isOwner ? "owner_sessions" : "sessions";
+  const userTable = isOwner ? "owner_users" : "users";
   await db.batch([
-    db.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(when),
-    db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, " +
-      "expires_at, last_seen_at) VALUES (?,?,?,?,?)")
+    db.prepare("DELETE FROM " + sessTable + " WHERE expires_at <= ?")
+      .bind(when),
+    db.prepare("INSERT INTO " + sessTable +
+      " (token_hash, user_id, created_at, expires_at, last_seen_at) " +
+      "VALUES (?,?,?,?,?)")
       .bind(await sha256HexEarly(token), row.user_id, when, expires, when),
-    db.prepare("UPDATE users SET last_login_at = ? WHERE id = ?")
-      .bind(when, row.user_id),
+    db.prepare("UPDATE " + userTable +
+      " SET last_login_at = ? WHERE id = ?").bind(when, row.user_id),
   ]);
   const res = json({ user: userView(row), session_token: token,
     expires_at: expires,
@@ -535,10 +589,17 @@ async function handleLogin(db, env, request, body) {
 }
 async function handleLogout(db, request) {
   const token = sessionTokenFrom(request);
-  if (token)
-    await db.prepare("UPDATE sessions SET revoked_at = ? " +
-      "WHERE token_hash = ? AND revoked_at IS NULL")
-      .bind(nowIso(), await sha256HexEarly(token)).run();
+  if (token) {
+    const tokenHash = await sha256HexEarly(token);
+    await db.batch([
+      db.prepare("UPDATE sessions SET revoked_at = ? " +
+        "WHERE token_hash = ? AND revoked_at IS NULL")
+        .bind(nowIso(), tokenHash),
+      db.prepare("UPDATE owner_sessions SET revoked_at = ? " +
+        "WHERE token_hash = ? AND revoked_at IS NULL")
+        .bind(nowIso(), tokenHash),
+    ]);
+  }
   const res = json({ ok: true });
   res.headers.set("set-cookie", clearSessionCookie(request));
   return res;
@@ -2165,7 +2226,8 @@ async function handleListApplications(db) {
     kyb_status: r.kyb_status, region: r.region,
     contact_email: r.contact_email, applied_at: r.joined_at })) });
 }
-async function handleKybDecision(db, participantId, decision) {
+async function handleKybDecision(db, participantId, decision,
+    actor = "operator") {
   const row = await db.prepare(
     "SELECT id, name, role, kyb_status FROM participants WHERE id = ?")
     .bind(participantId).first();
@@ -2180,7 +2242,7 @@ async function handleKybDecision(db, participantId, decision) {
       "AND kyb_status = 'pending'").bind(next, participantId),
     db.prepare("UPDATE participant_applications SET decided_at = ? " +
       "WHERE participant_id = ?").bind(when, participantId),
-    auditStmt(db, participantId, "participant", participantId, "operator",
+    auditStmt(db, participantId, "participant", participantId, actor,
       decision === "approve" ? "kyb_approved" : "kyb_rejected",
       { org_name: row.name, type: row.role }, when),
   ]);
@@ -4588,6 +4650,317 @@ async function handleFeedbackEvalExport(db, auth) {
     cases });
 }
 
+// ------------------------------------------------------ owner dashboard
+// Company owner/controller surface (/api/owner/*), served to the
+// separate owner dashboard site (owner/, wrangler.owner.jsonc). The
+// owner sees the whole company — every request, quote, trade, ledger
+// account, audit event, notification, policy and intake — because
+// operating the venue (KYB decisions, stuck settlements, fee/escrow
+// reconciliation, price-mark integrity, abuse) is impossible blind.
+// Safe actions only: KYB approve/reject. The owner cannot award,
+// quote, move settlement, or edit policies here; trading stays with
+// the parties, policy changes stay operator-token gated. Buyer/dealer
+// sessions get 403, no session 401, header actors never qualify.
+async function requireOwner(request, db) {
+  const auth = await sessionAuth(request, db);
+  if (!auth) return fail(401, "owner login required", "unauthorized");
+  if (auth instanceof Response) return auth;
+  if (auth.role !== "owner")
+    return fail(403, "owner account required", "owner_required");
+  return auth;
+}
+function ownerLimit(url, fallback = 100) {
+  return pageParam(url, "limit", fallback, 1, 500);
+}
+function parseJsonSafe(text, fallback) {
+  try { return JSON.parse(text || ""); } catch { return fallback; }
+}
+async function handleOwnerOverview(db, env) {
+  const [kpi, rfqStatus, quoteStatus, tradeStatus, partStatus,
+    intakeStatus, notifStatus, recent] = await db.batch([
+    db.prepare(
+      "SELECT (SELECT COUNT(*) FROM rfqs) AS rfqs, " +
+      "(SELECT COUNT(*) FROM rfqs WHERE status = 'open') AS rfqs_open, " +
+      "(SELECT COUNT(*) FROM rfqs WHERE status = 'open' AND " +
+      " quote_deadline_at IS NOT NULL AND quote_deadline_at <= ?) " +
+      " AS rfqs_deadline_passed, " +
+      "(SELECT COUNT(*) FROM quotes) AS quotes, " +
+      "(SELECT COUNT(*) FROM trades) AS trades, " +
+      "(SELECT COALESCE(SUM(total_cents),0) FROM trades " +
+      " WHERE status != 'cancelled') AS gmv_cents, " +
+      "(SELECT COALESCE(SUM(total_cents),0) FROM trades " +
+      " WHERE status = 'settled') AS settled_gmv_cents, " +
+      "(SELECT COALESCE(SUM(platform_fee_cents),0) FROM trades " +
+      " WHERE status != 'cancelled') AS fees_cents, " +
+      "(SELECT COUNT(*) FROM participants) AS participants, " +
+      "(SELECT COUNT(*) FROM participants WHERE role = 'buyer' " +
+      " AND kyb_status = 'verified') AS buyers, " +
+      "(SELECT COUNT(*) FROM participants WHERE role = 'dealer' " +
+      " AND kyb_status = 'verified') AS dealers, " +
+      "(SELECT COUNT(*) FROM participants " +
+      " WHERE kyb_status = 'pending') AS kyb_pending, " +
+      "(SELECT COUNT(*) FROM market_observations " +
+      " WHERE kind = 'cited') AS cited_observations, " +
+      "(SELECT COUNT(*) FROM audit_events) AS audit_events, " +
+      "(SELECT COUNT(*) FROM agents WHERE status = 'active') " +
+      " AS agents_active").bind(nowIso()),
+    db.prepare("SELECT side, status, COUNT(*) AS n FROM rfqs " +
+      "GROUP BY side, status ORDER BY side, status"),
+    db.prepare("SELECT status, COUNT(*) AS n FROM quotes " +
+      "GROUP BY status ORDER BY status"),
+    db.prepare("SELECT status, COUNT(*) AS n, " +
+      "COALESCE(SUM(total_cents),0) AS total_cents, " +
+      "COALESCE(SUM(platform_fee_cents),0) AS fees_cents " +
+      "FROM trades GROUP BY status ORDER BY status"),
+    db.prepare("SELECT role, kyb_status, COUNT(*) AS n " +
+      "FROM participants GROUP BY role, kyb_status " +
+      "ORDER BY role, kyb_status"),
+    db.prepare("SELECT status, COUNT(*) AS n FROM intake_submissions " +
+      "GROUP BY status ORDER BY status"),
+    db.prepare("SELECT channel, status, COUNT(*) AS n " +
+      "FROM notifications GROUP BY channel, status " +
+      "ORDER BY channel, status"),
+    db.prepare("SELECT id, rfq_id, entity_type, entity_id, actor_id, " +
+      "event, detail_json, created_at FROM audit_events " +
+      "ORDER BY id DESC LIMIT 15"),
+  ]);
+  const rec = await reconciliation(db);
+  return json({
+    kpis: kpi.results[0],
+    rfqs_by_side_status: rfqStatus.results,
+    quotes_by_status: quoteStatus.results,
+    settlement_pipeline: tradeStatus.results,
+    participants_by_role_kyb: partStatus.results,
+    intake_by_status: intakeStatus.results,
+    notifications_by_channel_status: notifStatus.results,
+    reconciliation: rec,
+    platform_fee_bps: platformFeeBps(env),
+    recent_activity: recent.results.map((r) => ({
+      id: r.id, rfq_id: r.rfq_id, entity_type: r.entity_type,
+      entity_id: r.entity_id, actor_id: r.actor_id, event: r.event,
+      detail: parseJsonSafe(r.detail_json, {}),
+      created_at: r.created_at })),
+  });
+}
+async function handleOwnerRfqs(db, url) {
+  const limit = ownerLimit(url);
+  if (limit === null)
+    return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  const rows = (await db.prepare(
+    "SELECT r.*, p.name AS buyer_name, " +
+    "(SELECT COUNT(*) FROM quotes q WHERE q.rfq_id = r.id) " +
+    "AS quote_count FROM rfqs r " +
+    "JOIN participants p ON p.id = r.buyer_id " +
+    "ORDER BY r.created_at DESC, r.id DESC LIMIT ?")
+    .bind(limit).all()).results;
+  return json({ rfqs: rows.map((r) => ({
+    // Owner sees creator view: invite list + full delivery included.
+    ...rfqView(r, { actor: r.buyer_id }), quote_count: r.quote_count,
+  })) });
+}
+async function handleOwnerQuotes(db, url) {
+  const limit = ownerLimit(url, 200);
+  if (limit === null)
+    return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  const rows = (await db.prepare(
+    "SELECT q.*, p.name AS dealer_name, r.gpu AS _gpu, " +
+    "r.quantity AS _quantity, r.grade_minimum AS _grade_minimum, " +
+    "r.max_lead_days AS _max_lead_days, " +
+    "r.warranty_min_months AS _warranty_min_months, " +
+    "r.side AS _side, r.buyer_id AS _creator_id FROM quotes q " +
+    "JOIN participants p ON p.id = q.dealer_id " +
+    "JOIN rfqs r ON r.id = q.rfq_id " +
+    "ORDER BY q.created_at DESC, q.id DESC LIMIT ?")
+    .bind(limit).all()).results;
+  return json({ quotes: rows.map((q) => ({
+    ...quoteView({ quantity: q._quantity,
+      grade_minimum: q._grade_minimum, max_lead_days: q._max_lead_days,
+      warranty_min_months: q._warranty_min_months }, q),
+    gpu: q._gpu, side: q._side, creator_id: q._creator_id,
+  })) });
+}
+async function handleOwnerTrades(db, url) {
+  const limit = ownerLimit(url);
+  if (limit === null)
+    return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  const rows = (await db.prepare(
+    "SELECT t.*, d.name AS dealer_name, b.name AS buyer_name, " +
+    "r.gpu, r.side FROM trades t " +
+    "JOIN participants d ON d.id = t.dealer_id " +
+    "JOIN participants b ON b.id = t.buyer_id " +
+    "JOIN rfqs r ON r.id = t.rfq_id " +
+    "ORDER BY t.created_at DESC, t.id DESC LIMIT ?")
+    .bind(limit).all()).results;
+  return json({ trades: rows.map((t) => ({
+    ...tradeView(t), buyer_name: t.buyer_name, gpu: t.gpu,
+    side: t.side })) });
+}
+async function handleOwnerParticipants(db) {
+  const rows = (await db.prepare(
+    "SELECT p.id, p.name, p.role, p.kyb_status, p.joined_at, " +
+    "a.region, a.contact_email, a.applied_at, a.decided_at, " +
+    "u.email AS login_email, u.last_login_at, " +
+    "(SELECT COUNT(*) FROM rfqs r WHERE r.buyer_id = p.id) " +
+    " AS rfq_count, " +
+    "(SELECT COUNT(*) FROM quotes q WHERE q.dealer_id = p.id) " +
+    " AS quote_count, " +
+    "(SELECT COUNT(*) FROM trades t WHERE t.buyer_id = p.id " +
+    " OR t.dealer_id = p.id) AS trade_count " +
+    "FROM participants p " +
+    "LEFT JOIN participant_applications a " +
+    " ON a.participant_id = p.id " +
+    "LEFT JOIN users u ON u.participant_id = p.id " +
+    "ORDER BY p.role, p.id").all()).results;
+  return json({ participants: rows });
+}
+async function handleOwnerMarket(db) {
+  const market = await marketData(db);
+  return json({ ...market,
+    cited_count: market.observations.length });
+}
+async function handleOwnerLedger(db, url) {
+  const limit = ownerLimit(url, 100);
+  if (limit === null)
+    return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  const [balRes, entryRes] = await db.batch([
+    db.prepare("SELECT account, " +
+      "SUM(debit_cents) - SUM(credit_cents) AS balance_cents, " +
+      "SUM(debit_cents) AS debit_cents, " +
+      "SUM(credit_cents) AS credit_cents, COUNT(*) AS entries " +
+      "FROM ledger_entries GROUP BY account ORDER BY account"),
+    db.prepare("SELECT id, journal_id, trade_id, account, " +
+      "debit_cents, credit_cents, memo, created_at " +
+      "FROM ledger_entries ORDER BY id DESC LIMIT ?").bind(limit),
+  ]);
+  return json({ balances: balRes.results,
+    reconciliation: await reconciliation(db),
+    entries: entryRes.results });
+}
+async function handleOwnerAudit(db, url) {
+  const limit = ownerLimit(url, 100);
+  if (limit === null)
+    return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  const rows = (await db.prepare(
+    "SELECT id, rfq_id, entity_type, entity_id, actor_id, event, " +
+    "detail_json, created_at FROM audit_events " +
+    "ORDER BY id DESC LIMIT ?").bind(limit).all()).results;
+  return json({ audit: rows.map((r) => ({
+    id: r.id, rfq_id: r.rfq_id, entity_type: r.entity_type,
+    entity_id: r.entity_id, actor_id: r.actor_id, event: r.event,
+    detail: parseJsonSafe(r.detail_json, {}),
+    created_at: r.created_at })) });
+}
+async function handleOwnerNotifications(db, url) {
+  const limit = ownerLimit(url, 100);
+  if (limit === null)
+    return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  const [rowsRes, countRes] = await db.batch([
+    db.prepare("SELECT n.id, n.recipient_id, p.name AS recipient_name, " +
+      "n.event_type, n.rfq_id, n.detail_json, n.created_at, " +
+      "n.read_at, n.channel, n.status, n.attempts, " +
+      "n.next_attempt_at, n.sent_at, n.last_error " +
+      "FROM notifications n " +
+      "JOIN participants p ON p.id = n.recipient_id " +
+      "ORDER BY n.id DESC LIMIT ?").bind(limit),
+    db.prepare("SELECT channel, status, COUNT(*) AS n " +
+      "FROM notifications GROUP BY channel, status " +
+      "ORDER BY channel, status"),
+  ]);
+  return json({
+    counts: countRes.results,
+    notifications: rowsRes.results.map((r) => ({
+      ...r, detail: parseJsonSafe(r.detail_json, {}),
+      detail_json: undefined })),
+  });
+}
+async function handleOwnerIntake(db, url) {
+  const limit = ownerLimit(url, 100);
+  if (limit === null)
+    return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  const status = url.searchParams.get("status");
+  if (status && !["draft", "needs_review", "rejected",
+      "confirming", "confirmed"].includes(status))
+    return fail(422, "unknown intake status", "invalid_status");
+  const rows = (await db.prepare(
+    "SELECT i.*, p.name AS actor_name, p.role AS actor_role " +
+    "FROM intake_submissions i " +
+    "JOIN participants p ON p.id = i.actor_id " +
+    (status ? "WHERE i.status = ? " : "") +
+    "ORDER BY i.created_at DESC, i.id DESC LIMIT ?")
+    .bind(...(status ? [status, limit] : [limit])).all()).results;
+  return json({ intake: rows.map((r) => ({
+    ...intakeView(r), actor_id: r.actor_id,
+    actor_name: r.actor_name, actor_role: r.actor_role })) });
+}
+async function handleOwnerHealth(db, env) {
+  const counts = await db.prepare(
+    "SELECT (SELECT COUNT(*) FROM participants) AS participants, " +
+    "(SELECT COUNT(*) FROM users) AS users, " +
+    "(SELECT COUNT(*) FROM sessions WHERE revoked_at IS NULL " +
+    " AND expires_at > ?) AS sessions_active, " +
+    "(SELECT COUNT(*) FROM rfqs) AS rfqs, " +
+    "(SELECT COUNT(*) FROM quotes) AS quotes, " +
+    "(SELECT COUNT(*) FROM trades) AS trades, " +
+    "(SELECT COUNT(*) FROM audit_events) AS audit_events, " +
+    "(SELECT COUNT(*) FROM ledger_entries) AS ledger_entries, " +
+    "(SELECT COUNT(*) FROM market_observations) " +
+    " AS market_observations, " +
+    "(SELECT COUNT(*) FROM intake_submissions) " +
+    " AS intake_submissions, " +
+    "(SELECT COUNT(*) FROM notifications " +
+    " WHERE status = 'pending') AS notifications_pending, " +
+    "(SELECT COUNT(*) FROM agents) AS agents")
+    .bind(nowIso()).first();
+  const rec = await reconciliation(db);
+  return json({ ok: rec.ok, db: true, version: VERSION,
+    started_at: STARTED_AT,
+    uptime_seconds: Math.max(0, Math.floor(
+      (Date.now() - Date.parse(STARTED_AT)) / 1000)),
+    counts, reconciliation: rec,
+    config: { platform_fee_bps: platformFeeBps(env),
+      header_actors_allowed:
+        !!(env && env.AUTH_ALLOW_HEADER_ACTORS === "1"),
+      intake_llm_configured: !!(env && env.OPENAI_API_KEY),
+      admin_token_configured: !!(env && env.ADMIN_TOKEN) } },
+    rec.ok ? 200 : 503);
+}
+async function handleOwnerApi(request, env, url, db, path, method) {
+  const auth = await requireOwner(request, db);
+  if (auth instanceof Response) return auth;
+  if (path === "/api/owner/overview" && method === "GET")
+    return await handleOwnerOverview(db, env);
+  if (path === "/api/owner/rfqs" && method === "GET")
+    return await handleOwnerRfqs(db, url);
+  if (path === "/api/owner/quotes" && method === "GET")
+    return await handleOwnerQuotes(db, url);
+  if (path === "/api/owner/trades" && method === "GET")
+    return await handleOwnerTrades(db, url);
+  if (path === "/api/owner/participants" && method === "GET")
+    return await handleOwnerParticipants(db);
+  const km = path.match(
+    /^\/api\/owner\/participants\/([^/]+)\/(approve|reject)$/);
+  if (km && method === "POST")
+    return await handleKybDecision(db,
+      decodeURIComponent(km[1]), km[2], "owner-1");
+  if (path === "/api/owner/market" && method === "GET")
+    return await handleOwnerMarket(db);
+  if (path === "/api/owner/ledger" && method === "GET")
+    return await handleOwnerLedger(db, url);
+  if (path === "/api/owner/audit" && method === "GET")
+    return await handleOwnerAudit(db, url);
+  if (path === "/api/owner/notifications" && method === "GET")
+    return await handleOwnerNotifications(db, url);
+  if (path === "/api/owner/policies" && method === "GET")
+    return await handleListPolicies(db,
+      new URL(url.origin + "/api/policies?include_history=1"));
+  if (path === "/api/owner/intake" && method === "GET")
+    return await handleOwnerIntake(db, url);
+  if (path === "/api/owner/health" && method === "GET")
+    return await handleOwnerHealth(db, env);
+  return fail(404, "no such endpoint: " + method + " " + path,
+    "not_found");
+}
+
 // ------------------------------------------------------------------ router
 async function handleApi(request, env, url) {
   const db = env.DB;
@@ -4665,6 +5038,9 @@ async function handleApi(request, env, url) {
     if (path === "/api/auth/me" && method === "GET")
       return await handleMe(db, request);
 
+    if (path.startsWith("/api/owner/"))
+      return await handleOwnerApi(request, env, url, db, path, method);
+
     let auth = await authenticateAgent(request, db);
     if (auth instanceof Response) return auth;
     if (!auth) {
@@ -4672,6 +5048,9 @@ async function handleApi(request, env, url) {
         { required: path !== "/api/bootstrap" });
       if (auth instanceof Response) return auth;
     }
+    if (auth.role === "owner")
+      return fail(403, "owner account uses the owner dashboard " +
+        "(/api/owner/*) and cannot trade", "owner_dashboard_only");
     if (auth.agent) {
       // Agents never bind awards or move settlement. Human-only.
       if (/^\/api\/rfqs\/[^/]+\/award$/.test(path) && method === "POST") {

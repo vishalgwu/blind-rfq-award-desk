@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Award Desk — Owner Dashboard</title>
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<style>
+  :root{
+    --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
+    --c-5:#FF500A; --c-6:#FF5E1F; --c-7:#FF7038; --c-8:#BF4C14;
+    --c-9:#FDFDFC; --c-10:#F9F7F6; --c-11:#262626; --c-12:#737373;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    background:var(--c-10);color:var(--c-11)}
+  a{color:var(--c-3)}
+  .shell{display:flex;min-height:100vh}
+  .rail{width:196px;flex:0 0 196px;padding:20px 14px;display:flex;
+    flex-direction:column;gap:6px}
+  .brand{display:flex;gap:10px;align-items:center;padding:4px 8px 16px}
+  .brand img{width:40px;height:40px;border-radius:11px}
+  .brand b{display:block;font-size:15px;line-height:1.15}
+  .brand span{font-size:12px;color:var(--c-12)}
+  .nav button{display:flex;width:100%;text-align:left;border:0;cursor:pointer;
+    background:transparent;color:var(--c-11);font:inherit;font-size:14px;
+    padding:10px 12px;border-radius:14px}
+  .nav button:hover{background:var(--c-9)}
+  .nav button.on{background:var(--c-9);font-weight:700;
+    box-shadow:0 1px 6px rgba(38,38,38,.08)}
+  .rail .sp{flex:1}
+  .who{font-size:12px;color:var(--c-12);padding:8px;line-height:1.5}
+  main{flex:1;padding:18px 18px 40px 4px;min-width:0}
+  .card{background:var(--c-9);border-radius:28px;padding:26px 28px;
+    box-shadow:0 2px 18px rgba(38,38,38,.06);min-height:calc(100vh - 58px)}
+  h1{font-size:24px;margin:0 0 4px}
+  h2{font-size:17px;margin:26px 0 10px}
+  .sub{color:var(--c-12);font-size:14px;margin:0 0 18px}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));
+    gap:14px;margin:16px 0}
+  .kpi{border:1px solid var(--c-10);background:var(--c-10);
+    border-radius:20px;padding:16px}
+  .kpi .n{font-size:26px;font-weight:800;letter-spacing:-.02em}
+  .kpi .l{font-size:12.5px;color:var(--c-12);margin-top:3px;line-height:1.4}
+  .kpi.hot{background:var(--c-1);color:var(--c-9)}
+  .kpi.hot .l{color:var(--c-9)}
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  th{background:var(--c-10);text-align:left;padding:10px 12px;
+    font-size:12px;color:var(--c-12);font-weight:700;white-space:nowrap}
+  th:first-child{border-radius:12px 0 0 12px}
+  th:last-child{border-radius:0 12px 12px 0}
+  td{padding:10px 12px;border-bottom:1px solid var(--c-10);
+    vertical-align:top}
+  .scroll{overflow-x:auto}
+  .pill{display:inline-block;padding:2px 10px;border-radius:999px;
+    font-size:12px;font-weight:700;background:var(--c-10);white-space:nowrap}
+  .pill.good{background:var(--c-2);color:var(--c-11)}
+  .pill.warn{background:var(--c-7);color:var(--c-9)}
+  .pill.bad{background:var(--c-3);color:var(--c-9)}
+  .btn{border:0;cursor:pointer;font:inherit;font-weight:700;
+    background:var(--c-1);color:var(--c-9);padding:10px 20px;
+    border-radius:999px}
+  .btn:hover{background:var(--c-4)}
+  .btn.ghost{background:var(--c-10);color:var(--c-11)}
+  .btn.small{padding:6px 14px;font-size:13px}
+  .btn:disabled{opacity:.5;cursor:default}
+  .err{background:var(--c-10);border-left:4px solid var(--c-3);
+    padding:12px 16px;border-radius:12px;margin:14px 0;font-size:14px}
+  .ok{border-left-color:var(--c-2)}
+  .login-wrap{max-width:430px;margin:9vh auto;padding:0 16px}
+  .login-card{background:var(--c-9);border-radius:28px;padding:34px;
+    box-shadow:0 2px 18px rgba(38,38,38,.08)}
+  label{display:block;font-size:13px;font-weight:700;margin:16px 0 6px}
+  input{width:100%;font:inherit;padding:12px 14px;border-radius:14px;
+    border:1px solid var(--c-12);background:var(--c-9);color:var(--c-11)}
+  .sample{background:var(--c-10);border-radius:16px;padding:14px 16px;
+    font-size:13.5px;line-height:1.6;margin-top:20px}
+  .muted{color:var(--c-12);font-size:13px}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .grow{flex:1}
+  code{font-size:12.5px}
+  @media (max-width:760px){
+    .shell{flex-direction:column}
+    .rail{width:auto;flex:none;flex-direction:row;flex-wrap:wrap;
+      align-items:center}
+    .nav{display:flex;flex-wrap:wrap}
+    .nav button{width:auto}
+    main{padding:4px 12px 28px}
+    .card{padding:20px 16px;border-radius:22px}
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+"use strict";
+const $ = (s, el) => (el || document).querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g,
+  (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money = (cents) => cents === null || cents === undefined ? "—" :
+  "$" + (cents / 100).toLocaleString("en-US",
+    {minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2});
+const num = (v) => v === null || v === undefined ? "—" :
+  Number(v).toLocaleString("en-US");
+const when = (v) => v ? String(v).replace("T", " ").slice(0, 16) : "—";
+const pill = (text, kind) =>
+  `<span class="pill ${kind || ""}">● ${esc(text)}</span>`;
+function statusPill(s) {
+  const good = ["verified","settled","accepted","confirmed","sent","active",
+    "inspection_passed","open"];
+  const warn = ["pending","needs_review","submitted","draft","confirming",
+    "payment_secured","shipped","delivered","disputed"];
+  const bad = ["rejected","cancelled","failed","inspection_failed","expired"];
+  return pill(s, good.includes(s) ? "good" :
+    warn.includes(s) ? "warn" : bad.includes(s) ? "bad" : "");
+}
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    method: opts.method || "GET",
+    headers: opts.body ? {"content-type": "application/json"} : {},
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  if (!res.ok) {
+    const e = new Error((data && data.error) || ("HTTP " + res.status));
+    e.status = res.status; e.data = data; throw e;
+  }
+  return data;
+}
+function table(cols, rows, emptyText) {
+  if (!rows || !rows.length)
+    return `<p class="muted">${esc(emptyText || "Nothing here yet.")}</p>`;
+  return `<div class="scroll"><table><thead><tr>${
+    cols.map((c) => `<th>${esc(c[0])}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map((r) => "<tr>" + cols.map((c) =>
+      `<td>${c[1](r)}</td>`).join("") + "</tr>").join("")}
+    </tbody></table></div>`;
+}
+const state = { user: null, section: "overview", cache: {}, error: "" };
+const SECTIONS = [
+  ["overview", "Overview"], ["rfqs", "Requests"], ["quotes", "Quotes"],
+  ["trades", "Trades"], ["people", "People & KYB"],
+  ["market", "Prices"], ["ledger", "Ledger & fees"],
+  ["activity", "Activity"], ["notifications", "Notifications"],
+  ["intake", "Intake review"], ["policies", "Policies"],
+  ["system", "System"],
+];
+const ENDPOINTS = {
+  overview: "/api/owner/overview", rfqs: "/api/owner/rfqs?limit=200",
+  quotes: "/api/owner/quotes?limit=300", trades: "/api/owner/trades",
+  people: "/api/owner/participants", market: "/api/owner/market",
+  ledger: "/api/owner/ledger?limit=100",
+  activity: "/api/owner/audit?limit=150",
+  notifications: "/api/owner/notifications?limit=150",
+  intake: "/api/owner/intake?limit=150",
+  policies: "/api/owner/policies", system: "/api/owner/health",
+};
+
+function renderLogin(error) {
+  $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
+    <div class="brand" style="padding:0 0 8px">
+      <img src="logo.svg" alt="Award Desk logo">
+      <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
+    <h1>Company control room</h1>
+    <p class="sub">Separate from the buyer &amp; dealer site. The owner
+      sees the whole company and approves new companies. The owner
+      cannot bid, award, or move settlement.</p>
+    ${error ? `<div class="err">${esc(error)}</div>` : ""}
+    <form id="login-form">
+      <label for="email">Email</label>
+      <input id="email" type="email" autocomplete="username" required>
+      <label for="password">Password</label>
+      <input id="password" type="password"
+        autocomplete="current-password" required>
+      <p style="margin:22px 0 0"><button class="btn" type="submit">
+        Log in as owner</button></p>
+    </form>
+    <div class="sample"><b>Sample owner account</b> (for review)<br>
+      <code>owner@awarddesk.example</code><br>
+      <code>Owner-Sample-2026!</code><br>
+      <button class="btn ghost small" id="fill" style="margin-top:10px">
+        Fill sample login</button></div>
+  </div></div>`;
+  $("#fill").onclick = () => {
+    $("#email").value = "owner@awarddesk.example";
+    $("#password").value = "Owner-Sample-2026!";
+  };
+  $("#login-form").onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      const r = await api("/api/auth/login", { method: "POST", body: {
+        email: $("#email").value, password: $("#password").value } });
+      if (r.user.role !== "owner") {
+        await api("/api/auth/logout", { method: "POST", body: {} });
+        renderLogin("That is a buyer/dealer account. " +
+          "Use the owner account on this site.");
+        return;
+      }
+      state.user = r.user; state.cache = {};
+      renderShell(); loadSection("overview");
+    } catch (e) { renderLogin(e.message); }
+  };
+}
+
+function renderShell() {
+  $("#app").innerHTML = `<div class="shell">
+    <aside class="rail">
+      <div class="brand"><img src="logo.svg" alt="Award Desk logo">
+        <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
+      <nav class="nav">${SECTIONS.map(([id, label]) =>
+        `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">
+          ${esc(label)}</button>`).join("")}</nav>
+      <div class="sp"></div>
+      <div class="who">${esc(state.user.name || "Company Owner")}<br>
+        ${esc(state.user.email)}<br>
+        ${state.user.sample_account ? "Sample account" : "Owner account"}
+      </div>
+      <button class="btn ghost small" id="logout">Log out</button>
+    </aside>
+    <main><div class="card" id="content">
+      <p class="muted">Loading…</p></div></main></div>`;
+  document.querySelectorAll("[data-sec]").forEach((b) => {
+    b.onclick = () => loadSection(b.dataset.sec);
+  });
+  $("#logout").onclick = async () => {
+    await api("/api/auth/logout", { method: "POST", body: {} })
+      .catch(() => {});
+    state.user = null; state.cache = {}; renderLogin("");
+  };
+}
+
+async function loadSection(id, force) {
+  state.section = id;
+  document.querySelectorAll("[data-sec]").forEach((b) =>
+    b.classList.toggle("on", b.dataset.sec === id));
+  const el = $("#content");
+  if (!force && state.cache[id]) { el.innerHTML = state.cache[id]; wire(); return; }
+  el.innerHTML = `<p class="muted">Loading…</p>`;
+  try {
+    const data = await api(ENDPOINTS[id]);
+    const html = VIEWS[id](data);
+    state.cache[id] = html; el.innerHTML = html; wire();
+  } catch (e) {
+    if (e.status === 401) { state.user = null; renderLogin(e.message); return; }
+    el.innerHTML = `<h1>${esc(SECTIONS.find((s) => s[0] === id)[1])}</h1>
+      <div class="err">Could not load: ${esc(e.message)}</div>
+      <button class="btn" id="retry">Retry</button>`;
+    $("#retry").onclick = () => loadSection(id, true);
+  }
+}
+function wire() {
+  document.querySelectorAll("[data-kyb]").forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await api(`/api/owner/participants/${
+          encodeURIComponent(b.dataset.id)}/${b.dataset.kyb}`,
+          { method: "POST", body: {} });
+        delete state.cache.people; delete state.cache.overview;
+        loadSection("people", true);
+      } catch (e) { alert(e.message); b.disabled = false; }
+    };
+  });
+  const refresh = $("#refresh");
+  if (refresh) refresh.onclick = () => loadSection(state.section, true);
+}
+const head = (title, sub) => `<div class="row"><div class="grow">
+  <h1>${esc(title)}</h1><p class="sub">${esc(sub)}</p></div>
+  <button class="btn ghost small" id="refresh">Refresh</button></div>`;
+
+const VIEWS = {
+  overview(d) {
+    const k = d.kpis;
+    const cards = [
+      ["Open requests", num(k.rfqs_open), "of " + num(k.rfqs) + " total", 1],
+      ["Blind quotes", num(k.quotes), "firm quotes received", 0],
+      ["Trades", num(k.trades), "awarded, binding", 0],
+      ["GMV (awarded)", money(k.gmv_cents), "excludes cancelled", 0],
+      ["Settled GMV", money(k.settled_gmv_cents), "inspected & settled", 0],
+      ["Platform fees", money(k.fees_cents),
+        (d.platform_fee_bps / 100) + "% of landed total", 0],
+      ["Escrow held", money(d.reconciliation.escrow_cents),
+        d.reconciliation.ok ? "ledger reconciles" : "RECONCILIATION FAIL",
+        d.reconciliation.ok ? 0 : 1],
+      ["Companies", num(k.participants),
+        num(k.buyers) + " buyers · " + num(k.dealers) + " dealers", 0],
+      ["KYB waiting", num(k.kyb_pending), "applications to decide",
+        k.kyb_pending ? 1 : 0],
+      ["Deadlines passed", num(k.rfqs_deadline_passed),
+        "open requests past quote deadline", k.rfqs_deadline_passed ? 1 : 0],
+      ["Cited prices", num(k.cited_observations),
+        "real public data, source + date", 0],
+      ["Audit events", num(k.audit_events), "append-only record", 0],
+    ];
+    return head("Overview", "The whole company at a glance. " +
+      "Sample requests are labelled Sample in the tables.") +
+      `<div class="kpis">${cards.map(([l, n, s, hot]) =>
+        `<div class="kpi ${hot ? "hot" : ""}"><div class="n">${esc(n)}</div>
+         <div class="l"><b>${esc(l)}</b><br>${esc(s)}</div></div>`).join("")}
+      </div>
+      <h2>Settlement pipeline</h2>
+      ${table([["Stage", (r) => statusPill(r.status)],
+        ["Trades", (r) => num(r.n)],
+        ["Value", (r) => money(r.total_cents)],
+        ["Fees", (r) => money(r.fees_cents)]],
+        d.settlement_pipeline, "No trades yet. Award a quote on the " +
+        "buyer site and it appears here.")}
+      <h2>Requests by side &amp; status</h2>
+      ${table([["Side", (r) => esc(r.side)],
+        ["Status", (r) => statusPill(r.status)],
+        ["Count", (r) => num(r.n)]], d.rfqs_by_side_status)}
+      <h2>Intake queue</h2>
+      ${table([["Status", (r) => statusPill(r.status)],
+        ["Count", (r) => num(r.n)]], d.intake_by_status,
+        "No messy-file submissions yet.")}
+      <h2>Recent activity</h2>
+      ${table([["When", (r) => when(r.created_at)],
+        ["Event", (r) => esc(r.event)],
+        ["Actor", (r) => esc(r.actor_id || "—")],
+        ["Request", (r) => esc(r.rfq_id)]],
+        d.recent_activity)}`;
+  },
+  rfqs(d) {
+    return head("Requests", "Every buy and sell request, who was " +
+      "invited, and full delivery. Buyers/dealers never see this view.") +
+      table([["Request", (r) => `<b>${esc(r.gpu)}</b> × ${num(r.quantity)}
+          ${r.sample ? pill("Sample") : ""}<br>
+          <span class="muted">${esc(r.id)}</span>`],
+        ["Side", (r) => esc(r.side)],
+        ["Creator", (r) => `${esc(r.creator_name)}<br>
+          <span class="muted">${esc(r.creator_id)}</span>`],
+        ["Invited", (r) => esc((r.invited_dealers || []).join(", "))],
+        ["Quotes", (r) => num(r.quote_count)],
+        ["Terms", (r) => `Grade ${esc(r.grade_minimum)}+ ·
+          ${num(r.warranty_min_months)}mo warranty ·
+          ≤${num(r.max_lead_days)}d lead`],
+        ["Delivery", (r) => `${esc(r.delivery_city || "")}
+          ${esc(r.delivery_state || r.delivery_region || "")}
+          ${esc(r.delivery_country)}<br>
+          <span class="muted">${esc(r.delivery_street || "")}</span>`],
+        ["Deadline", (r) => when(r.quote_deadline_at) +
+          (r.quote_deadline_passed && r.status === "open"
+            ? " " + pill("passed", "warn") : "")],
+        ["Status", (r) => statusPill(r.status)]],
+        d.rfqs);
+  },
+  quotes(d) {
+    return head("Quotes", "All blind quotes. Dealers cannot see each " +
+      "other; the owner can, to police collusion and stale pricing.") +
+      table([["Dealer", (r) => `${esc(r.dealer_name)}<br>
+          <span class="muted">${esc(r.dealer_id)}</span>`],
+        ["Request", (r) => `${esc(r.gpu)} · ${esc(r.rfq_id)}`],
+        ["Landed total", (r) => `<b>${money(r.landed_total_cents)}</b><br>
+          <span class="muted">${money(r.landed_unit_cents)}/unit</span>`],
+        ["Terms", (r) => `Grade ${esc(r.grade)} · ${num(r.lead_days)}d ·
+          ${num(r.warranty_months)}mo`],
+        ["Compliant", (r) => r.compliant ? pill("yes", "good")
+          : pill("no", "bad") + `<br><span class="muted">${
+            esc(r.reasons.join("; "))}</span>`],
+        ["Status", (r) => statusPill(r.status)],
+        ["When", (r) => when(r.created_at)]], d.quotes);
+  },
+  trades(d) {
+    return head("Trades", "Binding awards and where each one sits in " +
+      "settlement: confirmed → payment secured → shipped → delivered → " +
+      "inspected → settled.") +
+      table([["Trade", (r) => `${esc(r.gpu)} × ${num(r.quantity)}<br>
+          <span class="muted">${esc(r.id)}</span>`],
+        ["Payer", (r) => esc(r.buyer_name)],
+        ["Payee", (r) => esc(r.dealer_name)],
+        ["Total", (r) => `<b>${money(r.total_cents)}</b>`],
+        ["Fee", (r) => money(r.platform_fee_cents)],
+        ["Stage", (r) => statusPill(r.status)],
+        ["Created", (r) => when(r.created_at)],
+        ["Settled", (r) => when(r.settled_at)]], d.trades,
+        "No trades yet.");
+  },
+  people(d) {
+    return head("People & KYB", "Every company on the venue. Approve " +
+      "or reject pending applications — that is the owner's one " +
+      "trading-adjacent power.") +
+      table([["Company", (r) => `<b>${esc(r.name)}</b><br>
+          <span class="muted">${esc(r.id)}</span>`],
+        ["Role", (r) => esc(r.role)],
+        ["KYB", (r) => statusPill(r.kyb_status)],
+        ["Contact", (r) => esc(r.contact_email || r.login_email || "—")],
+        ["Region", (r) => esc(r.region || "—")],
+        ["Requests", (r) => num(r.rfq_count)],
+        ["Quotes", (r) => num(r.quote_count)],
+        ["Trades", (r) => num(r.trade_count)],
+        ["Last login", (r) => when(r.last_login_at)],
+        ["Decision", (r) => r.kyb_status === "pending"
+          ? `<button class="btn small" data-kyb="approve"
+               data-id="${esc(r.id)}">Approve</button>
+             <button class="btn ghost small" data-kyb="reject"
+               data-id="${esc(r.id)}">Reject</button>`
+          : `<span class="muted">—</span>`]], d.participants);
+  },
+  market(d) {
+    const lanes = [...(d.settledMark.lanes || []),
+      ...(d.sampleSettledMark.lanes || [])];
+    return head("Prices", "Settled-trade marks per lane (suppressed " +
+      "below n=3) plus every cited public observation. Quotes never " +
+      "enter the mark; Sample never enters the real mark.") +
+      `<h2>Settled marks by lane</h2>` +
+      table([["Lane", (r) => esc(r.lane)],
+        ["Mark", (r) => r.mark_cents === null
+          ? pill("suppressed n=" + r.n, "warn") : money(r.mark_cents)],
+        ["Trades", (r) => num(r.n)],
+        ["Kind", (r) => r.sample ? pill("Sample") : pill("Real", "good")]],
+        lanes, "No settled trades yet, so no mark is published.") +
+      `<h2>Cited public data (${num(d.cited_count)})</h2>` +
+      table([["GPU", (r) => esc(r.gpu)],
+        ["Configuration", (r) => esc(r.configuration)],
+        ["Metric", (r) => esc(r.metric)],
+        ["Condition", (r) => esc(r.condition)],
+        ["Value", (r) => r.unit === "usd_per_gpu_hour"
+          ? money(r.value_cents) + "/GPU-hr" : money(r.value_cents)],
+        ["Source", (r) => r.source_url
+          ? `<a href="${esc(r.source_url)}" target="_blank"
+               rel="noreferrer">${esc(r.source)}</a>` : esc(r.source)],
+        ["Observed", (r) => esc(r.observed_date)]], d.observations);
+  },
+  ledger(d) {
+    const rec = d.reconciliation;
+    return head("Ledger & fees", "Double-entry settlement ledger. " +
+      "Every journal must balance; escrow must equal paid-but-" +
+      "unsettled trades.") +
+      `<div class="err ${rec.ok ? "ok" : ""}">
+        ${rec.ok ? "Reconciliation OK" : "RECONCILIATION FAIL"} —
+        escrow ${money(rec.escrow_cents)}, expected
+        ${money(rec.expected_escrow_cents)} ·
+        journals balanced: ${rec.checks.all_journals_balanced} ·
+        escrow matches: ${rec.checks.escrow_matches_open_trades} ·
+        every trade audited: ${rec.checks.every_trade_has_audit} ·
+        every award has trade: ${rec.checks.every_award_has_trade}
+      </div>
+      <h2>Account balances</h2>
+      ${table([["Account", (r) => esc(r.account)],
+        ["Balance", (r) => money(r.balance_cents)],
+        ["Debits", (r) => money(r.debit_cents)],
+        ["Credits", (r) => money(r.credit_cents)],
+        ["Entries", (r) => num(r.entries)]], d.balances,
+        "No ledger entries yet — they appear at award.")}
+      <h2>Recent entries</h2>
+      ${table([["When", (r) => when(r.created_at)],
+        ["Account", (r) => esc(r.account)],
+        ["Debit", (r) => r.debit_cents ? money(r.debit_cents) : "—"],
+        ["Credit", (r) => r.credit_cents ? money(r.credit_cents) : "—"],
+        ["Memo", (r) => esc(r.memo)],
+        ["Trade", (r) => esc(r.trade_id)]], d.entries)}`;
+  },
+  activity(d) {
+    return head("Activity", "Append-only audit trail: every state " +
+      "change, who did it, and when. Nothing here can be edited.") +
+      table([["When", (r) => when(r.created_at)],
+        ["Event", (r) => esc(r.event)],
+        ["Actor", (r) => esc(r.actor_id || "—")],
+        ["Entity", (r) => `${esc(r.entity_type)} ${esc(r.entity_id)}`],
+        ["Detail", (r) => `<code>${esc(JSON.stringify(r.detail))}</code>`]],
+        d.audit);
+  },
+  notifications(d) {
+    return head("Notifications", "Outbox for RFQ/deadline/award " +
+      "notices. No email/SMS service is connected yet; a drainer " +
+      "polls pending rows.") +
+      `<h2>By channel &amp; status</h2>
+      ${table([["Channel", (r) => esc(r.channel)],
+        ["Status", (r) => statusPill(r.status)],
+        ["Count", (r) => num(r.n)]], d.counts)}
+      <h2>Recent</h2>
+      ${table([["When", (r) => when(r.created_at)],
+        ["To", (r) => `${esc(r.recipient_name)}<br>
+          <span class="muted">${esc(r.recipient_id)}</span>`],
+        ["Event", (r) => esc(r.event_type)],
+        ["Request", (r) => esc(r.rfq_id || "—")],
+        ["Channel", (r) => esc(r.channel)],
+        ["Status", (r) => statusPill(r.status)],
+        ["Attempts", (r) => num(r.attempts)]], d.notifications)}`;
+  },
+  intake(d) {
+    return head("Intake review", "Messy-file submissions (Excel, PDF, " +
+      "email, phone notes) after PII redaction and guardrails. " +
+      "Below 95% confidence a human must review; intake never awards.") +
+      table([["When", (r) => when(r.created_at)],
+        ["From", (r) => `${esc(r.actor_name)} (${esc(r.actor_role)})`],
+        ["Source", (r) => esc(r.source_type) +
+          (r.filename ? `<br><span class="muted">${esc(r.filename)}</span>` : "")],
+        ["Status", (r) => statusPill(r.status)],
+        ["Extracted", (r) => `<code>${
+          esc(JSON.stringify((r.extraction || {}).fields || {}))}</code>`],
+        ["Confidence", (r) => {
+          const c = (r.extraction || {}).confidence;
+          const v = c && (c.overall ?? c);
+          return typeof v === "number" ? Math.round(v * 100) + "%" : "—";
+        }],
+        ["Redacted preview", (r) =>
+          esc((r.redacted_preview || "").slice(0, 160))]], d.intake,
+        "No intake submissions yet. Upload a file on the buyer site.");
+  },
+  policies(d) {
+    return head("Policies", "Versioned rules the system enforces. " +
+      "View only here — changing policy needs the operator token, " +
+      "so a stolen owner session cannot quietly weaken guardrails.") +
+      table([["Policy", (r) => esc(r.name)],
+        ["Version", (r) => "v" + num(r.version)],
+        ["Status", (r) => statusPill(r.status)],
+        ["Rule", (r) => `<code>${esc(JSON.stringify(r.rule))}</code>`],
+        ["Created by", (r) => esc(r.created_by)],
+        ["When", (r) => when(r.created_at)]], d.policies);
+  },
+  system(d) {
+    const c = d.counts, cfg = d.config;
+    return head("System", "Health, table counts, and safety config. " +
+      "Secrets are never shown — only whether they are set.") +
+      `<div class="kpis">
+        <div class="kpi ${d.ok ? "" : "hot"}"><div class="n">
+          ${d.ok ? "OK" : "FAIL"}</div>
+          <div class="l"><b>Database + reconciliation</b><br>
+          version ${esc(d.version)}</div></div>
+        <div class="kpi"><div class="n">${num(c.sessions_active)}</div>
+          <div class="l"><b>Active sessions</b><br>buyer/dealer logins</div></div>
+        <div class="kpi"><div class="n">${num(c.notifications_pending)}</div>
+          <div class="l"><b>Notifications pending</b><br>outbox backlog</div></div>
+        <div class="kpi"><div class="n">${num(c.agents)}</div>
+          <div class="l"><b>Agents</b><br>registered agent UIDs</div></div>
+      </div>
+      <h2>Tables</h2>
+      ${table([["Table", (r) => esc(r[0])], ["Rows", (r) => num(r[1])]],
+        Object.entries(c))}
+      <h2>Safety config</h2>
+      ${table([["Setting", (r) => esc(r[0])], ["Value", (r) => esc(r[1])]], [
+        ["Platform fee", (cfg.platform_fee_bps / 100) + "%"],
+        ["Header impersonation allowed",
+          cfg.header_actors_allowed ? "YES — turn off" : "no"],
+        ["Intake LLM key configured",
+          cfg.intake_llm_configured ? "yes" : "no (deterministic reader)"],
+        ["Admin token configured",
+          cfg.admin_token_configured ? "yes" : "no (reset disabled)"],
+        ["Worker started", when(d.started_at)],
+        ["Uptime (s)", num(d.uptime_seconds)],
+      ])}`;
+  },
+};
+
+(async () => {
+  try {
+    const me = await api("/api/auth/me");
+    if (me.user.role !== "owner") { renderLogin(
+      "Logged in as a buyer/dealer. Log out there, then use the " +
+      "owner account here."); return; }
+    state.user = me.user; renderShell(); loadSection("overview");
+  } catch { renderLogin(""); }
+})();
+</script>
+</body>
+</html>

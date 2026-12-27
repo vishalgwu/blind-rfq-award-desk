@@ -1,0 +1,41 @@
+{
+  // Owner dashboard — SECOND, separate website (docs/OWNER.md).
+  // Same Worker code and same D1 database as the buyer/dealer site,
+  // but different static assets (./owner) and a different workers.dev
+  // name, so the owner control room is never attached to the public
+  // marketplace UI. Deploy with:
+  //   npx wrangler deploy --config wrangler.owner.jsonc
+  // Free plan only; no card, no paid services.
+  "name": "blind-rfq-owner",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  // Non-secret config only, mirroring wrangler.jsonc. Secrets are set
+  // per Worker in the dashboard (Settings -> Variables and Secrets);
+  // the owner site needs none to run. ADMIN_TOKEN / OPENAI_API_KEY
+  // only matter on the main site.
+  "vars": {
+    "OPENAI_MODEL": "gpt-4o-mini",
+    "INTAKE_MAX_CHARS": "200000",
+    "INTAKE_LLM_TIMEOUT_MS": "8000",
+    "CONFIDENCE_AUTO_THRESHOLD": "0.95",
+    "CONFIDENCE_REVIEW_FLOOR": "0.90",
+    "SESSION_TTL_HOURS": "12",
+    // MUST stay "0": buyers/dealers/owner log in with email+password;
+    // x-role/x-actor headers must never impersonate anyone.
+    "AUTH_ALLOW_HEADER_ACTORS": "0"
+  },
+  "assets": {
+    "directory": "./owner",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      // Same database as the buyer/dealer site: one company, one
+      // record. The owner sees the same requests/quotes/trades live.
+      "database_name": "blind-rfq-award-desk",
+      "database_id": "4ed9d848-c8f4-4638-bd09-43149926d972"
+    }
+  ]
+}

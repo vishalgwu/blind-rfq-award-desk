@@ -1,0 +1,140 @@
+# Owner Dashboard — the company control room
+
+A **second, separate website** for the company owner/controller. The
+buyer/dealer site stays simple: each company logs in and sees only its
+own requests, quotes, notifications, and activity. This site is where
+the owner sees what is actually going on inside the company and
+controls it.
+
+Same Worker code, same D1 database, different static assets
+(`owner/`) and a different `workers.dev` name. Nothing about the
+buyer/dealer site changes.
+
+## What the owner gets, and why
+
+A marketplace owner who cannot see inside the venue cannot run it:
+stuck settlements, unapproved companies, fee/escrow drift, colluding
+dealers, stale price marks, and a growing notification backlog are
+all invisible from a participant account. The dashboard therefore
+shows, in simple English:
+
+| Page | What it answers |
+|---|---|
+| **Overview** | Open requests, blind quotes, trades, GMV, settled GMV, platform fees, escrow held, companies, KYB waiting, deadlines passed, settlement pipeline, recent activity |
+| **Requests** | Every buy/sell request, creator, invited dealers, quote count, terms, full delivery, deadline |
+| **Quotes** | Every blind quote with landed total and compliance — dealers cannot see each other, the owner can, to police collusion |
+| **Trades** | Binding awards and settlement stage (confirmed → payment secured → shipped → delivered → inspected → settled) |
+| **People & KYB** | Every company, contact, activity counts, last login; **Approve/Reject** pending applications |
+| **Prices** | Settled-trade marks per lane (suppressed below n=3, Sample kept apart) plus all 38 cited public observations with source + date |
+| **Ledger & fees** | Double-entry balances, reconciliation checks, recent journal entries |
+| **Activity** | Append-only audit trail — who did what, when; cannot be edited |
+| **Notifications** | Outbox backlog by channel/status and recent notices (no email/SMS service connected yet) |
+| **Intake review** | Messy-file submissions after PII redaction, extracted fields, confidence, status |
+| **Policies** | Versioned guardrail rules, view-only (see below) |
+| **System** | Health, table counts, active sessions, safety config (secret values never shown) |
+
+### Safe actions only
+
+The owner's one write power here is **KYB approve/reject**. The owner
+cannot bid, award, move settlement, extend deadlines, or edit
+policies from this dashboard:
+
+- Trading belongs to the parties; an owner who could award would
+  destroy dealer trust in blindness.
+- Policy changes stay behind the operator `ADMIN_TOKEN`, so a stolen
+  owner session cannot quietly weaken guardrails.
+- Owner sessions are rejected (`403 owner_dashboard_only`) on every
+  participant endpoint, and buyer/dealer sessions get
+  `403 owner_required` on every `/api/owner/*` endpoint. No session
+  gets `401`. Header impersonation (`x-role`/`x-actor`) never
+  qualifies, even with the test-only flag on.
+
+## Owner account
+
+The owner is **not a participant**: credentials and sessions live in
+their own tables (`owner_users`, `owner_sessions`), so no participant
+query can ever return the owner, and the owner can never be invited
+to a request.
+
+Seeded **Sample** account for review (password stored only as a
+salted PBKDF2 hash):
+
+| Email | Password |
+|---|---|
+| `owner@awarddesk.example` | `Owner-Sample-2026!` |
+
+Production must replace this with a private credential (and ideally
+OIDC/SSO + MFA) before real prices or money move. The sample
+password is public in this repo by design, exactly like the Sample
+buyer/dealer accounts.
+
+## API
+
+All endpoints require an owner session (cookie or Bearer token from
+`POST /api/auth/login`):
+
+```
+GET  /api/owner/overview        KPIs, pipeline, recent activity
+GET  /api/owner/rfqs            all requests (?limit=1-500)
+GET  /api/owner/quotes          all quotes with landed totals
+GET  /api/owner/trades          all trades + settlement stage
+GET  /api/owner/participants    companies + KYB + activity counts
+POST /api/owner/participants/:id/approve
+POST /api/owner/participants/:id/reject
+GET  /api/owner/market          per-lane marks + cited observations
+GET  /api/owner/ledger          balances + reconciliation + entries
+GET  /api/owner/audit           append-only audit trail
+GET  /api/owner/notifications   outbox counts + recent
+GET  /api/owner/policies        all policy versions (view only)
+GET  /api/owner/intake          intake queue (?status=needs_review)
+GET  /api/owner/health          counts + reconciliation + config flags
+```
+
+Money is integer cents everywhere, as on the main site.
+
+## Deploy the second site (free, one time)
+
+The main site deploys from `wrangler.jsonc`. The owner site deploys
+from `wrangler.owner.jsonc`: Worker name `blind-rfq-owner`, assets
+`./owner`, same D1 database (`blind-rfq-award-desk`), so both sites
+read/write one company record live.
+
+### Option A — Cloudflare dashboard (no terminal)
+
+1. Push this repo to GitHub (the owner files must be on `main`).
+2. Cloudflare dashboard → **Workers & Pages** → **Create** →
+   **Workers** → **Import a repository** (or "Connect to Git").
+3. Select the same GitHub repo (`blind-rfq-award-desk`).
+4. Set the Worker name to **`blind-rfq-owner`**.
+5. Build command: leave empty. Deploy command:
+   `npx wrangler deploy --config wrangler.owner.jsonc`
+6. Deploy. If Cloudflare asks for a card or a paid plan, stop —
+   the free plan is enough (same limits as the main site).
+7. Open the new `https://blind-rfq-owner.<your-subdomain>.workers.dev/`
+   URL, enable the production `workers.dev` domain if prompted
+   (Worker → Settings → Domains & Routes), and log in with the
+   Sample owner account above.
+8. Confirm Overview numbers match the buyer/dealer site (same
+   database), then keep the URL private — it is the control room,
+   not a public page.
+
+No SQL paste is needed: the Worker auto-creates the owner tables and
+Sample owner account on first API request, including on the existing
+production database. No secrets are required for the owner site.
+
+### Option B — Wrangler CLI
+
+```bash
+npx wrangler login
+npx wrangler deploy --config wrangler.owner.jsonc
+```
+
+### After deploying
+
+- Change/replace the Sample owner credential before sharing the link
+  with anyone real; treat the sample password as public.
+- The two Workers share one D1 database, so free-tier D1/Worker
+  limits are shared. Owner pages are read-heavy; keep `limit`
+  parameters modest.
+- Custom domains are optional and cost money; `workers.dev` is free
+  and sufficient. Do not buy one for this.

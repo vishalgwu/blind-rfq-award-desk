@@ -55,6 +55,39 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, expires_at);
 
+-- Company owner/controller account: deliberately NOT a participant.
+-- The owner can never be invited, bid, or award; owner credentials and
+-- sessions live in their own tables so no participant query can ever
+-- return the owner. Seeded account is a labelled Sample account for
+-- review (docs/OWNER.md); production needs a private credential/OIDC.
+CREATE TABLE IF NOT EXISTS owner_users (
+    id            TEXT PRIMARY KEY,
+    email         TEXT NOT NULL UNIQUE,
+    display_name  TEXT NOT NULL DEFAULT 'Company Owner',
+    password_hash TEXT NOT NULL,
+    password_salt TEXT NOT NULL,
+    iterations    INTEGER NOT NULL CHECK (iterations >= 10000),
+    is_sample     INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT NOT NULL DEFAULT '2026-12-26T00:00:00.000Z',
+    last_login_at TEXT
+);
+CREATE TABLE IF NOT EXISTS owner_sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES owner_users(id),
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    last_seen_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_owner_sessions_user
+  ON owner_sessions(user_id, expires_at);
+INSERT OR IGNORE INTO owner_users
+  (id, email, display_name, password_hash, password_salt, iterations,
+   is_sample) VALUES
+  ('user-owner-1', 'owner@awarddesk.example', 'Company Owner',
+   '2406eb69ff1ee624a7e259b6079a3d6d71cc9c0c577ba5056f9b6664f5f3defc',
+   '9c41f7a2b8d34e6f90a1c5d27b3e8f04', 100000, 1);
+
 CREATE TABLE IF NOT EXISTS rfqs (
     id                  TEXT PRIMARY KEY,
     buyer_id            TEXT NOT NULL REFERENCES participants(id),  -- RFQ creator (buyer on buy side, fleet holder on sell side)
