@@ -105,13 +105,13 @@ test("health + bootstrap: seeded sample, cited data, role filtering", async () =
   const health = await call(env, "GET", "/api/health", buyer);
   assert.equal(health.status, 200);
   assert.equal(health.body.db, true);
-  assert.equal(health.body.counts.participants, 4);
+  assert.equal(health.body.counts.participants, 6);
   assert.equal(health.body.counts.market_observations, 38);
   assert.equal(health.body.reconciliation.ok, true);
 
   const boot = await call(env, "GET", "/api/bootstrap", buyer);
   assert.equal(boot.status, 200);
-  assert.equal(boot.body.participants.length, 4);
+  assert.equal(boot.body.participants.length, 6);
   assert.equal(boot.body.rfqs.length, 26); // 2 original + 24 expanded Sample
   const detail = boot.body.rfqs.find((d) => d.rfq.id === "rfq-sample-1");
   assert.equal(detail.rfq.delivery_city, "Austin");
@@ -301,11 +301,16 @@ test("settlement chain, illegal jump, settled mark n=1, reset", async () => {
   assert.equal((await step("cancelled")).status, 409); // terminal
 
   const mkt = await call(env, "GET", "/api/market");
-  assert.equal(mkt.body.settledMark.n, 1);
-  assert.equal(mkt.body.settledMark.mark_cents, null,
-    "mark suppressed below n=3");
-  assert.equal(mkt.body.settledMark.suppressed, true);
-  assert.equal(mkt.body.settledMark.confidence, "low");
+  // Sample settled trade must NOT pollute the real mark.
+  assert.equal(mkt.body.settledMark.n, 0);
+  assert.equal(mkt.body.settledMark.mark_cents, null);
+  assert.deepEqual(mkt.body.settledMark.lanes, []);
+  assert.equal(mkt.body.sampleSettledMark.n, 1);
+  assert.equal(mkt.body.sampleSettledMark.mark_cents, null,
+    "sample mark suppressed below n=3 per lane");
+  assert.equal(mkt.body.sampleSettledMark.suppressed, true);
+  assert.equal(mkt.body.sampleSettledMark.lanes[0].lane,
+    "H100 node used");
   assert.equal(mkt.body.observations.length, 38); // cited kept separate
 
   const ledger = await call(env, "GET", "/api/ledger/balances", buyer);
@@ -461,7 +466,7 @@ test("participants directory + health version", async () => {
   const env = makeEnv();
   const res = await call(env, "GET", "/api/participants");
   assert.equal(res.status, 200);
-  assert.equal(res.body.participants.length, 4);
+  assert.equal(res.body.participants.length, 6);
   for (const p of res.body.participants) {
     assert.deepEqual(Object.keys(p).sort(),
       ["id", "joined", "name", "role", "verified"]);
@@ -1982,4 +1987,107 @@ test("ocr normalization: catalog/price only, provisional + flagged", async () =>
   assert.ok(!plain.body.guardrails.review_flags
     .includes("ocr_normalized"));
   assert.equal(plain.body.extraction.fields.gpu, "H100");
+});
+
+test("YC criticals: per-lane mark, audit leak, notifications, cross-buyer", async () => {
+  const env = makeEnv();
+  const buyer2 = { role: "buyer", actor: "buyer-2" };
+  const buyer3 = { role: "buyer", actor: "buyer-3" };
+  // Cross-buyer isolation: buyer-2 creates, buyer-1/3 cannot see quotes,
+  // address, or award it.
+  const created = await call(env, "POST", "/api/rfqs", { ...buyer2, body: {
+    side: "buy", gpu: "H100", quantity: 2, grade_minimum: "B",
+    warranty_min_months: 12, max_lead_days: 45, delivery_city: "Dallas",
+    delivery_state: "TX", delivery_street: "9 Private Way" } });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const rfqId = created.body.rfq.id;
+  const quote = await call(env, "POST", `/api/rfqs/${rfqId}/quotes`,
+    { ...dealerB, body: { unit_cents: 21000000, shipping_cents: 0,
+      grade: "B", lead_days: 30, warranty_months: 12 } });
+  assert.equal(quote.status, 201, JSON.stringify(quote.body));
+  for (const other of [buyer, buyer3]) {
+    const view = await call(env, "GET", `/api/rfqs/${rfqId}`, other);
+    assert.equal(view.status, 200);
+    assert.deepEqual(view.body.quotes, [], "other buyer sees no quotes");
+    assert.equal(view.body.rfq.delivery_city, undefined);
+    assert.equal(view.body.rfq.delivery_street, undefined);
+    const awardTry = await call(env, "POST", `/api/rfqs/${rfqId}/award`,
+      { ...other, body: { quote_id: quote.body.quote.id,
+        binding_ack: true } });
+    assert.equal(awardTry.status, 403, "other buyer cannot award");
+  }
+  // Notifications: dealers got rfq_published + quote_deadline; creator did
+  // not; market has none; own-only.
+  const dealerNotes = await call(env, "GET", "/api/notifications", dealerA);
+  assert.equal(dealerNotes.status, 200);
+  const types = dealerNotes.body.notifications
+    .filter((n) => n.rfq_id === rfqId).map((n) => n.event_type);
+  assert.ok(types.includes("rfq_published") &&
+    types.includes("quote_deadline"), types.join(","));
+  const creatorNotes = await call(env, "GET", "/api/notifications", buyer2);
+  assert.ok(!creatorNotes.body.notifications
+    .some((n) => n.rfq_id === rfqId && n.event_type === "rfq_published"));
+  assert.equal((await call(env, "GET", "/api/notifications", market)).status,
+    403);
+  // Award sample RFQ: losing dealer audit/activity must not reveal winner.
+  const award = await call(env, "POST", "/api/rfqs/rfq-sample-1/award",
+    { ...buyer, body: { quote_id: "quote-sample-b", binding_ack: true } });
+  assert.equal(award.status, 200, JSON.stringify(award.body));
+  const loserAudit = await call(env, "GET",
+    "/api/audit?rfq_id=rfq-sample-1", dealerA);
+  const accepted = loserAudit.body.audit
+    .find((a) => a.event === "quote_accepted");
+  assert.ok(accepted, "loser still sees awarded event + timestamp");
+  assert.equal(accepted.detail.dealer_id, undefined);
+  assert.equal(accepted.detail.quote_id, undefined);
+  assert.equal(accepted.detail.total_cents, undefined);
+  assert.ok(accepted.created_at);
+  const winnerAudit = await call(env, "GET",
+    "/api/audit?rfq_id=rfq-sample-1", dealerB);
+  assert.equal(winnerAudit.body.audit
+    .find((a) => a.event === "quote_accepted").detail.dealer_id, "dealer-b");
+  // Award notifications: winner won, loser generic, no winner identity.
+  const loserNotes = await call(env, "GET", "/api/notifications", dealerA);
+  const loserAward = loserNotes.body.notifications
+    .find((n) => n.rfq_id === "rfq-sample-1" && n.event_type === "award");
+  assert.ok(loserAward);
+  assert.equal(loserAward.detail.outcome, "awarded");
+  assert.ok(!JSON.stringify(loserAward).includes("dealer-b"));
+  const winnerNotes = await call(env, "GET", "/api/notifications", dealerB);
+  assert.equal(winnerNotes.body.notifications
+    .find((n) => n.rfq_id === "rfq-sample-1" &&
+      n.event_type === "award").detail.outcome, "won");
+  // Per-lane mark: settle trades in two lanes via direct observations is
+  // covered by shape; here assert no cross-lane headline exists and lanes
+  // are keyed gpu+asset_type+condition.
+  // Seed settled observations in two real lanes + one sample lane:
+  // medians must stay per-lane, never blended across GPUs.
+  const ins = env.DB._sqlite.prepare(
+    "INSERT INTO market_observations (kind, source, metric, gpu, " +
+    "configuration, condition, value_cents, unit, observed_date, " +
+    "accessed_date, is_sample, asset_type) VALUES ('settled', ?, " +
+    "'settled_trade', ?, '8-GPU node', 'used', ?, 'usd_per_node', " +
+    "'2026-12-26', '2026-12-26', ?, 'node')");
+  for (const v of [20000000, 21000000, 22000000])
+    ins.run("t-h100-" + v, "H100", v, 0);
+  for (const v of [9000000, 9500000, 10000000])
+    ins.run("t-a100-" + v, "A100", v, 0);
+  for (const v of [50000000, 51000000, 52000000])
+    ins.run("t-sample-" + v, "H100", v, 1);
+  const mkt = await call(env, "GET", "/api/market");
+  const byLane = Object.fromEntries(mkt.body.settledMark.lanes
+    .map((l) => [l.lane, l]));
+  assert.equal(byLane["H100 node used"].mark_cents, 21000000);
+  assert.equal(byLane["A100 node used"].mark_cents, 9500000);
+  assert.equal(mkt.body.settledMark.mark_cents, null,
+    "no cross-lane headline when multiple lanes publish");
+  assert.equal(mkt.body.sampleSettledMark.lanes
+    .find((l) => l.lane === "H100 node used").mark_cents, 51000000,
+    "sample lane separate from real H100 lane");
+  assert.ok(Array.isArray(mkt.body.settledMark.lanes));
+  assert.ok(Array.isArray(mkt.body.sampleSettledMark.lanes));
+  for (const lane of [...mkt.body.settledMark.lanes,
+      ...mkt.body.sampleSettledMark.lanes])
+    assert.equal(lane.lane,
+      `${lane.gpu} ${lane.asset_type} ${lane.condition}`);
 });

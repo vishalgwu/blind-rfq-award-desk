@@ -988,11 +988,22 @@ function unwrapRfqs(list){
 }
 function markOf(market){
   var m = market && (market.settledMark || market.settled_mark);
-  if (!m) return {mark_cents:null, n:0, confidence:"no data"};
+  var sm = market && market.sampleSettledMark;
+  if (!m && !sm) return {mark_cents:null, n:0, confidence:"no data", lanes:[], sampleLanes:[]};
+  m = m || {mark_cents:null, n:0, confidence:"no data", lanes:[]};
+  var lanes = m.lanes || [], sampleLanes = (sm && sm.lanes) || [];
+  // Headline = first published real lane, else first sample lane
+  // (labelled Sample); never a cross-lane number.
+  var pub = lanes.filter(function(l){ return l.mark_cents; })[0] ||
+    sampleLanes.filter(function(l){ return l.mark_cents; })[0] || null;
   return {
-    mark_cents: pick(m, ["mark_cents","markCents","median_cents"], null),
-    n: pick(m, ["n","count","observations"], 0),
-    confidence: pick(m, ["confidence"], "no data")
+    mark_cents: pub ? pub.mark_cents : null,
+    lane: pub ? pub.lane + (pub.sample ? " · Sample" : "") : null,
+    n: pick(m, ["n","count","observations"], 0) +
+      (sm ? pick(sm, ["n"], 0) : 0),
+    confidence: pub ? pub.confidence : pick(m, ["confidence"], "no data"),
+    lanes: lanes, sampleLanes: sampleLanes,
+    suppressed: !!(m.suppressed || (sm && sm.suppressed))
   };
 }
 
@@ -1794,14 +1805,21 @@ function historyBoardCard(hist){
       '</tbody></table></div>' : emptyHtml("No history series returned by the API yet.")) + '</div>';
 }
 function settledMarkCard(mark){
-  return '<div class="card"><h3 style="margin-top:0">Settled-trade price mark — H100 node ' +
-    '<span class="badge b-sample">Sample</span></h3>' +
-    (mark.mark_cents === null || mark.mark_cents === undefined
-      ? '<p class="muted">No settled sample trade yet (n=0, confidence: no data). Award a quote as Buyer ' +
-        'and step settlement to “Settled” — only then does a mark appear. Quotes never enter the mark.</p>'
-      : '<div class="grid">' + kv("Mark (median settled)", fmt(mark.mark_cents) + " / node") +
-        kv("Observations (n)", String(mark.n)) + kv("Confidence", mark.confidence) +
-        kv("Counterparties", "never shown") + '</div>') +
+  var rows = (mark.lanes || []).concat(mark.sampleLanes || []).map(function(l){
+    return '<tr><td><b>' + esc(l.lane) + '</b>' +
+      (l.sample ? ' <span class="badge b-sample">Sample</span>' : '') + '</td>' +
+      '<td class="num"><b>' + (l.mark_cents ? fmt(l.mark_cents) : "suppressed") +
+      '</b></td><td>n=' + l.n + '</td><td>' + esc(l.confidence) + '</td></tr>';
+  }).join("");
+  return '<div class="card"><h3 style="margin-top:0">Settled-trade price marks — by lane</h3>' +
+    '<p class="muted">One mark per GPU + asset type + condition; never averaged across lanes. ' +
+    'Sample trades stay in Sample lanes and never enter the real mark. ' +
+    'Value hidden below n=3 per lane; counterparties never shown.</p>' +
+    (rows ? '<div style="overflow-x:auto"><table class="blotter"><thead><tr><th>Lane</th>' +
+      '<th class="num">Mark (median settled)</th><th>Observations</th><th>Confidence</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>'
+      : '<p class="muted">No settled trade yet. Award a quote as Buyer and step settlement ' +
+        'to “Settled” — only then does a mark appear. Quotes never enter the mark.</p>') +
     '</div>';
 }
 function observationsCard(observations){

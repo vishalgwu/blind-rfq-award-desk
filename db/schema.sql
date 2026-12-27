@@ -166,10 +166,25 @@ CREATE TABLE IF NOT EXISTS market_observations (
     unit             TEXT NOT NULL,
     observed_date    TEXT NOT NULL,
     accessed_date    TEXT NOT NULL,
-    note             TEXT NOT NULL DEFAULT ''
+    note             TEXT NOT NULL DEFAULT '',
+    is_sample        INTEGER NOT NULL DEFAULT 0,
+    asset_type       TEXT NOT NULL DEFAULT 'node'
+                     CHECK (asset_type IN ('bare','node','rack'))
 );
 -- Cited rows dedupe on identity; settled rows are one per trade and must
 -- never collide (same GPU/condition/day settles many times).
+CREATE TABLE IF NOT EXISTS notifications (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipient_id TEXT NOT NULL REFERENCES participants(id),
+    event_type   TEXT NOT NULL CHECK (event_type IN
+                   ('rfq_published','quote_deadline','award')),
+    rfq_id       TEXT,
+    detail_json  TEXT NOT NULL DEFAULT '{}',
+    created_at   TEXT NOT NULL,
+    read_at      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_notifications_recipient
+  ON notifications(recipient_id, id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_observations_cited_unique
   ON market_observations (source, metric, gpu, configuration, condition,
     observed_date, unit) WHERE kind = 'cited';
@@ -177,6 +192,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_observations_cited_unique
 -- ------------------------------------------------------------ seed: people
 INSERT OR IGNORE INTO participants (id, name, role, kyb_status, joined_at) VALUES
   ('buyer-1',  'Northwind AI', 'buyer',  'verified', '2026-11-02T00:00:00.000Z'),
+  ('buyer-2',  'Sample Buyer Two', 'buyer', 'verified', '2026-11-03T00:00:00.000Z'),
+  ('buyer-3',  'Sample Buyer Three', 'buyer', 'verified', '2026-11-04T00:00:00.000Z'),
   ('dealer-a', 'Dealer A',     'dealer', 'verified', '2026-11-05T00:00:00.000Z'),
   ('dealer-b', 'Dealer B',     'dealer', 'verified', '2026-11-09T00:00:00.000Z'),
   ('dealer-c', 'Dealer C',     'dealer', 'verified', '2026-11-16T00:00:00.000Z');

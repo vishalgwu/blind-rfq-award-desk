@@ -70,15 +70,21 @@ async function ensureCoreSchema(db) {
       delivery_region: "TEXT" },
     trades: { platform_fee_bps: "INTEGER NOT NULL DEFAULT 0",
       platform_fee_cents: "INTEGER NOT NULL DEFAULT 0" },
+    market_observations: {
+      is_sample: "INTEGER NOT NULL DEFAULT 0",
+      asset_type: "TEXT NOT NULL DEFAULT 'node'" },
   };
   // One probe query for all three tables + inspections existence, so
   // the cold-start cost is a single round trip (latency budget).
   const probe = (await db.prepare(
     "SELECT 'rfqs' AS t, name FROM pragma_table_info('rfqs') " +
     "UNION ALL SELECT 'trades', name FROM pragma_table_info('trades') " +
+    "UNION ALL SELECT 'market_observations', name FROM " +
+    "pragma_table_info('market_observations') " +
     "UNION ALL SELECT 'table', name FROM sqlite_master " +
     "WHERE type = 'table' AND name IN " +
-    "('trade_inspections','participant_applications')").all()).results;
+    "('trade_inspections','participant_applications','notifications')")
+    .all()).results;
   const have = new Set(probe.map((r) => r.t + "." + r.name));
   if (![...have].some((k) => k.startsWith("rfqs."))) {
     // Empty database: create schema + seed automatically, no manual SQL.
@@ -106,6 +112,26 @@ async function ensureCoreSchema(db) {
     "participant_id TEXT PRIMARY KEY REFERENCES participants(id), " +
     "region TEXT NOT NULL, contact_email TEXT NOT NULL, " +
     "applied_at TEXT NOT NULL, decided_at TEXT)").run();
+  if (!have.has("table.notifications")) await db.prepare(
+    "CREATE TABLE IF NOT EXISTS notifications (" +
+    "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+    "recipient_id TEXT NOT NULL REFERENCES participants(id), " +
+    "event_type TEXT NOT NULL CHECK (event_type IN " +
+    "('rfq_published','quote_deadline','award')), rfq_id TEXT, " +
+    "detail_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, " +
+    "read_at TEXT)").run();
+  await db.prepare(
+    "CREATE INDEX IF NOT EXISTS idx_notifications_recipient " +
+    "ON notifications(recipient_id, id)").run();
+  // Backfill: pre-is_sample settled rows came from Sample trades only.
+  await db.prepare(
+    "UPDATE market_observations SET is_sample = 1 WHERE kind = 'settled' " +
+    "AND (source LIKE '%Sample%' OR note LIKE '%Sample%')").run();
+  await db.prepare(
+    "INSERT OR IGNORE INTO participants (id, name, role, kyb_status, " +
+    "joined_at) VALUES ('buyer-2','Sample Buyer Two','buyer','verified'," +
+    "'2026-11-03T00:00:00.000Z'), ('buyer-3','Sample Buyer Three'," +
+    "'buyer','verified','2026-11-04T00:00:00.000Z')").run();
   await db.prepare(CITED_TOPUP_SQL).run();
   await db.prepare(SAMPLE_RFQS_TOPUP_SQL).run();
   await db.prepare(SAMPLE_QUOTES_TOPUP_SQL).run();
@@ -576,6 +602,8 @@ function auditView(row, auth, trade) {
   const party = trade && (auth.actor === trade.dealer_id ||
     auth.actor === trade.buyer_id);
   if (!party) {
+    // Losing dealers must not learn who won: strip winner identity too.
+    delete detail.dealer_id; delete detail.quote_id;
     delete detail.total_cents; delete detail.unit_cents;
     delete detail.landed_total_cents; delete detail.landed_unit_cents;
     delete detail.platform_fee_cents; delete detail.platform_fee_bps;
@@ -669,7 +697,7 @@ async function rfqDetails(db, rfqs, auth) {
 }
 
 async function marketData(db) {
-  // One batch: cited observations + settled values (index-ordered).
+  // One batch: cited observations + settled values with lane keys.
   const [obsRes, settledRes] = await db.batch([
     db.prepare(
       "SELECT source, source_url, metric, gpu, configuration, condition, " +
@@ -677,31 +705,61 @@ async function marketData(db) {
       "accessed_date, note FROM market_observations WHERE kind = 'cited' " +
       "ORDER BY gpu, metric, condition"),
     db.prepare(
-      "SELECT value_cents FROM market_observations WHERE kind = 'settled' " +
-      "ORDER BY value_cents"),
+      "SELECT gpu, asset_type, condition, is_sample, value_cents " +
+      "FROM market_observations WHERE kind = 'settled' " +
+      "AND value_cents IS NOT NULL ORDER BY gpu, asset_type, condition, " +
+      "value_cents"),
   ]);
   const observations = obsRes.results
     .map((o) => ({ ...o, label: "Real public data" }));
-  const settled = settledRes.results.map((r) => r.value_cents);
-  // Mark suppression: below n=3 a median republishes an individual
-  // trade's price, so publish n + confidence only, never the value.
-  let mark = null;
-  if (settled.length >= 3) {
-    const mid = Math.floor(settled.length / 2);
-    mark = settled.length % 2
-      ? settled[mid]
-      : Math.round((settled[mid - 1] + settled[mid]) / 2);
-  }
+  // Per-lane marks only (gpu + asset_type + condition): never median
+  // across GPUs/configs. Real and Sample lanes are kept apart; Sample
+  // settled trades never enter the real mark. Below n=3 per lane the
+  // value is suppressed (a median would republish one trade).
+  const lanesFor = (sample) => {
+    const groups = new Map();
+    for (const r of settledRes.results) {
+      if (!!r.is_sample !== sample) continue;
+      const key = [r.gpu, r.asset_type || "node", r.condition].join("|");
+      if (!groups.has(key)) groups.set(key, { gpu: r.gpu,
+        asset_type: r.asset_type || "node", condition: r.condition,
+        values: [] });
+      groups.get(key).values.push(r.value_cents);
+    }
+    return [...groups.values()].map((g) => ({
+      gpu: g.gpu, asset_type: g.asset_type, condition: g.condition,
+      lane: g.gpu + " " + g.asset_type + " " + g.condition,
+      mark_cents: g.values.length >= 3 ? medianCents(g.values) : null,
+      n: g.values.length,
+      suppressed: g.values.length > 0 && g.values.length < 3,
+      confidence: g.values.length < 3 ? "low" : "normal",
+      sample,
+      label: sample ? "Sample settled trades only"
+        : "Settled trades only; quotes never enter the mark",
+    })).sort((a, b) => a.lane.localeCompare(b.lane));
+  };
+  const lanes = lanesFor(false), sampleLanes = lanesFor(true);
+  const summary = (ls, sample) => {
+    const n = ls.reduce((a, l) => a + l.n, 0);
+    const published = ls.filter((l) => l.mark_cents !== null);
+    return {
+      // Headline only when exactly one lane publishes; otherwise the
+      // per-lane list is the mark (no cross-lane number exists).
+      mark_cents: published.length === 1 ? published[0].mark_cents : null,
+      lane: published.length === 1 ? published[0].lane : null,
+      lanes: ls, n,
+      suppressed: ls.some((l) => l.suppressed),
+      confidence: n === 0 ? "no data" : published.length ? "normal" : "low",
+      sample,
+      label: (sample ? "Sample settled trades only, per lane; "
+        : "Settled trades only, per lane; ") +
+        "quotes never enter the mark; value suppressed below n=3 per lane",
+    };
+  };
   return {
     observations,
-    settledMark: {
-      mark_cents: mark, n: settled.length,
-      suppressed: settled.length > 0 && settled.length < 3,
-      confidence: settled.length === 0 ? "no data"
-        : settled.length < 3 ? "low" : "normal",
-      label: "Sample settled trades only; quotes never enter the mark; " +
-        "value suppressed below n=3",
-    },
+    settledMark: summary(lanes, false),
+    sampleSettledMark: summary(sampleLanes, true),
   };
 }
 
@@ -792,6 +850,33 @@ function auditStmt(db, rfqId, entityType, entityId, actorId, event, detail, when
     "event, detail_json, created_at) VALUES (?,?,?,?,?,?,?)")
     .bind(rfqId, entityType, entityId, actorId, event,
       JSON.stringify(detail || {}), when);
+}
+
+// Notifications outbox: events recorded for recipients to pull via
+// GET /api/notifications. No external email service is connected;
+// a mailer/webhook worker can drain this table later.
+function notifyStmt(db, recipientId, eventType, rfqId, detail, when) {
+  return db.prepare(
+    "INSERT INTO notifications (recipient_id, event_type, rfq_id, " +
+    "detail_json, created_at) VALUES (?,?,?,?,?)")
+    .bind(recipientId, eventType, rfqId, JSON.stringify(detail || {}), when);
+}
+async function handleNotifications(db, auth, url) {
+  if (auth.role === "market" || !auth.actor)
+    return fail(403, "market role has no notifications", "forbidden");
+  const limit = pageParam(url, "limit", 50, 1, 200);
+  if (limit === null)
+    return fail(422, "limit must be an integer 1-200", "invalid_limit");
+  const rows = (await db.prepare(
+    "SELECT id, event_type, rfq_id, detail_json, created_at, read_at " +
+    "FROM notifications WHERE recipient_id = ? ORDER BY id DESC LIMIT ?")
+    .bind(auth.actor, limit).all()).results;
+  return json({ notifications: rows.map((r) => {
+    let detail = {};
+    try { detail = JSON.parse(r.detail_json || "{}"); } catch { detail = {}; }
+    return { id: r.id, event_type: r.event_type, rfq_id: r.rfq_id,
+      detail, created_at: r.created_at, read_at: r.read_at };
+  }) });
 }
 
 // ------------------------------------------------------------- idempotency
@@ -1092,6 +1177,17 @@ async function handleCreateRfq(db, auth, body) {
         quote_deadline_at: rfq.quote_deadline_at },
       rfq.created_at),
   ]);
+  const recipients = (await db.prepare(
+    "SELECT id FROM participants WHERE kyb_status = 'verified' " +
+    "AND id != ?" + (side === "buy" ? " AND role = 'dealer'" : ""))
+    .bind(auth.actor).all()).results;
+  if (recipients.length) await db.batch(recipients.flatMap((p) => [
+    notifyStmt(db, p.id, "rfq_published", rfq.id,
+      { side, gpu, quantity: rfq.quantity,
+        quote_deadline_at: rfq.quote_deadline_at }, rfq.created_at),
+    notifyStmt(db, p.id, "quote_deadline", rfq.id,
+      { side, gpu, due_at: rfq.quote_deadline_at }, rfq.created_at),
+  ]));
   const saved = await getRfq(db, rfq.id);
   await logAgentAction(db, auth, { action: "rfq:create",
     entity_type: "rfq", entity_id: saved.id,
@@ -1310,6 +1406,18 @@ async function handleAward(db, env, auth, rfqId, body, idemKey, bodyText) {
     return fail(409,
       "RFQ was awarded concurrently. Exactly one award is possible.",
       "already_awarded");
+  const losers = (await db.prepare(
+    "SELECT dealer_id FROM quotes WHERE rfq_id = ? AND id != ? " +
+    "AND status = 'rejected'").bind(rfqId, quote.id).all()).results;
+  await db.batch([
+    notifyStmt(db, quote.dealer_id, "award", rfqId,
+      { outcome: "won", trade_id: tradeId }, when),
+    notifyStmt(db, rfq.buyer_id, "award", rfqId,
+      { outcome: "awarded", trade_id: tradeId }, when),
+    // Losers learn only that it was awarded — never who won.
+    ...losers.map((l) => notifyStmt(db, l.dealer_id, "award", rfqId,
+      { outcome: "awarded" }, when)),
+  ]);
   const payload = { trade: tradeView(trade) };
   const idem = idemStoreStmt(db, auth.actor, idemKey, endpoint, bodyText,
     200, payload);
@@ -1411,20 +1519,27 @@ async function handleTransition(db, auth, tradeId, body) {
     // key (that collision 500'd settlement after the status flip and
     // broke escrow reconciliation at simulation scale).
     const rfq = await getRfq(db, trade.rfq_id);
-    const obsSource = "Settled trade (anonymised, Sample scenario) #" +
+    const isSample = rfq && rfq.is_sample ? 1 : 0;
+    const obsSource = "Settled trade (anonymised" +
+      (isSample ? ", Sample scenario" : "") + ") #" +
       (await sha256HexEarly(tradeId)).slice(0, 16);
     stmts.push(db.prepare(
       "INSERT INTO market_observations (kind, source, source_url, metric, " +
       "gpu, configuration, condition, value_cents, value_low_cents, " +
-      "value_high_cents, unit, observed_date, accessed_date, note) " +
+      "value_high_cents, unit, observed_date, accessed_date, note, " +
+      "is_sample, asset_type) " +
       "VALUES ('settled', ?, '', 'settled_trade', ?, ?, ?, ?, NULL, NULL, " +
-      "'usd_per_node', ?, ?, ?)")
+      "'usd_per_node', ?, ?, ?, ?, ?)")
       .bind(obsSource,
-        rfq ? rfq.gpu : "H100", "8-GPU node",
+        rfq ? rfq.gpu : "H100",
+        rfq && rfq.asset_type === "rack" ? "NVL72 rack"
+          : rfq && rfq.asset_type === "bare" ? "bare card" : "8-GPU node",
         rfq && rfq.grade_minimum === "A" ? "new"
           : rfq && rfq.grade_minimum === "B" ? "refurbished" : "used",
         trade.unit_cents, when.slice(0, 10), when.slice(0, 10),
-        "Landed unit price of a settled Sample trade; counterparty withheld"));
+        "Landed unit price of a settled " +
+          (isSample ? "Sample " : "") + "trade; counterparty withheld",
+        isSample, rfq && rfq.asset_type ? rfq.asset_type : "node"));
   } else if (to === "cancelled") {
     if ((trade.platform_fee_cents || 0) > 0)
       stmts.push(...journalStmts(db, tradeId, "platform_fee_reversal", [
@@ -1760,29 +1875,33 @@ async function handleMarketHistory(db, url) {
       "invalid_gpu");
   const rows = (await db.prepare(
     "SELECT kind, gpu, configuration, condition, value_cents, " +
-    "observed_date FROM market_observations " +
+    "is_sample, asset_type, observed_date FROM market_observations " +
     "WHERE value_cents IS NOT NULL AND unit = 'usd_per_node' " +
     (gpu ? "AND gpu = ? " : "") +
     "ORDER BY observed_date")
     .bind(...(gpu ? [gpu.toUpperCase()] : [])).all()).results;
   const groups = new Map();
   for (const r of rows) {
-    const sourceType = r.kind === "cited" ? "real" : "sample-settled";
-    const key = [r.observed_date, r.gpu, r.condition, sourceType].join("|");
+    const sourceType = r.kind === "cited" ? "real"
+      : r.is_sample ? "sample-settled" : "settled";
+    const key = [r.observed_date, r.gpu, r.asset_type || "node",
+      r.condition, sourceType].join("|");
     if (!groups.has(key)) groups.set(key, { ...r, sourceType, values: [] });
     groups.get(key).values.push(r.value_cents);
   }
   const series = [...groups.values()].map((g) => ({
     date: g.observed_date,
-    sku: g.gpu + " " + g.condition + " node",
-    gpu: g.gpu, condition: g.condition, configuration: g.configuration,
+    sku: g.gpu + " " + (g.asset_type || "node") + " " + g.condition,
+    gpu: g.gpu, asset_type: g.asset_type || "node",
+    condition: g.condition, configuration: g.configuration,
     // Settled values suppressed below n=3 (would republish one trade).
-    mark_cents: g.sourceType === "sample-settled" && g.values.length < 3
+    mark_cents: g.sourceType !== "real" && g.values.length < 3
       ? null : medianCents(g.values),
-    suppressed: g.sourceType === "sample-settled" && g.values.length < 3,
+    suppressed: g.sourceType !== "real" && g.values.length < 3,
     n: g.values.length,
     source_type: g.sourceType,
     label: g.sourceType === "real" ? "Real public data"
+      : g.sourceType === "settled" ? "Settled trades only"
       : "Sample settled trades only",
   })).sort((a, b) => a.date.localeCompare(b.date) ||
     a.sku.localeCompare(b.sku));
@@ -1872,6 +1991,7 @@ async function handleReset(db) {
   const when = nowIso();
   const r = SAMPLE.rfq;
   const stmts = [
+    db.prepare("DELETE FROM notifications"),
     db.prepare("DELETE FROM ledger_entries"),
     db.prepare("DELETE FROM trade_inspections"),
     db.prepare("DELETE FROM audit_events"),
@@ -4263,6 +4383,8 @@ async function handleApi(request, env, url) {
       return await handleDealerInbox(db, auth, url);
     if (path === "/api/activity" && method === "GET")
       return await handleActivity(db, auth, url);
+    if (path === "/api/notifications" && method === "GET")
+      return await handleNotifications(db, auth, url);
     if (path === "/api/intake/pdf" && method === "POST")
       return await handleIntakePdf(db, env, auth, body);
     if (path === "/api/intake" && method === "POST")

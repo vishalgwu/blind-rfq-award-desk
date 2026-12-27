@@ -92,8 +92,9 @@ date. Sources include American Compute, FastGPU, and gpucompare.com;
 see [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) for every figure.
 
 Sample requests used to show the flow are labelled **Sample** and are
-never mixed with real data. The settled price stays hidden until at
-least three trades exist, so no single trade can identify its parties.
+never mixed with real data. The settled price is published per lane (GPU + asset type + condition),
+never averaged across lanes, stays hidden until at least three trades
+exist in that lane, and Sample trades never enter the real mark.
 
 ## Messy files, handled safely
 
@@ -141,7 +142,11 @@ npx wrangler deploy
 This is a working product, not a finished company. Plainly:
 
 - Roles are sample accounts chosen from a menu — there is no password
-  login yet. Real identity checks must land before real money moves.
+  login yet, so anyone with the link can switch views. This is a
+  simulation of the mechanism, not a place for real prices: real
+  identity checks (login per company) must land before real money moves.
+- Notifications are recorded in an in-app outbox (`GET /api/notifications`);
+  no email or SMS service is connected yet.
 - Payments, shipping, and contracts are modelled in the ledger and
   workflow; no bank, carrier, or e-signature service is connected.
 - Company verification (KYB) is an apply-and-approve flow, not a check
