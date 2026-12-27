@@ -673,6 +673,23 @@ async function ensureCoreSchemaInner(db) {
   // (one bad statement rolls back every table in it), retry statement
   // by statement so the good tables still land, and surface only the
   // statements that truly failed.
+  // Steady-state fast path: one small query. If the marker table
+  // does not exist yet this throws and we fall through to the probe.
+  try {
+    const rows = (await db.prepare(
+      "SELECT key, value FROM system_secrets WHERE key IN " +
+      "('core_schema_version','quote_alias')").all()).results;
+    const marker = rows.find((r) => r.key === "core_schema_version");
+    if (marker && marker.value === CORE_SCHEMA_VERSION) {
+      const alias = rows.find((r) => r.key === "quote_alias");
+      if (alias && alias.value) {
+        _aliasSecret = alias.value;
+        _aliasSecretByDb.set(db, alias.value);
+      } else await loadAliasSecret(db);
+      _coreSchemaReady.add(db);
+      return;
+    }
+  } catch { /* pre-marker database: full migration below */ }
   const batchSqlFallback = async (list) => {
     try { await batchSql(list); return; } catch { /* fall through */ }
     const errors = [];

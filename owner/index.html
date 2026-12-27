@@ -184,12 +184,12 @@ const SECTIONS = [
   ["policies", "Policies"], ["system", "System"],
 ];
 const ENDPOINTS = {
-  overview: "/api/owner/overview", rfqs: "/api/owner/rfqs?limit=200",
-  quotes: "/api/owner/quotes?limit=300", trades: "/api/owner/trades",
+  overview: "/api/owner/overview", rfqs: "/api/owner/rfqs?limit=50",
+  quotes: "/api/owner/quotes?limit=100", trades: "/api/owner/trades",
   people: "/api/owner/participants", market: "/api/owner/market",
   ledger: "/api/owner/ledger?limit=100",
-  activity: "/api/owner/audit?limit=150",
-  notifications: "/api/owner/notifications?limit=150",
+  activity: "/api/owner/audit?limit=50",
+  notifications: "/api/owner/notifications?limit=50",
   workspace: "/api/owner/workspace?limit=150",
   intake: "/api/owner/intake?limit=150", trust: "/api/owner/trust",
   policies: "/api/owner/policies", system: "/api/owner/health",
