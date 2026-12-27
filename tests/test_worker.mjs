@@ -2855,16 +2855,24 @@ test("anonymised quote alias: no sample id leak, award by alias", async () => {
   }
 });
 
-test("root homepage shows Buyer 1/2/3 + Dealer A-E chooser first, market below", () => {
+
+test("homepage has no account list; top-bar Buyer/Dealer dropdowns only", () => {
   const html = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
-  // Chooser renders immediately on dashboard (root), before bootstrap resolves.
-  const dash = html.slice(html.indexOf("function dashboardView()"));
-  assert.ok(dash.indexOf("entryPanelHtml()") < dash.indexOf('api("/api/bootstrap")'),
-    "entry panel must render before bootstrap fetch");
-  assert.match(html, /Choose how to enter/);
+  assert.ok(!html.includes("entryPanelHtml"), "no account-list panel anywhere");
+  assert.ok(!html.includes("Choose how to enter"));
+  // Top bar dropdowns: Buyer menu = Buyer 1/2/3, Dealer menu = Dealer A-E.
+  assert.match(html, /id="loginBuyerBtn"[^>]*>Log in as Buyer/);
+  assert.match(html, /id="loginDealerBtn"[^>]*>Log in as Dealer/);
+  assert.ok(html.includes('id="buyerMenu"') && html.includes('id="dealerMenu"'));
+  assert.ok(html.includes("SAMPLE_ACCOUNTS.slice(0, 3)"));
+  assert.ok(html.includes("SAMPLE_ACCOUNTS.slice(3)"));
   for (const label of ["Buyer 1", "Buyer 2", "Buyer 3",
       "Dealer A", "Dealer B", "Dealer C", "Dealer D", "Dealer E"])
     assert.ok(html.includes(label), label);
-  // Market prices section stays below the chooser on the homepage.
-  assert.ok(dash.indexOf("entryPanelHtml()") < dash.indexOf("<h2>Market prices</h2>"));
+  // Clicking a dropdown option logs in; market prices stay on home.
+  assert.ok(html.includes("quickLoginAccount("));
+  const dash = html.slice(html.indexOf("function dashboardView()"),
+    html.indexOf("function sparkline"));
+  assert.ok(dash.includes("<h2>Market prices</h2>"));
+  assert.ok(!dash.includes("data-entry-login"));
 });

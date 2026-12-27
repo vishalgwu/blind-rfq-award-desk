@@ -669,13 +669,15 @@
   /* Buyer vs Dealer login: two clear doors, sample credentials shown */
   .account{flex-wrap:wrap;justify-content:flex-end}
   .login-choices{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:16px 0}
-  .entry-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:12px 0}
-  .entry-card{border:1px solid rgba(115,115,115,.25);border-radius:18px;padding:14px 16px;background:var(--c-surface)}
-  .entry-card.buyer{border-top:6px solid var(--c-primary)}
-  .entry-card.dealer{border-top:6px solid var(--c-o5)}
-  .entry-card h4{margin:0 0 4px;font-size:16px;color:var(--c-ink)}
-  .entry-card .cred{display:block;font-size:12.5px;color:var(--c-grey);margin:0 0 10px;overflow-wrap:anywhere}
-  .entry-group{margin:0 0 4px;font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:var(--c-grey)}
+  .login-menu-wrap{position:relative;display:inline-block}
+  .login-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:60;min-width:230px;
+    background:var(--c-surface);border:1px solid rgba(115,115,115,.25);border-radius:16px;
+    box-shadow:0 16px 40px rgba(38,38,38,.16);padding:8px}
+  .login-menu[hidden]{display:none}
+  .login-menu button{display:block;width:100%;text-align:left;background:none;border:0;
+    padding:10px 12px;border-radius:10px;cursor:pointer;font:inherit;color:var(--c-ink)}
+  .login-menu button:hover,.login-menu button:focus{background:var(--c-bg)}
+  .login-menu button small{display:block;color:var(--c-grey);font-size:12px}
   @media (max-width:760px){.login-choices{grid-template-columns:1fr}}
   .login-choice{border:1px solid rgba(115,115,115,.22);border-radius:22px;
     padding:20px 22px;background:var(--c-surface);
@@ -770,9 +772,8 @@
       <span class="avatar" id="acctAvatar" aria-hidden="true">B</span>
       <span id="acctLabel" class="muted">Market · public prices</span>
       <a class="btn secondary small" href="#/market">View Market prices</a>
-      <a class="btn small" id="loginBuyerBtn" href="#/login/buyer">Log in as Buyer</a>
-      <a class="btn secondary small" id="loginDealerBtn" href="#/login/dealer">Log in as Dealer</a>
-      <a class="btn secondary small" id="switchBtn" href="#/login" hidden>Switch account</a>
+      <span class="login-menu-wrap"><button class="btn small" id="loginBuyerBtn" type="button" aria-haspopup="menu" aria-expanded="false">Log in as Buyer ▾</button><span class="login-menu" id="buyerMenu" role="menu" hidden></span></span>
+      <span class="login-menu-wrap"><button class="btn secondary small" id="loginDealerBtn" type="button" aria-haspopup="menu" aria-expanded="false">Log in as Dealer ▾</button><span class="login-menu" id="dealerMenu" role="menu" hidden></span></span>
       <button class="btn secondary small" id="logoutBtn" type="button" hidden>Log out</button>
     </div>
   </div>
@@ -894,14 +895,8 @@ function setIdentity(user){
     ? (user.name + " · " + actorLabel() +
        (user.sample_account ? " · Sample account" : ""))
     : "Market · public prices";
-  var loginBuyerBtn = document.getElementById("loginBuyerBtn");
-  var loginDealerBtn = document.getElementById("loginDealerBtn");
   var logoutBtn = document.getElementById("logoutBtn");
-  var switchBtn = document.getElementById("switchBtn");
-  if (loginBuyerBtn) loginBuyerBtn.hidden = !!user;
-  if (loginDealerBtn) loginDealerBtn.hidden = !!user;
   if (logoutBtn) logoutBtn.hidden = !user;
-  if (switchBtn) switchBtn.hidden = !user;
   if (typeof updateRoleChrome === "function") updateRoleChrome();
   if (typeof updateStatusBar === "function") updateStatusBar();
 }
@@ -1318,13 +1313,7 @@ function setView(html){ viewEl.innerHTML = html; window.scrollTo(0, 0); }
 
 /* ---------- Dashboard ---------- */
 function dashboardView(){
-  /* Root homepage: the Buyer 1/2/3 + Dealer A-E chooser is the first
-     thing on the page, rendered immediately (not after bootstrap, and
-     not only behind #/login / Switch account). Market prices follow
-     below it in the dashboard body. */
-  setView('<h1>Home — ' + esc(actorLabel()) + '</h1>' + entryPanelHtml() +
-    loadingHtml());
-  bindEntryPanel();
+  setView(loadingHtml());
   return Promise.all([
     api("/api/bootstrap").catch(function(e){ throw e; }),
     api("/api/health").catch(function(){ return null; }),
@@ -1367,13 +1356,7 @@ function dashboardView(){
         'Rival prices stay hidden; you only ever see your own quote.</p>' +
         '<div class="row"><a class="btn" href="#/rfqs">Bid on open requests</a>' +
         '<a class="btn secondary" href="#/rfqs">My quotes (' + myQuotes.length + ')</a></div></div>'
-      : '<div class="card role-panel"><h3 style="margin-top:0">Choose how to enter</h3>' +
-        '<p class="lead">You are viewing public Market prices. Log in as a buyer to post ' +
-        'requests and compare quotes, or as a dealer to bid blind on invited requests. ' +
-        'Sample login details are shown on the next screen — nothing to ask for.</p>' +
-        '<div class="row"><a class="btn" href="#/login/buyer">Log in as Buyer</a>' +
-        '<a class="btn secondary" href="#/login/dealer">Log in as Dealer</a>' +
-        '<a class="btn secondary" href="#/market">View Market prices</a></div></div>';
+      : ''; /* signed out: clean market home, login via top-bar menus */
     var loopStrip =
       '<nav class="loop-strip" aria-label="How the desk works">' +
       ["Post request","Blind quotes","Award one","Inspect &amp; settle","Settled price"]
@@ -1383,7 +1366,7 @@ function dashboardView(){
             '</span>' + step + '</a>';
         }).join("") + '</nav>';
     setView(
-      '<h1>Home — ' + esc(actorLabel()) + '</h1>' + entryPanelHtml() + loopStrip + rolePanel +
+      '<h1>Home — ' + esc(actorLabel()) + '</h1>' + loopStrip + rolePanel +
       '<p class="lead">A verified buyer posts a single request for quote for GPU hardware. ' +
       'Verified dealers answer blind — no dealer sees a rival\u2019s price. Quotes are normalised to a ' +
       'comparable landed cost, non-compliant quotes are flagged, and accepting one quote creates a ' +
@@ -1430,7 +1413,6 @@ function dashboardView(){
       tapeTable(tapeEvents.slice(0, 12)) + '</div>') +
       hardwareCard()
     );
-    bindEntryPanel();
     var guide = document.getElementById("guideBtn");
     if (guide) guide.addEventListener("click", function(){
       if (session.role !== "buyer"){ location.hash = "#/login/buyer"; return; }
@@ -1439,8 +1421,7 @@ function dashboardView(){
       toast("Walkthrough: compare the quotes, accept Dealer B, tick the binding acknowledgement.");
     });
   }).catch(function(err){
-    setView('<h1>Home</h1>' + entryPanelHtml() + errorHtml(err));
-    bindEntryPanel();
+    setView('<h1>Home</h1>' + errorHtml(err));
   });
 }
 function sparkline(values){
@@ -2701,50 +2682,38 @@ var SAMPLE_ACCOUNTS = [
   ["Dealer E", "dealere@dealer-e.example", "DealerE-Sample-2026!"]
 ];
 
-/* One-click entry panel: ALL sample accounts up front — Buyer 1/2/3
-   and Dealer A/B/C/D/E — on Home and on the login page. Signed in,
-   it says who you are and offers switch / log out instead of silently
-   dropping you into the previous account's view. */
-function entryCardHtml(acct, i){
-  var kind = i < 3 ? "buyer" : "dealer";
-  var short = acct[0].split(" \u00b7 ")[0];
-  var current = session.user && session.user.email === acct[1];
-  return '<div class="entry-card ' + kind + '"><h4>' + esc(acct[0]) +
-    (current ? ' <span class="badge b-sample">current</span>' : '') +
-    '</h4><span class="cred">' + esc(acct[1]) + '<br>' + esc(acct[2]) +
-    '</span><button class="btn' + (kind === "dealer" ? " secondary" : "") +
-    '" type="button" data-entry-login="' + i + '"' +
-    (current ? " disabled" : "") + '>' +
-    (current ? "Logged in as " + esc(short)
-      : (session.user ? "Switch to " : "Log in as ") + esc(short)) +
-    '</button></div>';
+/* Top-bar login dropdowns ONLY: "Log in as Buyer" -> Buyer 1/2/3,
+   "Log in as Dealer" -> Dealer A/B/C/D/E. No account list on the
+   homepage. Clicking an option logs in as that company. */
+function buildLoginMenus(){
+  function items(accts, offset){
+    return accts.map(function(acct, i){
+      return '<button type="button" role="menuitem" data-entry-login="' +
+        (i + offset) + '">' + esc(acct[0]) + '<small>' + esc(acct[1]) +
+        '</small></button>';
+    }).join("");
+  }
+  var bm = document.getElementById("buyerMenu");
+  var dm = document.getElementById("dealerMenu");
+  if (bm) bm.innerHTML = items(SAMPLE_ACCOUNTS.slice(0, 3), 0);
+  if (dm) dm.innerHTML = items(SAMPLE_ACCOUNTS.slice(3), 3);
+  [["loginBuyerBtn", bm], ["loginDealerBtn", dm]].forEach(function(pair){
+    var btn = document.getElementById(pair[0]), menu = pair[1];
+    if (!btn || !menu) return;
+    btn.addEventListener("click", function(ev){
+      ev.stopPropagation();
+      var open = menu.hidden;
+      [bm, dm].forEach(function(m){ if (m) m.hidden = true; });
+      menu.hidden = !open;
+      btn.setAttribute("aria-expanded", String(open));
+    });
+  });
+  document.addEventListener("click", function(){
+    [bm, dm].forEach(function(m){ if (m) m.hidden = true; });
+  });
+  bindSampleLoginButtons();
 }
-function entryPanelHtml(){
-  var buyers = SAMPLE_ACCOUNTS.slice(0, 3).map(function(a, i){
-    return entryCardHtml(a, i); }).join("");
-  var dealers = SAMPLE_ACCOUNTS.slice(3).map(function(a, i){
-    return entryCardHtml(a, i + 3); }).join("");
-  var head = '<h3 style="margin-top:0">Choose how to enter \u2014 ' +
-    'Log in as Buyer or Dealer</h3>' + (session.user
-    ? '<p class="lead">You are logged in as ' +
-      esc(session.user.name) + ' (' + esc(actorLabel()) + ') \u2014 ' +
-      'only its requests and quotes. Switch to any buyer or dealer ' +
-      'below, or log out. Market prices are below.</p>'
-    : '<p class="lead">Pick a company: each logs in to its own ' +
-      'platform with its own data. Sample login details are printed ' +
-      'on every card \u2014 just click, nothing to ask for. ' +
-      'Market prices are below.</p>');
-  return '<div class="card role-panel" id="entryPanel">' + head +
-    '<p class="entry-group">Buyers</p><div class="entry-grid">' + buyers +
-    '</div><p class="entry-group">Dealers</p><div class="entry-grid">' +
-    dealers + '</div><div class="row">' +
-    '<a class="btn secondary" href="#/market">View Market prices</a>' +
-    (session.user
-      ? '<button class="btn secondary" type="button" data-entry-logout>' +
-        'Log out</button>' : '') +
-    '</div></div>';
-}
-function bindEntryPanel(){
+function bindSampleLoginButtons(){
   Array.prototype.forEach.call(
     document.querySelectorAll("[data-entry-login]"), function(btn){
       btn.addEventListener("click", function(){
@@ -2752,11 +2721,6 @@ function bindEntryPanel(){
           SAMPLE_ACCOUNTS[Number(btn.getAttribute("data-entry-login"))],
           btn);
       });
-    });
-  Array.prototype.forEach.call(
-    document.querySelectorAll("[data-entry-logout]"), function(btn){
-      btn.addEventListener("click", function(){
-        document.getElementById("logoutBtn").click(); });
     });
 }
 function quickLoginAccount(acct, btn){
@@ -2783,11 +2747,9 @@ function loginView(mode){
       '.</p><p class="muted">You see only your own company data. ' +
       'Log out to sign in as a different buyer or dealer.</p>' +
       '<div class="row"><a class="btn" href="#/rfqs">My requests</a>' +
-      '<button class="btn secondary" type="button" id="loginLogout">Log out</button></div></div>' +
-      entryPanelHtml());
+      '<button class="btn secondary" type="button" id="loginLogout">Log out</button></div></div>');
     document.getElementById("loginLogout").addEventListener("click", function(){
       document.getElementById("logoutBtn").click(); });
-    bindEntryPanel();
     return Promise.resolve();
   }
   var focus = mode === "dealer" ? SAMPLE_ACCOUNTS[3] : SAMPLE_ACCOUNTS[0];
@@ -2795,8 +2757,8 @@ function loginView(mode){
   setView('<h1>Log in as Buyer or Dealer</h1>' +
     '<p class="lead">Pick your side and your company. Each company ' +
     'logs in to its own platform: your requests, your quotes, nothing ' +
-    'of anyone else. All sample accounts are below \u2014 just click.</p>' +
-    entryPanelHtml() +
+    'of anyone else. Use the Log in as Buyer / Dealer menus in the ' +
+    'top bar, or the sample form below.</p>' +
     '<div class="card"><h3 style="margin-top:0">Log in as ' + focusLabel +
     ' <span class="badge b-sample">Sample</span></h3>' +
     '<form id="loginForm">' +
@@ -3932,6 +3894,7 @@ function initCommandLine(){
 }
 function init(){
   viewEl = document.getElementById("view");
+  buildLoginMenus();
   setIdentity(null);
   document.getElementById("logoutBtn").addEventListener("click", logout);
   document.getElementById("resetBtn").addEventListener("click", function(){
