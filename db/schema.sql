@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS rfqs (
     id                  TEXT PRIMARY KEY,
     buyer_id            TEXT NOT NULL REFERENCES participants(id),  -- RFQ creator (buyer on buy side, fleet holder on sell side)
     side                TEXT NOT NULL DEFAULT 'buy' CHECK (side IN ('buy','sell')),
+    invited_dealers     TEXT NOT NULL DEFAULT '[]',  -- JSON array of invited bidder participant ids; uninvited bidders get no information about the RFQ at all
     gpu                 TEXT NOT NULL CHECK (gpu IN ('A100','H100','H200','B200','B300','MI300X','MI325X','MI355X','GAUDI3')),
     quantity            INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND 1000),
     grade_minimum       TEXT NOT NULL CHECK (grade_minimum IN ('A','B','C')),
@@ -205,11 +206,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_observations_cited_unique
 -- ------------------------------------------------------------ seed: people
 INSERT OR IGNORE INTO participants (id, name, role, kyb_status, joined_at) VALUES
   ('buyer-1',  'Northwind AI', 'buyer',  'verified', '2026-11-02T00:00:00.000Z'),
-  ('buyer-2',  'Sample Buyer Two', 'buyer', 'verified', '2026-11-03T00:00:00.000Z'),
-  ('buyer-3',  'Sample Buyer Three', 'buyer', 'verified', '2026-11-04T00:00:00.000Z'),
+  ('buyer-2',  'Helios Compute', 'buyer', 'verified', '2026-11-03T00:00:00.000Z'),
+  ('buyer-3',  'Vertex Labs',    'buyer', 'verified', '2026-11-04T00:00:00.000Z'),
   ('dealer-a', 'Dealer A',     'dealer', 'verified', '2026-11-05T00:00:00.000Z'),
   ('dealer-b', 'Dealer B',     'dealer', 'verified', '2026-11-09T00:00:00.000Z'),
-  ('dealer-c', 'Dealer C',     'dealer', 'verified', '2026-11-16T00:00:00.000Z');
+  ('dealer-c', 'Dealer C',     'dealer', 'verified', '2026-11-16T00:00:00.000Z'),
+  ('dealer-d', 'Dealer D',     'dealer', 'verified', '2026-11-20T00:00:00.000Z'),
+  ('dealer-e', 'Dealer E',     'dealer', 'verified', '2026-11-24T00:00:00.000Z');
 
 -- ------------------------------------------- seed: Sample scenario (labelled)
 -- Buyer wants 4 x 8-GPU H100 nodes, used (grade C) or better, 12-month
@@ -277,8 +280,9 @@ INSERT OR IGNORE INTO audit_events (rfq_id, entity_type, entity_id, actor_id,
 -- so every role sees a full market. These are NOT real online RFQs; quote
 -- prices are anchored near the cited observations seeded below (FastGPU /
 -- American Compute node medians and ranges; MI300X/Gaudi3 nodes estimated
--- from cited rental/appraisal levels). Buy requests belong to buyer-1 so
--- the Buyer view sees all blind quotes; dealers see only their own.
+-- from cited rental/appraisal levels). Ownership and invite lists are
+-- redistributed across 3 buyers + 5 dealers by the multi-party block
+-- below, so every view holds different data.
 INSERT OR IGNORE INTO rfqs (id, buyer_id, side, gpu, quantity, grade_minimum,
   warranty_min_months, max_lead_days, delivery_city, delivery_state,
   delivery_country, delivery_region, delivery_street, status, is_sample,
@@ -371,6 +375,80 @@ INSERT OR IGNORE INTO quotes (id, rfq_id, dealer_id, unit_cents,
   ('quote-sample-25-c', 'rfq-sample-25', 'dealer-c', 10200000, 500000, 'A', 29, 12, 'submitted', 1, '2026-12-26T03:22:00.000Z', NULL),
   ('quote-sample-26-a', 'rfq-sample-26', 'dealer-a', 33200000, 0, 'B', 30, 0, 'submitted', 1, '2026-12-26T03:23:00.000Z', NULL),
   ('quote-sample-26-c', 'rfq-sample-26', 'dealer-c', 34500000, 250000, 'B', 37, 12, 'submitted', 1, '2026-12-26T03:23:00.000Z', NULL);
+
+-- Multi-party Sample distribution: 3 buyers + 5 dealers, each with
+-- different requests/quotes/notifications/activity. invited_dealers is
+-- the JSON invite list: only invited bidders ever see a request.
+INSERT OR IGNORE INTO participants (id, name, role, kyb_status, joined_at) VALUES
+  ('buyer-2','Helios Compute','buyer','verified','2026-11-03T00:00:00.000Z'),
+  ('buyer-3','Vertex Labs','buyer','verified','2026-11-04T00:00:00.000Z'),
+  ('dealer-d','Dealer D','dealer','verified','2026-11-20T00:00:00.000Z'),
+  ('dealer-e','Dealer E','dealer','verified','2026-11-24T00:00:00.000Z');
+UPDATE participants SET name = CASE id WHEN 'buyer-2' THEN 'Helios Compute' WHEN 'buyer-3' THEN 'Vertex Labs' ELSE name END WHERE id IN ('buyer-2','buyer-3') AND name LIKE 'Sample Buyer%';
+UPDATE rfqs SET buyer_id = CASE id WHEN 'rfq-sample-1' THEN 'buyer-1' WHEN 'rfq-sample-sell-1' THEN 'dealer-a' WHEN 'rfq-sample-3' THEN 'buyer-2' WHEN 'rfq-sample-4' THEN 'buyer-3' WHEN 'rfq-sample-5' THEN 'dealer-d' WHEN 'rfq-sample-6' THEN 'buyer-1' WHEN 'rfq-sample-7' THEN 'buyer-2' WHEN 'rfq-sample-8' THEN 'dealer-b' WHEN 'rfq-sample-9' THEN 'buyer-3' WHEN 'rfq-sample-10' THEN 'buyer-1' WHEN 'rfq-sample-11' THEN 'dealer-c' WHEN 'rfq-sample-12' THEN 'buyer-2' WHEN 'rfq-sample-13' THEN 'buyer-3' WHEN 'rfq-sample-14' THEN 'dealer-e' WHEN 'rfq-sample-15' THEN 'buyer-1' WHEN 'rfq-sample-16' THEN 'buyer-2' WHEN 'rfq-sample-17' THEN 'dealer-d' WHEN 'rfq-sample-18' THEN 'buyer-3' WHEN 'rfq-sample-19' THEN 'buyer-1' WHEN 'rfq-sample-20' THEN 'dealer-c' WHEN 'rfq-sample-21' THEN 'buyer-2' WHEN 'rfq-sample-22' THEN 'buyer-3' WHEN 'rfq-sample-23' THEN 'dealer-a' WHEN 'rfq-sample-24' THEN 'buyer-1' WHEN 'rfq-sample-25' THEN 'buyer-2' WHEN 'rfq-sample-26' THEN 'dealer-e' ELSE buyer_id END,
+  invited_dealers = CASE id WHEN 'rfq-sample-1' THEN '["dealer-a", "dealer-b", "dealer-c"]' WHEN 'rfq-sample-sell-1' THEN '["dealer-b", "dealer-c", "dealer-d", "buyer-1", "buyer-2"]' WHEN 'rfq-sample-3' THEN '["dealer-a", "dealer-b", "dealer-c", "dealer-d"]' WHEN 'rfq-sample-4' THEN '["dealer-a", "dealer-b", "dealer-c", "dealer-e"]' WHEN 'rfq-sample-5' THEN '["dealer-b", "dealer-c", "dealer-e", "buyer-2", "buyer-3"]' WHEN 'rfq-sample-6' THEN '["dealer-a", "dealer-b", "dealer-e"]' WHEN 'rfq-sample-7' THEN '["dealer-a", "dealer-b", "dealer-c"]' WHEN 'rfq-sample-8' THEN '["dealer-a", "dealer-c", "dealer-d", "buyer-1"]' WHEN 'rfq-sample-9' THEN '["dealer-a", "dealer-b", "dealer-c", "dealer-d", "dealer-e"]' WHEN 'rfq-sample-10' THEN '["dealer-a", "dealer-b", "dealer-d"]' WHEN 'rfq-sample-11' THEN '["dealer-a", "dealer-b", "dealer-e", "buyer-3"]' WHEN 'rfq-sample-12' THEN '["dealer-a", "dealer-b", "dealer-c", "dealer-e"]' WHEN 'rfq-sample-13' THEN '["dealer-a", "dealer-b", "dealer-c"]' WHEN 'rfq-sample-14' THEN '["dealer-a", "dealer-b", "dealer-c", "buyer-1"]' WHEN 'rfq-sample-15' THEN '["dealer-a", "dealer-b", "dealer-c", "dealer-d"]' WHEN 'rfq-sample-16' THEN '["dealer-a", "dealer-b", "dealer-c", "dealer-d", "dealer-e"]' WHEN 'rfq-sample-17' THEN '["dealer-a", "dealer-c", "dealer-e", "buyer-2"]' WHEN 'rfq-sample-18' THEN '["dealer-a", "dealer-b"]' WHEN 'rfq-sample-19' THEN '["dealer-a", "dealer-b", "dealer-c", "dealer-e"]' WHEN 'rfq-sample-20' THEN '["dealer-a", "dealer-b", "dealer-d", "buyer-1"]' WHEN 'rfq-sample-21' THEN '["dealer-a", "dealer-b", "dealer-c"]' WHEN 'rfq-sample-22' THEN '["dealer-a", "dealer-b", "dealer-e"]' WHEN 'rfq-sample-23' THEN '["dealer-b", "dealer-c", "dealer-d", "buyer-3"]' WHEN 'rfq-sample-24' THEN '["dealer-a", "dealer-b", "dealer-c", "dealer-d"]' WHEN 'rfq-sample-25' THEN '["dealer-a", "dealer-b", "dealer-c", "dealer-e"]' WHEN 'rfq-sample-26' THEN '["dealer-a", "dealer-b", "dealer-c", "buyer-2"]' ELSE invited_dealers END
+WHERE is_sample = 1 AND status = 'open' AND id IN ('rfq-sample-1','rfq-sample-sell-1','rfq-sample-3','rfq-sample-4','rfq-sample-5','rfq-sample-6','rfq-sample-7','rfq-sample-8','rfq-sample-9','rfq-sample-10','rfq-sample-11','rfq-sample-12','rfq-sample-13','rfq-sample-14','rfq-sample-15','rfq-sample-16','rfq-sample-17','rfq-sample-18','rfq-sample-19','rfq-sample-20','rfq-sample-21','rfq-sample-22','rfq-sample-23','rfq-sample-24','rfq-sample-25','rfq-sample-26')
+  AND NOT EXISTS (SELECT 1 FROM trades t WHERE t.rfq_id = rfqs.id);
+INSERT OR IGNORE INTO quotes (id, rfq_id, dealer_id, unit_cents,
+  shipping_cents, grade, lead_days, warranty_months, status, is_sample,
+  created_at, expires_at)
+WITH v(id, rfq_id, dealer_id, unit_cents, shipping_cents, grade,
+  lead_days, warranty_months, status, is_sample, created_at,
+  expires_at) AS (VALUES
+  ('quote-sample-sell-d','rfq-sample-sell-1','dealer-d',9350000,0,'B',18,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-3-d','rfq-sample-3','dealer-d',20400000,250000,'C',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-4-e','rfq-sample-4','dealer-e',35800000,250000,'B',55,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-5-e','rfq-sample-5','dealer-e',46500000,250000,'A',85,24,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-6-e','rfq-sample-6','dealer-e',53800000,250000,'A',85,24,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-8-d','rfq-sample-8','dealer-d',15400000,250000,'B',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-9-d','rfq-sample-9','dealer-d',9450000,250000,'B',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-10-d','rfq-sample-10','dealer-d',20800000,250000,'B',25,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-11-e','rfq-sample-11','dealer-e',47200000,250000,'A',55,24,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-12-e','rfq-sample-12','dealer-e',34400000,250000,'C',40,6,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-14-a','rfq-sample-14','dealer-a',52500000,0,'A',80,0,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-15-d','rfq-sample-15','dealer-d',15200000,250000,'B',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-16-d','rfq-sample-16','dealer-d',19800000,250000,'C',25,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-16-e','rfq-sample-16','dealer-e',20400000,500000,'B',28,18,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-17-e','rfq-sample-17','dealer-e',8550000,250000,'B',40,6,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-19-e','rfq-sample-19','dealer-e',36100000,250000,'B',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-20-d','rfq-sample-20','dealer-d',9400000,250000,'C',25,6,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-22-e','rfq-sample-22','dealer-e',21100000,250000,'B',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-23-d','rfq-sample-23','dealer-d',16100000,250000,'B',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-24-d','rfq-sample-24','dealer-d',48100000,250000,'A',55,24,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-25-e','rfq-sample-25','dealer-e',10050000,250000,'C',25,6,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),
+  ('quote-sample-26-b','rfq-sample-26','dealer-b',33900000,250000,'B',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL))
+SELECT * FROM v
+WHERE EXISTS (SELECT 1 FROM rfqs r WHERE r.id = v.rfq_id
+  AND r.status = 'open');
+INSERT INTO audit_events (rfq_id, entity_type, entity_id, actor_id,
+  event, detail_json, created_at)
+SELECT r.id, 'rfq', r.id, r.buyer_id, 'rfq_created',
+  json_object('gpu', r.gpu, 'quantity', r.quantity, 'side', r.side,
+    'sample', json('true')), r.created_at FROM rfqs r
+WHERE r.is_sample = 1 AND NOT EXISTS (SELECT 1 FROM audit_events a
+  WHERE a.rfq_id = r.id AND a.event = 'rfq_created');
+INSERT INTO notifications (recipient_id, event_type, rfq_id,
+  detail_json, created_at, channel, status)
+SELECT je.value, 'rfq_published', r.id,
+  json_object('side', r.side, 'gpu', r.gpu, 'quantity', r.quantity,
+    'quote_deadline_at', r.quote_deadline_at, 'sample', json('true')),
+  r.created_at, 'in_app', 'pending'
+FROM rfqs r, json_each(r.invited_dealers) je
+WHERE r.is_sample = 1 AND je.value != r.buyer_id
+  AND NOT EXISTS (SELECT 1 FROM notifications n
+    WHERE n.recipient_id = je.value AND n.rfq_id = r.id
+      AND n.event_type = 'rfq_published');
+INSERT INTO notifications (recipient_id, event_type, rfq_id,
+  detail_json, created_at, channel, status)
+SELECT je.value, 'quote_deadline', r.id,
+  json_object('side', r.side, 'gpu', r.gpu,
+    'due_at', r.quote_deadline_at, 'sample', json('true')),
+  r.created_at, 'in_app', 'pending'
+FROM rfqs r, json_each(r.invited_dealers) je
+WHERE r.is_sample = 1 AND je.value != r.buyer_id
+  AND NOT EXISTS (SELECT 1 FROM notifications n
+    WHERE n.recipient_id = je.value AND n.rfq_id = r.id
+      AND n.event_type = 'quote_deadline');
 
 -- ------------------------------- seed: cited real market data (labelled real)
 -- Generated from src/market_seed.json, which is derived only from values

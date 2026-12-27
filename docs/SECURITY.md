@@ -17,7 +17,8 @@ that the code does not have.
 
 The deployed product runs with **sample accounts and no passwords**.
 The client sends `x-role: buyer|dealer|market` and
-`x-actor: buyer-1|dealer-a|dealer-b|dealer-c`; the server validates
+`x-actor: buyer-1|buyer-2|buyer-3|dealer-a|dealer-b|dealer-c|dealer-d|dealer-e`;
+the server validates
 that actor against the `participants` table (role must match,
 `kyb_status` must be `verified`) but there is **no credential proving
 the caller is that actor**. Anyone with the link can pick any role,

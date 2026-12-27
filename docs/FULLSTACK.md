@@ -22,17 +22,23 @@ client — enforces blindness, single-winner award and settlement order.
 
 ## Roles (sample accounts, no passwords)
 
-The home page offers Buyer / Dealer / Market. The client sends two
-headers on every API call:
+The home page offers Buyer 1–3 / Dealer A–E / Market. The client sends
+two headers on every API call:
 
 ```
 x-role: buyer | dealer | market
-x-actor: buyer-1 | dealer-a | dealer-b | dealer-c
+x-actor: buyer-1|buyer-2|buyer-3 | dealer-a|dealer-b|dealer-c|dealer-d|dealer-e
 ```
 
 Server-side enforcement, regardless of what the client asks for:
 
-- **Dealer** sees open RFQs plus RFQs they quoted on, **only their own
+- **Invited only:** every RFQ carries `invited_dealers` (JSON list of
+  bidder participant ids chosen by the creator; omitted on create =
+  all eligible verified participants). Uninvited bidders get no
+  information at all — absent from list/bootstrap/inbox/notifications/
+  activity, and detail/audit/quote return 404. Only the creator sees
+  the invite list itself.
+- **Dealer** sees invited RFQs plus RFQs they quoted on, **only their own
   quote**, and delivery **state only** — never city/street, never a
   rival's price, terms or rank, including through the audit trail
   (winning amounts are redacted for losing dealers).
@@ -50,7 +56,7 @@ Every RFQ has a `side`. The `buyer_id` column is the RFQ **creator**
   dealers may quote; the buyer awards one quote with a binding
   acknowledgement. Trade economics: creator pays the winning dealer.
 - **Sell RFQ** (`side:"sell"`): any verified holder (buyer or dealer)
-  offers a fleet; every other verified participant (dealer or buyer)
+  offers a fleet; invited verified participants (dealer or buyer)
   may bid blind; the creator awards one bid with a binding
   acknowledgement. Economics mirror: the winning bidder pays the
   creator. Trades expose `payer_id`/`payee_id` so the direction is

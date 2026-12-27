@@ -625,7 +625,7 @@
     th,td{padding:12px 8px;font-size:13px}
   }
 
-  /* ===== Role views: Buyer / Dealer A/B/C / Market look different ===== */
+  /* ===== Role views: Buyer 1-3 / Dealer A-E / Market look different ===== */
   .role-banner{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;
     border-radius:22px;padding:18px 22px;margin:20px 0 4px;border:1px solid rgba(115,115,115,.20);
     box-shadow:0 8px 28px rgba(38,38,38,.06);background:var(--c-surface)}
@@ -645,6 +645,14 @@
   body[data-role="market"] #navlinks a[data-route="intake"]{display:none}
   body[data-role="dealer"] #navlinks a[data-route="rfq-new"]{opacity:.55}
   .account .avatar{font-size:12px;font-weight:800}
+  .invite-picker{border:1px solid rgba(115,115,115,.25);border-radius:18px;
+    padding:14px 18px;margin:16px 0;background:var(--c-bg)}
+  .invite-picker legend{font-weight:750;color:var(--c-ink);padding:0 6px}
+  .invite-opt{display:inline-flex;align-items:center;gap:7px;cursor:pointer;
+    border:1px solid rgba(115,115,115,.25);border-radius:999px;
+    padding:8px 14px;background:var(--c-surface);color:var(--c-ink);
+    font-size:14px;text-transform:none;letter-spacing:0}
+  .invite-opt input{accent-color:var(--c-primary);width:16px;height:16px}
   /* Core loop first on Home: the product in one strip, before metrics */
   .loop-strip{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px;margin:14px 0 4px}
   .loop-strip a.loop-step{flex:1 1 150px;display:flex;align-items:center;gap:10px;
@@ -695,10 +703,14 @@
       <span class="avatar" id="acctAvatar" aria-hidden="true">B</span>
       <label class="muted" for="roleSel" style="margin:0">View as</label>
       <select class="rolesel" id="roleSel" aria-label="Acting role">
-        <option value="buyer:buyer-1">Buyer</option>
+        <option value="buyer:buyer-1">Buyer 1</option>
+        <option value="buyer:buyer-2">Buyer 2</option>
+        <option value="buyer:buyer-3">Buyer 3</option>
         <option value="dealer:dealer-a">Dealer A</option>
         <option value="dealer:dealer-b">Dealer B</option>
         <option value="dealer:dealer-c">Dealer C</option>
+        <option value="dealer:dealer-d">Dealer D</option>
+        <option value="dealer:dealer-e">Dealer E</option>
         <option value="market:market">Market</option>
       </select>
     </div>
@@ -822,20 +834,22 @@ function setSession(role, actor){
   if (typeof updateStatusBar === "function") updateStatusBar();
 }
 function actorLabel(){
-  if (session.role === "buyer") return "Buyer";
+  if (session.role === "buyer") return "Buyer " + session.actor.slice(-1);
   if (session.role === "market") return "Market";
   return "Dealer " + session.actor.slice(-1).toUpperCase();
 }
 function roleBannerHtml(){
   var label = actorLabel();
   if (session.role === "buyer") return '<div class="role-banner role-buyer">' +
-    '<div><span class="role-chip"><span class="role-dot"></span>Viewing as Buyer</span>' +
-    '<p>Viewing as Buyer — you see all quotes and can award. Dealers cannot see each other.</p></div>' +
+    '<div><span class="role-chip"><span class="role-dot"></span>Viewing as ' + esc(label) + '</span>' +
+    '<p>Viewing as ' + esc(label) + ' — your own requests and quotes only. ' +
+    'Only dealers you invite see each request; dealers cannot see each other.</p></div>' +
     '<div class="role-actions"><a class="btn" href="#/rfqs">Review quotes &amp; award</a>' +
     '<a class="btn secondary" href="#/rfqs/new">New request</a></div></div>';
   if (session.role === "dealer") return '<div class="role-banner role-dealer">' +
     '<div><span class="role-chip"><span class="role-dot"></span>Viewing as ' + esc(label) + '</span>' +
-    '<p>you see only your quote, rivals hidden. Bid on open requests below.</p></div>' +
+    '<p>Viewing as ' + esc(label) + ' — requests you are invited to only, ' +
+    'your own quote only, rivals hidden. Bid on invited requests below.</p></div>' +
     '<div class="role-actions"><a class="btn" href="#/rfqs">Bid on open requests</a>' +
     '<a class="btn secondary" href="#/rfqs">My quotes</a></div></div>';
   return '<div class="role-banner role-market">' +
@@ -854,7 +868,7 @@ function updateRoleChrome(){
   var av = document.getElementById("acctAvatar");
   if (av) av.textContent = session.role === "dealer"
     ? "D" + session.actor.slice(-1).toUpperCase()
-    : actorLabel().charAt(0);
+    : session.role === "buyer" ? "B" + session.actor.slice(-1) : "M";
 }
 
 /* ---- API client (contract: same-origin /api, x-role + x-actor) ---- */
@@ -1155,7 +1169,7 @@ function dashboardView(){
     var inbox = rfqs.filter(function(r){ return r.status === "open"; });
     var firstOpen = inbox[0];
     var rolePanel = session.role === "buyer"
-      ? '<div class="card role-panel"><h3 style="margin-top:0">Buyer home — quotes waiting for you</h3>' +
+      ? '<div class="card role-panel"><h3 style="margin-top:0">' + esc(actorLabel()) + ' home — quotes waiting for you</h3>' +
         '<p class="lead">' + open + ' open request(s) · ' + allQuotes.length +
         ' quote(s) you can compare. Open a request, check landed cost and compliance, then award one winner.</p>' +
         '<div class="row">' + (firstOpen
@@ -1422,7 +1436,8 @@ function createRfqView(){
   setView(
     '<h1>New request</h1>' +
     '<p class="lead">Structured terms are what make dealer quotes comparable. ' +
-    'Dealers will see the delivery state only; city and street stay private until award.</p>' +
+    'Only dealers you invite below will see this request at all. Invited dealers ' +
+    'see the delivery state only; city and street stay private until award.</p>' +
     '<form id="rfqForm" class="card" novalidate>' +
     '<div class="formgrid">' +
       field("Side", '<select id="f-side"><option value="buy" selected>Buy — I want to purchase</option>' +
@@ -1438,7 +1453,17 @@ function createRfqView(){
       field("Delivery state", '<input id="f-state" type="text" placeholder="TX" maxlength="2" style="text-transform:uppercase">', "state") +
       field("Delivery street", '<input id="f-street" type="text" placeholder="1 Example Way" autocomplete="street-address">', "street") +
     '</div>' +
-    '<div class="row"><button class="btn" id="rfqSubmit" type="submit">Post RFQ to dealers</button>' +
+    '<fieldset class="invite-picker"><legend>Invite dealers</legend>' +
+    '<p class="muted" style="margin:4px 0 8px">Only invited dealers get this ' +
+    'request — in their list, inbox and notifications. Uninvited dealers ' +
+    'see nothing about it.</p><div class="row">' +
+    ["a","b","c","d","e"].map(function(x){
+      return '<label class="invite-opt"><input type="checkbox" ' +
+        'class="f-invite" value="dealer-' + x + '" checked> Dealer ' +
+        x.toUpperCase() + '</label>';
+    }).join("") +
+    '</div><div class="field-err" id="err-invite"></div></fieldset>' +
+    '<div class="row"><button class="btn" id="rfqSubmit" type="submit">Post RFQ to invited dealers</button>' +
     '<a class="btn secondary" href="#/rfqs">Cancel</a></div>' +
     '<p class="muted">Posting creates the RFQ in the database and writes an audit event. ' +
     'It does not bind you to any quote — only accepting a quote creates a binding trade.</p>' +
@@ -1455,7 +1480,10 @@ function createRfqView(){
       max_lead_days: parseInt(document.getElementById("f-lead").value, 10),
       delivery_city: document.getElementById("f-city").value.trim(),
       delivery_state: document.getElementById("f-state").value.trim().toUpperCase(),
-      delivery_street: document.getElementById("f-street").value.trim()
+      delivery_street: document.getElementById("f-street").value.trim(),
+      invited_dealers: Array.prototype.map.call(
+        document.querySelectorAll(".f-invite:checked"),
+        function(el){ return el.value; })
     };
     var valid = true;
     valid = checkField("qty", body.quantity >= 1, "Enter a quantity of at least 1.") && valid;
@@ -1464,15 +1492,16 @@ function createRfqView(){
     valid = checkField("city", !!body.delivery_city, "Delivery city is required.") && valid;
     valid = checkField("state", /^[A-Z]{2}$/.test(body.delivery_state), "Use the 2-letter state code, e.g. TX.") && valid;
     valid = checkField("street", !!body.delivery_street, "Delivery street is required (kept private until award).") && valid;
+    valid = checkField("invite", body.invited_dealers.length >= 1, "Invite at least one dealer.") && valid;
     if (!valid) { toast("Fix the highlighted fields and try again.", true); return; }
     var btn = document.getElementById("rfqSubmit");
     btn.disabled = true; btn.textContent = "Posting…";
     api("/api/rfqs", {method:"POST", body:body}).then(function(data){
       var rfq = (data && (data.rfq || data)) || {};
-      toast("RFQ posted" + (rfq.id ? " — " + rfq.id : "") + ". Dealers can now quote blind.");
+      toast("RFQ posted" + (rfq.id ? " — " + rfq.id : "") + ". Invited dealers can now quote blind.");
       location.hash = rfq.id ? "#/rfqs/" + encodeURIComponent(rfq.id) : "#/rfqs";
     }).catch(function(err){
-      btn.disabled = false; btn.textContent = "Post RFQ to dealers";
+      btn.disabled = false; btn.textContent = "Post RFQ to invited dealers";
       toast(err.message, true);
     });
   });
@@ -1512,6 +1541,11 @@ function rfqTermsCard(r){
     kv("Max lead time", rfqMaxLead(r) + " days") +
     kv("Delivery", rfqDelivery(r)) +
     kv("Buyer", pick(r, ["buyer_name","buyerName","buyer_id","buyerId"], "Verified buyer")) +
+    (Array.isArray(r.invited_dealers)
+      ? kv("Invited dealers", r.invited_dealers.map(function(id){
+          return "Dealer " + String(id).slice(-1).toUpperCase();
+        }).join(", ") || "—")
+      : "") +
     '</div></div>';
 }
 function quoteCompliance(q){

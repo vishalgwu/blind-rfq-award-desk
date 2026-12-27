@@ -4,8 +4,10 @@
 // REST API under /api/* backed by Cloudflare D1 (env.DB, SQLite).
 // No passwords: the home page picks a role and the client sends
 //   x-role: buyer | dealer | market
-//   x-actor: buyer-1 | dealer-a | dealer-b | dealer-c
+//   x-actor: buyer-1|buyer-2|buyer-3 | dealer-a|dealer-b|dealer-c|dealer-d|dealer-e
 // These are sample accounts. The server — never the client — enforces:
+//   * only INVITED bidders see a request at all (invited_dealers);
+//     uninvited dealers get no list/inbox/detail/notification rows;
 //   * dealers see only their own quotes and delivery STATE only
 //     (never city/street, never a rival's price, rank or terms);
 //   * the buyer sees all quotes on their own RFQs and full delivery;
@@ -91,10 +93,24 @@ const CITED_TOPUP_SQL = "INSERT OR IGNORE INTO market_observations (kind, source
 const SAMPLE_RFQS_TOPUP_SQL = "INSERT OR IGNORE INTO rfqs (id, buyer_id, side, gpu, quantity, grade_minimum,\n  warranty_min_months, max_lead_days, delivery_city, delivery_state,\n  delivery_country, delivery_region, delivery_street, status, is_sample,\n  created_at, quote_deadline_at, asset_type, catalog_sku) VALUES\n  ('rfq-sample-3', 'buyer-1', 'buy', 'H100', 2, 'C', 12, 45, 'Austin', 'TX', 'US', NULL, '103 Sample Market Way', 'open', 1, '2026-12-26T02:00:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'h100-sxm5-node-8'),\n  ('rfq-sample-4', 'buyer-1', 'buy', 'H200', 4, 'B', 12, 60, 'Ashburn', 'VA', 'US', NULL, '104 Sample Market Way', 'open', 1, '2026-12-26T02:01:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'h200-sxm5-node-8'),\n  ('rfq-sample-5', 'dealer-a', 'sell', 'B200', 8, 'A', 24, 90, 'Hong Kong', 'HK', 'HK', 'Hong Kong', '105 Sample Market Way', 'open', 1, '2026-12-26T02:02:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'b200-sxm6-node-8'),\n  ('rfq-sample-6', 'buyer-1', 'buy', 'B300', 1, 'A', 24, 90, 'Singapore', 'SG', 'SG', 'Singapore', '106 Sample Market Way', 'open', 1, '2026-12-26T02:03:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'b300-sxm6-node-8'),\n  ('rfq-sample-7', 'buyer-1', 'buy', 'A100', 16, 'C', 6, 30, 'Frankfurt', 'DE', 'DE', 'Hesse', '107 Sample Market Way', 'open', 1, '2026-12-26T02:04:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'a100-80gb-node-8'),\n  ('rfq-sample-8', 'dealer-b', 'sell', 'MI300X', 4, 'B', 12, 45, 'Mumbai', 'IN', 'IN', 'Maharashtra', '108 Sample Market Way', 'open', 1, '2026-12-26T02:05:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'mi300x-node-8'),\n  ('rfq-sample-9', 'buyer-1', 'buy', 'GAUDI3', 8, 'B', 12, 45, 'Dallas', 'TX', 'US', NULL, '109 Sample Market Way', 'open', 1, '2026-12-26T02:06:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'gaudi-3-node-8'),\n  ('rfq-sample-10', 'buyer-1', 'buy', 'H100', 6, 'B', 12, 30, 'Phoenix', 'AZ', 'US', NULL, '110 Sample Market Way', 'open', 1, '2026-12-26T02:07:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'h100-sxm5-node-8'),\n  ('rfq-sample-11', 'dealer-c', 'sell', 'B200', 2, 'A', 24, 60, 'Hong Kong', 'HK', 'HK', 'Hong Kong', '111 Sample Market Way', 'open', 1, '2026-12-26T02:08:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'b200-sxm6-node-8'),\n  ('rfq-sample-12', 'buyer-1', 'buy', 'H200', 4, 'C', 6, 45, 'Singapore', 'SG', 'SG', 'Singapore', '112 Sample Market Way', 'open', 1, '2026-12-26T02:09:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'h200-sxm5-node-8'),\n  ('rfq-sample-13', 'buyer-1', 'buy', 'A100', 12, 'C', 6, 30, 'Berlin', 'DE', 'DE', 'Berlin', '113 Sample Market Way', 'open', 1, '2026-12-26T02:10:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'a100-80gb-node-8'),\n  ('rfq-sample-14', 'dealer-a', 'sell', 'B300', 1, 'A', 24, 90, 'Bengaluru', 'IN', 'IN', 'Karnataka', '114 Sample Market Way', 'open', 1, '2026-12-26T02:11:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'b300-sxm6-node-8'),\n  ('rfq-sample-15', 'buyer-1', 'buy', 'MI300X', 4, 'B', 12, 45, 'Chicago', 'IL', 'US', NULL, '115 Sample Market Way', 'open', 1, '2026-12-26T02:12:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'mi300x-node-8'),\n  ('rfq-sample-16', 'buyer-1', 'buy', 'H100', 8, 'C', 12, 30, 'Denver', 'CO', 'US', NULL, '116 Sample Market Way', 'open', 1, '2026-12-26T02:13:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'h100-sxm5-node-8'),\n  ('rfq-sample-17', 'dealer-b', 'sell', 'GAUDI3', 6, 'B', 6, 45, 'Hong Kong', 'HK', 'HK', 'Hong Kong', '117 Sample Market Way', 'open', 1, '2026-12-26T02:14:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'gaudi-3-node-8'),\n  ('rfq-sample-18', 'buyer-1', 'buy', 'B200', 2, 'A', 24, 60, 'Singapore', 'SG', 'SG', 'Singapore', '118 Sample Market Way', 'open', 1, '2026-12-26T02:15:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'b200-sxm6-node-8'),\n  ('rfq-sample-19', 'buyer-1', 'buy', 'H200', 4, 'B', 12, 45, 'Munich', 'DE', 'DE', 'Bavaria', '119 Sample Market Way', 'open', 1, '2026-12-26T02:16:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'h200-sxm5-node-8'),\n  ('rfq-sample-20', 'dealer-c', 'sell', 'A100', 10, 'C', 6, 30, 'Hyderabad', 'IN', 'IN', 'Telangana', '120 Sample Market Way', 'open', 1, '2026-12-26T02:17:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'a100-80gb-node-8'),\n  ('rfq-sample-21', 'buyer-1', 'buy', 'B300', 1, 'A', 24, 120, 'Ashburn', 'VA', 'US', NULL, '121 Sample Market Way', 'open', 1, '2026-12-26T02:18:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'rack', 'gb300-nvl72-rack'),\n  ('rfq-sample-22', 'buyer-1', 'buy', 'H100', 4, 'B', 12, 45, 'Austin', 'TX', 'US', NULL, '122 Sample Market Way', 'open', 1, '2026-12-26T02:19:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'h100-sxm5-node-8'),\n  ('rfq-sample-23', 'dealer-a', 'sell', 'MI300X', 8, 'B', 12, 45, 'Singapore', 'SG', 'SG', 'Singapore', '123 Sample Market Way', 'open', 1, '2026-12-26T02:20:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'mi300x-node-8'),\n  ('rfq-sample-24', 'buyer-1', 'buy', 'B200', 2, 'A', 24, 60, 'Frankfurt', 'DE', 'DE', 'Hesse', '124 Sample Market Way', 'open', 1, '2026-12-26T02:21:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'b200-sxm6-node-8'),\n  ('rfq-sample-25', 'buyer-1', 'buy', 'GAUDI3', 6, 'C', 6, 30, 'Mumbai', 'IN', 'IN', 'Maharashtra', '125 Sample Market Way', 'open', 1, '2026-12-26T02:22:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'gaudi-3-node-8'),\n  ('rfq-sample-26', 'dealer-b', 'sell', 'H200', 4, 'B', 12, 45, 'Seattle', 'WA', 'US', NULL, '126 Sample Market Way', 'open', 1, '2026-12-26T02:23:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'), 'node', 'h200-sxm5-node-8');";
 const SAMPLE_QUOTES_TOPUP_SQL = "INSERT OR IGNORE INTO quotes (id, rfq_id, dealer_id, unit_cents,\n  shipping_cents, grade, lead_days, warranty_months, status, is_sample,\n  created_at, expires_at) VALUES\n  ('quote-sample-3-a', 'rfq-sample-3', 'dealer-a', 19200000, 0, 'C', 75, 12, 'submitted', 1, '2026-12-26T03:00:00.000Z', NULL),\n  ('quote-sample-3-b', 'rfq-sample-3', 'dealer-b', 20000000, 250000, 'C', 37, 12, 'submitted', 1, '2026-12-26T03:00:00.000Z', NULL),\n  ('quote-sample-3-c', 'rfq-sample-3', 'dealer-c', 20700000, 500000, 'A', 44, 18, 'submitted', 1, '2026-12-26T03:00:00.000Z', NULL),\n  ('quote-sample-4-a', 'rfq-sample-4', 'dealer-a', 33900000, 0, 'B', 45, 0, 'submitted', 1, '2026-12-26T03:01:00.000Z', NULL),\n  ('quote-sample-4-b', 'rfq-sample-4', 'dealer-b', 35200000, 250000, 'B', 52, 12, 'submitted', 1, '2026-12-26T03:01:00.000Z', NULL),\n  ('quote-sample-4-c', 'rfq-sample-4', 'dealer-c', 36500000, 500000, 'A', 59, 18, 'submitted', 1, '2026-12-26T03:01:00.000Z', NULL),\n  ('quote-sample-5-b', 'rfq-sample-5', 'dealer-b', 45100000, 0, 'A', 120, 24, 'submitted', 1, '2026-12-26T03:02:00.000Z', NULL),\n  ('quote-sample-5-c', 'rfq-sample-5', 'dealer-c', 47000000, 250000, 'A', 82, 24, 'submitted', 1, '2026-12-26T03:02:00.000Z', NULL),\n  ('quote-sample-6-a', 'rfq-sample-6', 'dealer-a', 50900000, 0, 'A', 75, 0, 'submitted', 1, '2026-12-26T03:03:00.000Z', NULL),\n  ('quote-sample-6-b', 'rfq-sample-6', 'dealer-b', 53000000, 250000, 'A', 82, 24, 'submitted', 1, '2026-12-26T03:03:00.000Z', NULL),\n  ('quote-sample-7-a', 'rfq-sample-7', 'dealer-a', 8500000, 0, 'C', 60, 6, 'submitted', 1, '2026-12-26T03:04:00.000Z', NULL),\n  ('quote-sample-7-b', 'rfq-sample-7', 'dealer-b', 8900000, 250000, 'C', 22, 6, 'submitted', 1, '2026-12-26T03:04:00.000Z', NULL),\n  ('quote-sample-7-c', 'rfq-sample-7', 'dealer-c', 9200000, 500000, 'A', 29, 12, 'submitted', 1, '2026-12-26T03:04:00.000Z', NULL),\n  ('quote-sample-8-a', 'rfq-sample-8', 'dealer-a', 15000000, 0, 'B', 30, 0, 'submitted', 1, '2026-12-26T03:05:00.000Z', NULL),\n  ('quote-sample-8-c', 'rfq-sample-8', 'dealer-c', 15700000, 250000, 'B', 37, 12, 'submitted', 1, '2026-12-26T03:05:00.000Z', NULL),\n  ('quote-sample-9-a', 'rfq-sample-9', 'dealer-a', 8900000, 0, 'B', 75, 12, 'submitted', 1, '2026-12-26T03:06:00.000Z', NULL),\n  ('quote-sample-9-b', 'rfq-sample-9', 'dealer-b', 9300000, 250000, 'B', 37, 12, 'submitted', 1, '2026-12-26T03:06:00.000Z', NULL),\n  ('quote-sample-9-c', 'rfq-sample-9', 'dealer-c', 9600000, 500000, 'A', 44, 18, 'submitted', 1, '2026-12-26T03:06:00.000Z', NULL),\n  ('quote-sample-10-a', 'rfq-sample-10', 'dealer-a', 20400000, 0, 'B', 15, 0, 'submitted', 1, '2026-12-26T03:07:00.000Z', NULL),\n  ('quote-sample-10-b', 'rfq-sample-10', 'dealer-b', 21200000, 250000, 'B', 22, 12, 'submitted', 1, '2026-12-26T03:07:00.000Z', NULL),\n  ('quote-sample-11-a', 'rfq-sample-11', 'dealer-a', 46100000, 0, 'A', 90, 24, 'submitted', 1, '2026-12-26T03:08:00.000Z', NULL),\n  ('quote-sample-11-b', 'rfq-sample-11', 'dealer-b', 48000000, 250000, 'A', 52, 24, 'submitted', 1, '2026-12-26T03:08:00.000Z', NULL),\n  ('quote-sample-12-a', 'rfq-sample-12', 'dealer-a', 32500000, 0, 'C', 30, 0, 'submitted', 1, '2026-12-26T03:09:00.000Z', NULL),\n  ('quote-sample-12-b', 'rfq-sample-12', 'dealer-b', 33800000, 250000, 'C', 37, 6, 'submitted', 1, '2026-12-26T03:09:00.000Z', NULL),\n  ('quote-sample-12-c', 'rfq-sample-12', 'dealer-c', 35000000, 500000, 'A', 44, 12, 'submitted', 1, '2026-12-26T03:09:00.000Z', NULL),\n  ('quote-sample-13-a', 'rfq-sample-13', 'dealer-a', 7000000, 0, 'C', 60, 6, 'submitted', 1, '2026-12-26T03:10:00.000Z', NULL),\n  ('quote-sample-13-b', 'rfq-sample-13', 'dealer-b', 7300000, 250000, 'C', 22, 6, 'submitted', 1, '2026-12-26T03:10:00.000Z', NULL),\n  ('quote-sample-13-c', 'rfq-sample-13', 'dealer-c', 7500000, 500000, 'A', 29, 12, 'submitted', 1, '2026-12-26T03:10:00.000Z', NULL),\n  ('quote-sample-14-b', 'rfq-sample-14', 'dealer-b', 51900000, 0, 'A', 75, 0, 'submitted', 1, '2026-12-26T03:11:00.000Z', NULL),\n  ('quote-sample-14-c', 'rfq-sample-14', 'dealer-c', 54000000, 250000, 'A', 82, 24, 'submitted', 1, '2026-12-26T03:11:00.000Z', NULL),\n  ('quote-sample-15-a', 'rfq-sample-15', 'dealer-a', 14400000, 0, 'B', 75, 12, 'submitted', 1, '2026-12-26T03:12:00.000Z', NULL),\n  ('quote-sample-15-b', 'rfq-sample-15', 'dealer-b', 14900000, 250000, 'B', 37, 12, 'submitted', 1, '2026-12-26T03:12:00.000Z', NULL),\n  ('quote-sample-15-c', 'rfq-sample-15', 'dealer-c', 15500000, 500000, 'A', 44, 18, 'submitted', 1, '2026-12-26T03:12:00.000Z', NULL),\n  ('quote-sample-16-a', 'rfq-sample-16', 'dealer-a', 18600000, 0, 'C', 15, 0, 'submitted', 1, '2026-12-26T03:13:00.000Z', NULL),\n  ('quote-sample-16-b', 'rfq-sample-16', 'dealer-b', 19400000, 250000, 'C', 22, 12, 'submitted', 1, '2026-12-26T03:13:00.000Z', NULL),\n  ('quote-sample-16-c', 'rfq-sample-16', 'dealer-c', 20100000, 500000, 'A', 29, 18, 'submitted', 1, '2026-12-26T03:13:00.000Z', NULL),\n  ('quote-sample-17-a', 'rfq-sample-17', 'dealer-a', 8300000, 0, 'B', 75, 6, 'submitted', 1, '2026-12-26T03:14:00.000Z', NULL),\n  ('quote-sample-17-c', 'rfq-sample-17', 'dealer-c', 8700000, 250000, 'B', 37, 6, 'submitted', 1, '2026-12-26T03:14:00.000Z', NULL),\n  ('quote-sample-18-a', 'rfq-sample-18', 'dealer-a', 43800000, 0, 'A', 45, 0, 'submitted', 1, '2026-12-26T03:15:00.000Z', NULL),\n  ('quote-sample-18-b', 'rfq-sample-18', 'dealer-b', 45700000, 250000, 'A', 52, 24, 'submitted', 1, '2026-12-26T03:15:00.000Z', NULL),\n  ('quote-sample-19-a', 'rfq-sample-19', 'dealer-a', 34000000, 0, 'B', 75, 12, 'submitted', 1, '2026-12-26T03:16:00.000Z', NULL),\n  ('quote-sample-19-b', 'rfq-sample-19', 'dealer-b', 35500000, 250000, 'B', 37, 12, 'submitted', 1, '2026-12-26T03:16:00.000Z', NULL),\n  ('quote-sample-19-c', 'rfq-sample-19', 'dealer-c', 36700000, 500000, 'A', 44, 18, 'submitted', 1, '2026-12-26T03:16:00.000Z', NULL),\n  ('quote-sample-20-a', 'rfq-sample-20', 'dealer-a', 9200000, 0, 'C', 15, 0, 'submitted', 1, '2026-12-26T03:17:00.000Z', NULL),\n  ('quote-sample-20-b', 'rfq-sample-20', 'dealer-b', 9600000, 250000, 'C', 22, 6, 'submitted', 1, '2026-12-26T03:17:00.000Z', NULL),\n  ('quote-sample-21-a', 'rfq-sample-21', 'dealer-a', 805100000, 2500000, 'A', 150, 24, 'submitted', 1, '2026-12-26T03:18:00.000Z', NULL),\n  ('quote-sample-21-b', 'rfq-sample-21', 'dealer-b', 838300000, 2500000, 'A', 112, 24, 'submitted', 1, '2026-12-26T03:18:00.000Z', NULL),\n  ('quote-sample-21-c', 'rfq-sample-21', 'dealer-c', 867400000, 2500000, 'A', 119, 30, 'submitted', 1, '2026-12-26T03:18:00.000Z', NULL),\n  ('quote-sample-22-a', 'rfq-sample-22', 'dealer-a', 19900000, 0, 'B', 30, 0, 'submitted', 1, '2026-12-26T03:19:00.000Z', NULL),\n  ('quote-sample-22-b', 'rfq-sample-22', 'dealer-b', 20700000, 250000, 'B', 37, 12, 'submitted', 1, '2026-12-26T03:19:00.000Z', NULL),\n  ('quote-sample-23-b', 'rfq-sample-23', 'dealer-b', 15700000, 0, 'B', 75, 12, 'submitted', 1, '2026-12-26T03:20:00.000Z', NULL),\n  ('quote-sample-23-c', 'rfq-sample-23', 'dealer-c', 16400000, 250000, 'B', 37, 12, 'submitted', 1, '2026-12-26T03:20:00.000Z', NULL),\n  ('quote-sample-24-a', 'rfq-sample-24', 'dealer-a', 45400000, 0, 'A', 45, 0, 'submitted', 1, '2026-12-26T03:21:00.000Z', NULL),\n  ('quote-sample-24-b', 'rfq-sample-24', 'dealer-b', 47300000, 250000, 'A', 52, 24, 'submitted', 1, '2026-12-26T03:21:00.000Z', NULL),\n  ('quote-sample-24-c', 'rfq-sample-24', 'dealer-c', 48900000, 500000, 'A', 59, 30, 'submitted', 1, '2026-12-26T03:21:00.000Z', NULL),\n  ('quote-sample-25-a', 'rfq-sample-25', 'dealer-a', 9500000, 0, 'C', 60, 6, 'submitted', 1, '2026-12-26T03:22:00.000Z', NULL),\n  ('quote-sample-25-b', 'rfq-sample-25', 'dealer-b', 9900000, 250000, 'C', 22, 6, 'submitted', 1, '2026-12-26T03:22:00.000Z', NULL),\n  ('quote-sample-25-c', 'rfq-sample-25', 'dealer-c', 10200000, 500000, 'A', 29, 12, 'submitted', 1, '2026-12-26T03:22:00.000Z', NULL),\n  ('quote-sample-26-a', 'rfq-sample-26', 'dealer-a', 33200000, 0, 'B', 30, 0, 'submitted', 1, '2026-12-26T03:23:00.000Z', NULL),\n  ('quote-sample-26-c', 'rfq-sample-26', 'dealer-c', 34500000, 250000, 'B', 37, 12, 'submitted', 1, '2026-12-26T03:23:00.000Z', NULL);";
 
+// Multi-party Sample distribution (mirrors db/schema.sql): 3 buyers +
+// 5 dealers with different data; invite subsets per request. Idempotent;
+// guarded so an awarded Sample trade is never rewritten.
+const SAMPLE_DISTRIBUTION_SQL = [
+ "INSERT OR IGNORE INTO participants (id, name, role, kyb_status, joined_at) VALUES\n  ('buyer-2','Helios Compute','buyer','verified','2026-11-03T00:00:00.000Z'),\n  ('buyer-3','Vertex Labs','buyer','verified','2026-11-04T00:00:00.000Z'),\n  ('dealer-d','Dealer D','dealer','verified','2026-11-20T00:00:00.000Z'),\n  ('dealer-e','Dealer E','dealer','verified','2026-11-24T00:00:00.000Z');",
+ "UPDATE participants SET name = CASE id WHEN 'buyer-2' THEN 'Helios Compute' WHEN 'buyer-3' THEN 'Vertex Labs' ELSE name END WHERE id IN ('buyer-2','buyer-3') AND name LIKE 'Sample Buyer%';",
+ "UPDATE rfqs SET buyer_id = CASE id WHEN 'rfq-sample-1' THEN 'buyer-1' WHEN 'rfq-sample-sell-1' THEN 'dealer-a' WHEN 'rfq-sample-3' THEN 'buyer-2' WHEN 'rfq-sample-4' THEN 'buyer-3' WHEN 'rfq-sample-5' THEN 'dealer-d' WHEN 'rfq-sample-6' THEN 'buyer-1' WHEN 'rfq-sample-7' THEN 'buyer-2' WHEN 'rfq-sample-8' THEN 'dealer-b' WHEN 'rfq-sample-9' THEN 'buyer-3' WHEN 'rfq-sample-10' THEN 'buyer-1' WHEN 'rfq-sample-11' THEN 'dealer-c' WHEN 'rfq-sample-12' THEN 'buyer-2' WHEN 'rfq-sample-13' THEN 'buyer-3' WHEN 'rfq-sample-14' THEN 'dealer-e' WHEN 'rfq-sample-15' THEN 'buyer-1' WHEN 'rfq-sample-16' THEN 'buyer-2' WHEN 'rfq-sample-17' THEN 'dealer-d' WHEN 'rfq-sample-18' THEN 'buyer-3' WHEN 'rfq-sample-19' THEN 'buyer-1' WHEN 'rfq-sample-20' THEN 'dealer-c' WHEN 'rfq-sample-21' THEN 'buyer-2' WHEN 'rfq-sample-22' THEN 'buyer-3' WHEN 'rfq-sample-23' THEN 'dealer-a' WHEN 'rfq-sample-24' THEN 'buyer-1' WHEN 'rfq-sample-25' THEN 'buyer-2' WHEN 'rfq-sample-26' THEN 'dealer-e' ELSE buyer_id END,\n  invited_dealers = CASE id WHEN 'rfq-sample-1' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-c\"]' WHEN 'rfq-sample-sell-1' THEN '[\"dealer-b\", \"dealer-c\", \"dealer-d\", \"buyer-1\", \"buyer-2\"]' WHEN 'rfq-sample-3' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-c\", \"dealer-d\"]' WHEN 'rfq-sample-4' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-c\", \"dealer-e\"]' WHEN 'rfq-sample-5' THEN '[\"dealer-b\", \"dealer-c\", \"dealer-e\", \"buyer-2\", \"buyer-3\"]' WHEN 'rfq-sample-6' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-e\"]' WHEN 'rfq-sample-7' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-c\"]' WHEN 'rfq-sample-8' THEN '[\"dealer-a\", \"dealer-c\", \"dealer-d\", \"buyer-1\"]' WHEN 'rfq-sample-9' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-c\", \"dealer-d\", \"dealer-e\"]' WHEN 'rfq-sample-10' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-d\"]' WHEN 'rfq-sample-11' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-e\", \"buyer-3\"]' WHEN 'rfq-sample-12' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-c\", \"dealer-e\"]' WHEN 'rfq-sample-13' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-c\"]' WHEN 'rfq-sample-14' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-c\", \"buyer-1\"]' WHEN 'rfq-sample-15' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-c\", \"dealer-d\"]' WHEN 'rfq-sample-16' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-c\", \"dealer-d\", \"dealer-e\"]' WHEN 'rfq-sample-17' THEN '[\"dealer-a\", \"dealer-c\", \"dealer-e\", \"buyer-2\"]' WHEN 'rfq-sample-18' THEN '[\"dealer-a\", \"dealer-b\"]' WHEN 'rfq-sample-19' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-c\", \"dealer-e\"]' WHEN 'rfq-sample-20' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-d\", \"buyer-1\"]' WHEN 'rfq-sample-21' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-c\"]' WHEN 'rfq-sample-22' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-e\"]' WHEN 'rfq-sample-23' THEN '[\"dealer-b\", \"dealer-c\", \"dealer-d\", \"buyer-3\"]' WHEN 'rfq-sample-24' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-c\", \"dealer-d\"]' WHEN 'rfq-sample-25' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-c\", \"dealer-e\"]' WHEN 'rfq-sample-26' THEN '[\"dealer-a\", \"dealer-b\", \"dealer-c\", \"buyer-2\"]' ELSE invited_dealers END\nWHERE is_sample = 1 AND status = 'open' AND id IN ('rfq-sample-1','rfq-sample-sell-1','rfq-sample-3','rfq-sample-4','rfq-sample-5','rfq-sample-6','rfq-sample-7','rfq-sample-8','rfq-sample-9','rfq-sample-10','rfq-sample-11','rfq-sample-12','rfq-sample-13','rfq-sample-14','rfq-sample-15','rfq-sample-16','rfq-sample-17','rfq-sample-18','rfq-sample-19','rfq-sample-20','rfq-sample-21','rfq-sample-22','rfq-sample-23','rfq-sample-24','rfq-sample-25','rfq-sample-26')\n  AND NOT EXISTS (SELECT 1 FROM trades t WHERE t.rfq_id = rfqs.id);",
+ "INSERT OR IGNORE INTO quotes (id, rfq_id, dealer_id, unit_cents,\n  shipping_cents, grade, lead_days, warranty_months, status, is_sample,\n  created_at, expires_at)\nWITH v(id, rfq_id, dealer_id, unit_cents, shipping_cents, grade,\n  lead_days, warranty_months, status, is_sample, created_at,\n  expires_at) AS (VALUES\n  ('quote-sample-sell-d','rfq-sample-sell-1','dealer-d',9350000,0,'B',18,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-3-d','rfq-sample-3','dealer-d',20400000,250000,'C',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-4-e','rfq-sample-4','dealer-e',35800000,250000,'B',55,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-5-e','rfq-sample-5','dealer-e',46500000,250000,'A',85,24,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-6-e','rfq-sample-6','dealer-e',53800000,250000,'A',85,24,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-8-d','rfq-sample-8','dealer-d',15400000,250000,'B',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-9-d','rfq-sample-9','dealer-d',9450000,250000,'B',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-10-d','rfq-sample-10','dealer-d',20800000,250000,'B',25,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-11-e','rfq-sample-11','dealer-e',47200000,250000,'A',55,24,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-12-e','rfq-sample-12','dealer-e',34400000,250000,'C',40,6,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-14-a','rfq-sample-14','dealer-a',52500000,0,'A',80,0,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-15-d','rfq-sample-15','dealer-d',15200000,250000,'B',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-16-d','rfq-sample-16','dealer-d',19800000,250000,'C',25,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-16-e','rfq-sample-16','dealer-e',20400000,500000,'B',28,18,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-17-e','rfq-sample-17','dealer-e',8550000,250000,'B',40,6,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-19-e','rfq-sample-19','dealer-e',36100000,250000,'B',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-20-d','rfq-sample-20','dealer-d',9400000,250000,'C',25,6,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-22-e','rfq-sample-22','dealer-e',21100000,250000,'B',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-23-d','rfq-sample-23','dealer-d',16100000,250000,'B',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-24-d','rfq-sample-24','dealer-d',48100000,250000,'A',55,24,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-25-e','rfq-sample-25','dealer-e',10050000,250000,'C',25,6,'submitted',1,'2026-12-26T03:30:00.000Z',NULL),\n  ('quote-sample-26-b','rfq-sample-26','dealer-b',33900000,250000,'B',40,12,'submitted',1,'2026-12-26T03:30:00.000Z',NULL))\nSELECT * FROM v\nWHERE EXISTS (SELECT 1 FROM rfqs r WHERE r.id = v.rfq_id\n  AND r.status = 'open');",
+ "INSERT INTO audit_events (rfq_id, entity_type, entity_id, actor_id,\n  event, detail_json, created_at)\nSELECT r.id, 'rfq', r.id, r.buyer_id, 'rfq_created',\n  json_object('gpu', r.gpu, 'quantity', r.quantity, 'side', r.side,\n    'sample', json('true')), r.created_at FROM rfqs r\nWHERE r.is_sample = 1 AND NOT EXISTS (SELECT 1 FROM audit_events a\n  WHERE a.rfq_id = r.id AND a.event = 'rfq_created');",
+ "INSERT INTO notifications (recipient_id, event_type, rfq_id,\n  detail_json, created_at, channel, status)\nSELECT je.value, 'rfq_published', r.id,\n  json_object('side', r.side, 'gpu', r.gpu, 'quantity', r.quantity,\n    'quote_deadline_at', r.quote_deadline_at, 'sample', json('true')),\n  r.created_at, 'in_app', 'pending'\nFROM rfqs r, json_each(r.invited_dealers) je\nWHERE r.is_sample = 1 AND je.value != r.buyer_id\n  AND NOT EXISTS (SELECT 1 FROM notifications n\n    WHERE n.recipient_id = je.value AND n.rfq_id = r.id\n      AND n.event_type = 'rfq_published');",
+ "INSERT INTO notifications (recipient_id, event_type, rfq_id,\n  detail_json, created_at, channel, status)\nSELECT je.value, 'quote_deadline', r.id,\n  json_object('side', r.side, 'gpu', r.gpu,\n    'due_at', r.quote_deadline_at, 'sample', json('true')),\n  r.created_at, 'in_app', 'pending'\nFROM rfqs r, json_each(r.invited_dealers) je\nWHERE r.is_sample = 1 AND je.value != r.buyer_id\n  AND NOT EXISTS (SELECT 1 FROM notifications n\n    WHERE n.recipient_id = je.value AND n.rfq_id = r.id\n      AND n.event_type = 'quote_deadline');"
+];
+
 async function ensureCoreSchema(db) {
   if (_coreSchemaReady.has(db)) return;
   const want = {
-    rfqs: { quote_deadline_at: "TEXT",
+    rfqs: { invited_dealers: "TEXT NOT NULL DEFAULT '[]'",
+      quote_deadline_at: "TEXT",
       asset_type: "TEXT NOT NULL DEFAULT 'node'", catalog_sku: "TEXT",
       ram_gb_min: "INTEGER", nic_gbps: "INTEGER", cooling: "TEXT",
       delivery_country: "TEXT NOT NULL DEFAULT 'US'",
@@ -175,12 +191,17 @@ async function ensureCoreSchema(db) {
     "AND (source LIKE '%Sample%' OR note LIKE '%Sample%')").run();
   await db.prepare(
     "INSERT OR IGNORE INTO participants (id, name, role, kyb_status, " +
-    "joined_at) VALUES ('buyer-2','Sample Buyer Two','buyer','verified'," +
-    "'2026-11-03T00:00:00.000Z'), ('buyer-3','Sample Buyer Three'," +
-    "'buyer','verified','2026-11-04T00:00:00.000Z')").run();
+    "joined_at) VALUES ('buyer-2','Helios Compute','buyer','verified'," +
+    "'2026-11-03T00:00:00.000Z'), ('buyer-3','Vertex Labs'," +
+    "'buyer','verified','2026-11-04T00:00:00.000Z'), " +
+    "('dealer-d','Dealer D','dealer','verified'," +
+    "'2026-11-20T00:00:00.000Z'), ('dealer-e','Dealer E','dealer'," +
+    "'verified','2026-11-24T00:00:00.000Z')").run();
   await db.prepare(CITED_TOPUP_SQL).run();
   await db.prepare(SAMPLE_RFQS_TOPUP_SQL).run();
   await db.prepare(SAMPLE_QUOTES_TOPUP_SQL).run();
+  for (const stmt of SAMPLE_DISTRIBUTION_SQL)
+    await db.prepare(stmt).run();
   _coreSchemaReady.add(db);
 }
 const GRADE_RANK = { A: 3, B: 2, C: 1 }; // A new · B refurbished · C used
@@ -587,6 +608,36 @@ function quoteView(rfq, q) {
   };
 }
 
+// Invited bidders: invited_dealers is a JSON array of participant ids
+// chosen by the creator. Only the creator ever sees the list itself
+// (who else was invited is rival information); an invited bidder sees
+// only that they are invited. Uninvited bidders see nothing at all.
+function invitedList(rfq) {
+  try {
+    const v = JSON.parse(rfq.invited_dealers || "[]");
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  } catch { return []; }
+}
+function isInvited(rfq, actor) {
+  return !!actor && invitedList(rfq).includes(actor);
+}
+// SQL form of the same rule, enforced in WHERE clauses (alias r = rfqs).
+const INVITED_EXISTS_R =
+  "EXISTS (SELECT 1 FROM json_each(r.invited_dealers) je " +
+  "WHERE je.value = ?)";
+async function hasQuoted(db, rfqId, actor) {
+  if (!actor) return false;
+  return !!(await db.prepare(
+    "SELECT 1 AS x FROM quotes WHERE rfq_id = ? AND dealer_id = ?")
+    .bind(rfqId, actor).first());
+}
+// Creator, invited bidder, or someone who already quoted (legacy rows
+// created before invite lists existed) may see the RFQ. Nobody else.
+async function canSeeRfq(db, rfq, auth) {
+  return auth.actor === rfq.buyer_id || isInvited(rfq, auth.actor) ||
+    await hasQuoted(db, rfq.id, auth.actor);
+}
+
 function rfqView(rfq, auth) {
   const view = {
     id: rfq.id, side: rfq.side || "buy",
@@ -617,6 +668,9 @@ function rfqView(rfq, auth) {
       ? Math.floor((Date.parse(rfq.quote_deadline_at) - Date.now()) / 1000)
       : null,
   };
+  if (auth.actor && auth.actor === rfq.buyer_id)
+    view.invited_dealers = invitedList(rfq);
+  else if (isInvited(rfq, auth.actor)) view.invited = true;
   // City/street: the RFQ creator only. Everyone else gets country +
   // region/state, always.
   if (auth.actor && auth.actor === rfq.buyer_id) {
@@ -735,8 +789,12 @@ async function rfqDetails(db, rfqs, auth) {
       ? tradeView(tradeRow) : null;
     return {
       rfq: rfqView(rfq, auth), quotes, trade,
+      // Rival quote_submitted events (who bid, when) are blindness
+      // leaks: non-creators see only their own quote events.
       audit: auth.role === "market" ? []
         : (auditByRfq.get(rfq.id) || [])
+            .filter((r) => rfq.buyer_id === auth.actor ||
+              r.actor_id === auth.actor || r.event !== "quote_submitted")
             .map((r) => auditView(r, auth, tradeRow)),
     };
   });
@@ -1018,12 +1076,13 @@ async function handleBootstrap(db, auth, url) {
 
 async function listRfqs(db, auth, { status, side, gpu, limit, offset } = {}) {
   if (!auth.actor) return []; // market: no RFQ data at all
-  // Own RFQs (either side), open RFQs to bid/quote on, and any RFQ the
-  // actor already quoted/bid on. Filters + pagination in SQL; total via
-  // COUNT(*) OVER() window on the same scan. Detail views stay blind.
-  const where = ["(r.buyer_id = ? OR r.status = 'open' OR EXISTS " +
+  // Own RFQs (either side), RFQs the actor is INVITED to bid on, and
+  // any RFQ the actor already quoted/bid on. Uninvited requests never
+  // appear. Filters + pagination in SQL; total via COUNT(*) OVER()
+  // window on the same scan. Detail views stay blind.
+  const where = ["(r.buyer_id = ? OR " + INVITED_EXISTS_R + " OR EXISTS " +
     "(SELECT 1 FROM quotes q WHERE q.rfq_id = r.id AND q.dealer_id = ?))"];
-  const binds = [auth.actor, auth.actor];
+  const binds = [auth.actor, auth.actor, auth.actor];
   if (status) { where.push("r.status = ?"); binds.push(status); }
   if (side) { where.push("r.side = ?"); binds.push(side); }
   if (gpu) { where.push("r.gpu = ?"); binds.push(gpu); }
@@ -1060,6 +1119,48 @@ async function handleListRfqs(db, auth, url) {
   const total = page.length ? page[0]._total : 0;
   const details = await rfqDetails(db, page, auth);
   return json({ rfqs: details, total, limit, offset });
+}
+
+// Creator chooses who may see/bid: body.invited_dealers (participant
+// ids). Omitted = every eligible verified participant (buy: dealers;
+// sell: everyone except the creator). Explicit list is validated hard:
+// verified, not the creator, dealers only on the buy side.
+async function resolveInvited(db, auth, side, body) {
+  if (body.invited_dealers === undefined) {
+    const rows = (await db.prepare(
+      "SELECT id FROM participants WHERE kyb_status = 'verified' " +
+      "AND id != ?" + (side === "buy" ? " AND role = 'dealer'" : "") +
+      " ORDER BY id").bind(auth.actor).all()).results;
+    return { invited: rows.map((r) => r.id) };
+  }
+  const raw = body.invited_dealers;
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 50 ||
+      raw.some((x) => typeof x !== "string" || !x.trim()))
+    return { error: fail(422,
+      "invited_dealers must be a non-empty array of participant ids",
+      "invalid_invited_dealers") };
+  const invited = [...new Set(raw.map((x) => x.trim().toLowerCase()))];
+  if (invited.includes(auth.actor))
+    return { error: fail(422,
+      "the RFQ creator cannot invite themselves",
+      "invalid_invited_dealers") };
+  const ph = invited.map(() => "?").join(",");
+  const rows = (await db.prepare(
+    "SELECT id, role, kyb_status FROM participants WHERE id IN (" +
+    ph + ")").bind(...invited).all()).results;
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  for (const id of invited) {
+    const p = byId.get(id);
+    if (!p || p.kyb_status !== "verified")
+      return { error: fail(422,
+        "invited participant is not verified: " + id,
+        "invalid_invited_dealers") };
+    if (side === "buy" && p.role !== "dealer")
+      return { error: fail(422,
+        "only dealers can be invited to a buy RFQ: " + id,
+        "invalid_invited_dealers") };
+  }
+  return { invited };
 }
 
 async function handleCreateRfq(db, auth, body) {
@@ -1194,8 +1295,11 @@ async function handleCreateRfq(db, auth, body) {
       /[\u0000-\u001f\u007f]/.test(body.delivery_street))
     return fail(422, "delivery_street must be <=200 chars, no control chars",
       "invalid_delivery_street");
+  const inviteRes = await resolveInvited(db, auth, side, body);
+  if (inviteRes.error) return inviteRes.error;
   const rfq = {
     id: uid("rfq"), buyer_id: auth.actor, side, gpu,
+    invited_dealers: inviteRes.invited,
     quantity: body.quantity,
     grade_minimum: grade, warranty_min_months: body.warranty_min_months,
     max_lead_days: body.max_lead_days,
@@ -1212,13 +1316,15 @@ async function handleCreateRfq(db, auth, body) {
     Date.parse(rfq.created_at) + QUOTE_DEADLINE_HOURS * 3600e3).toISOString();
   await db.batch([
     db.prepare(
-      "INSERT INTO rfqs (id, buyer_id, side, gpu, quantity, grade_minimum, " +
+      "INSERT INTO rfqs (id, buyer_id, side, invited_dealers, gpu, " +
+      "quantity, grade_minimum, " +
       "warranty_min_months, max_lead_days, delivery_city, delivery_state, " +
       "delivery_country, delivery_region, " +
       "delivery_street, status, is_sample, created_at, quote_deadline_at, " +
       "asset_type, catalog_sku, ram_gb_min, nic_gbps, cooling) " +
-      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-      .bind(rfq.id, rfq.buyer_id, rfq.side, rfq.gpu, rfq.quantity,
+      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(rfq.id, rfq.buyer_id, rfq.side,
+        JSON.stringify(rfq.invited_dealers), rfq.gpu, rfq.quantity,
         rfq.grade_minimum,
         rfq.warranty_min_months, rfq.max_lead_days, rfq.delivery_city,
         rfq.delivery_state, rfq.delivery_country, rfq.delivery_region,
@@ -1231,10 +1337,9 @@ async function handleCreateRfq(db, auth, body) {
         quote_deadline_at: rfq.quote_deadline_at },
       rfq.created_at),
   ]);
-  const recipients = (await db.prepare(
-    "SELECT id FROM participants WHERE kyb_status = 'verified' " +
-    "AND id != ?" + (side === "buy" ? " AND role = 'dealer'" : ""))
-    .bind(auth.actor).all()).results;
+  // Only invited bidders are notified — uninvited dealers learn
+  // nothing about the request, not even that it exists.
+  const recipients = rfq.invited_dealers.map((id) => ({ id }));
   if (recipients.length) await db.batch(recipients.flatMap((p) => [
     notifyStmt(db, p.id, "rfq_published", rfq.id,
       { side, gpu, quantity: rfq.quantity,
@@ -1255,13 +1360,9 @@ async function handleGetRfq(db, auth, rfqId) {
   if (auth.role === "market")
     return fail(403, "market role cannot view RFQs", "forbidden");
   const rfq = await getRfq(db, rfqId);
-  if (!rfq) return fail(404, "RFQ not found", "not_found");
-  if (rfq.buyer_id !== auth.actor && rfq.status !== "open") {
-    const involved = await db.prepare(
-      "SELECT 1 AS x FROM quotes WHERE rfq_id = ? AND dealer_id = ?")
-      .bind(rfqId, auth.actor).first();
-    if (!involved) return fail(403, "RFQ is closed", "forbidden");
-  }
+  // Uninvited = indistinguishable from nonexistent (404, no oracle).
+  if (!rfq || !(await canSeeRfq(db, rfq, auth)))
+    return fail(404, "RFQ not found", "not_found");
   return json(await rfqDetail(db, rfq, auth));
 }
 
@@ -1272,7 +1373,8 @@ async function handleSubmitQuote(db, auth, rfqId, body, idemKey, bodyText) {
   const replay = await idemLookup(db, auth.actor, idemKey, endpoint, bodyText);
   if (replay) return replay;
   const rfq = await getRfq(db, rfqId);
-  if (!rfq) return fail(404, "RFQ not found", "not_found");
+  if (!rfq || !(await canSeeRfq(db, rfq, auth)))
+    return fail(404, "RFQ not found", "not_found");
   if (rfq.status !== "open")
     return fail(409, "RFQ is " + rfq.status + "; quotes are closed", "rfq_closed");
   if (rfq.quote_deadline_at && rfq.quote_deadline_at <= nowIso())
@@ -1644,10 +1746,12 @@ async function handleDealerInbox(db, auth, url) {
     "LEFT JOIN quotes q ON q.rfq_id = r.id AND q.dealer_id = ? " +
     "WHERE r.status = 'open' AND r.buyer_id != ? " +
     "AND (r.side = 'sell' OR ? = 'dealer') " +
+    "AND " + INVITED_EXISTS_R + " " +
     "AND (r.quote_deadline_at IS NULL OR r.quote_deadline_at > ?) " +
     "ORDER BY r.quote_deadline_at IS NULL, r.quote_deadline_at, " +
     "r.created_at, r.id LIMIT ?")
-    .bind(auth.actor, auth.actor, auth.role, nowIso(), limit).all()).results;
+    .bind(auth.actor, auth.actor, auth.role, auth.actor, nowIso(), limit)
+    .all()).results;
   return json({ inbox: rows.map((r) => ({
     rfq: rfqView(r, auth),
     time_remaining_seconds: r.quote_deadline_at
@@ -1694,6 +1798,10 @@ async function handleExtendDeadline(db, auth, rfqId, body) {
   await auditStmt(db, rfqId, "rfq", rfqId, auth.actor,
     "rfq_deadline_extended",
     { from: rfq.quote_deadline_at || null, to: next }, when).run();
+  const invited = invitedList(rfq);
+  if (invited.length) await db.batch(invited.map((id) =>
+    notifyStmt(db, id, "quote_deadline", rfqId,
+      { side: rfq.side || "buy", gpu: rfq.gpu, due_at: next }, when)));
   const saved = await getRfq(db, rfqId);
   return json({ rfq: rfqView(saved, auth) });
 }
@@ -2104,6 +2212,8 @@ async function handleReset(db) {
     { sample: true, side: "sell" }, when));
   stmts.push(db.prepare(SAMPLE_RFQS_TOPUP_SQL));
   stmts.push(db.prepare(SAMPLE_QUOTES_TOPUP_SQL));
+  for (const stmt of SAMPLE_DISTRIBUTION_SQL)
+    stmts.push(db.prepare(stmt));
   await db.batch(stmts);
   return json({ ok: true, rfq_id: r.id, sell_rfq_id: sr.id,
     note: "Sample scenario reseeded; cited real observations kept." });
@@ -3764,6 +3874,7 @@ async function handleIntakeConfirm(db, env, auth, id, body) {
       ram_gb_min: fields.ram_gb_min, nic_gbps: fields.nic_gbps,
       cooling: fields.cooling,
       quote_deadline_at: fields.quote_deadline_at,
+      invited_dealers: fields.invited_dealers,
     };
     result = await handleCreateRfq(db, auth, rfqBody);
   } else {
@@ -4474,19 +4585,16 @@ async function handleApi(request, env, url) {
       if (!rfqId)
         return fail(400, "rfq_id query parameter required", "invalid_query");
       const rfq = await getRfq(db, rfqId);
-      if (!rfq) return fail(404, "RFQ not found", "not_found");
-      if (rfq.buyer_id !== auth.actor) {
-        const involved = await db.prepare(
-          "SELECT 1 AS x FROM quotes WHERE rfq_id = ? AND dealer_id = ?")
-          .bind(rfqId, auth.actor).first();
-        if (!involved && rfq.status !== "open")
-          return fail(403, "not your RFQ", "forbidden");
-      }
+      if (!rfq || !(await canSeeRfq(db, rfq, auth)))
+        return fail(404, "RFQ not found", "not_found");
       const trade = await getTradeForRfq(db, rfqId);
       const rows = (await db.prepare(
         "SELECT * FROM audit_events WHERE rfq_id = ? ORDER BY id")
         .bind(rfqId).all()).results;
-      return json({ audit: rows.map((r) => auditView(r, auth, trade)) });
+      return json({ audit: rows
+        .filter((r) => rfq.buyer_id === auth.actor ||
+          r.actor_id === auth.actor || r.event !== "quote_submitted")
+        .map((r) => auditView(r, auth, trade)) });
     }
 
     let m = path.match(/^\/api\/rfqs\/([^/]+)$/);

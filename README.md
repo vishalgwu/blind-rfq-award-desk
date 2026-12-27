@@ -39,8 +39,11 @@ That creates three problems:
 1. **Post a request.** A verified buyer states exactly what they need:
    which GPU, how many, condition, warranty, delivery place, and deadline.
    Sellers can post the reverse — a fleet they want to sell.
-2. **Dealers quote in secret.** Verified dealers send firm prices within
-   48 hours. No dealer can see another dealer's price. This is the
+2. **Dealers quote in secret.** The buyer invites the dealers they want
+   (for example Dealer A and Dealer B only). Only invited dealers see
+   the request at all — uninvited dealers get no list entry, no inbox
+   item, and no notification. Invited dealers send firm prices within
+   48 hours, and no dealer can see another dealer's price. This is the
    "blind" in the name, and it keeps every quote honest.
 3. **Compare fair prices.** Every quote is converted to one clear number:
    the full landed cost, shipping included. Quotes that break the buyer's
@@ -60,13 +63,13 @@ That creates three problems:
 |---|---|
 | **Home** | Price cards, open requests, and recent activity at a glance |
 | **Requests** | Every buy and sell request; open one to see its quotes |
-| **New request** | Create a request with GPU, quantity, condition, and deadline |
+| **New request** | Create a request with GPU, quantity, condition, deadline, and invited dealers |
 | **Upload file** | Drop in an Excel sheet, PDF, screenshot, or email text; the system reads it safely and fills the form for you |
 | **Prices** | Real public prices with sources, plus the settled-trade price |
 | **Research** | Why this market is broken, the evidence, and a fleet-value calculator |
 | **Activity** | A permanent record of who did what, and when |
 | **People** | Verified buyers and dealers; new companies apply here |
-| **Settings** | Switch your view (Buyer / Dealer / Market) and check system status |
+| **Settings** | Switch your view (Buyer 1–3 / Dealer A–E / Market) and check system status |
 
 ## Three views, three levels of trust
 
@@ -75,13 +78,16 @@ the browser — decides what each role may see.
 
 | View | Sees | Can do |
 |---|---|---|
-| **Buyer** | Own requests, every dealer quote, full delivery address | Award the winning quote |
-| **Dealer** | Open requests, only their own quote, delivery state only | Send blind quotes |
+| **Buyer 1–3** | Own requests, every quote on them, full delivery address | Invite dealers, award the winning quote |
+| **Dealer A–E** | Only requests they are invited to, only their own quote, delivery state only | Send blind quotes |
 | **Market** | Public prices and the settled price only | Read — nothing private |
 
-Switch views at the top right of the site and watch the data change.
-A dealer can never see a rival's price or the buyer's address before
-an award. That privacy is enforced by the backend and covered by tests.
+Switch views at the top right of the site and watch the data change:
+each of the three buyers and five dealers holds different requests,
+quotes, notifications, and activity. A dealer can never see a rival's
+price, the buyer's address before an award, or a request they were not
+invited to. That privacy is enforced by the backend (SQL), not the
+browser, and covered by tests.
 
 ## Real data, clearly labelled
 
@@ -92,7 +98,9 @@ date. Sources include American Compute, FastGPU, and gpucompare.com;
 see [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) for every figure.
 
 Sample requests used to show the flow are labelled **Sample** and are
-never mixed with real data. The settled price is published per lane (GPU + asset type + condition),
+never mixed with real data. The Sample board holds 26 requests and
+88 blind quotes spread across the three buyers and five dealers,
+with prices anchored near the cited observations above. The settled price is published per lane (GPU + asset type + condition),
 never averaged across lanes, stays hidden until at least three trades
 exist in that lane, and Sample trades never enter the real mark.
 
@@ -124,7 +132,7 @@ Everything runs on free tiers. No credit card, no paid services.
 ## Run it yourself
 
 ```bash
-# Tests — backend, security red-team, and catalog (92 tests)
+# Tests — backend, security red-team, and catalog (93 tests)
 node --test tests/test_worker.mjs tests/test_redteam.mjs tests/test_catalog.mjs
 
 # Python core tests

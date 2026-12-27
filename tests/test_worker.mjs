@@ -105,14 +105,15 @@ test("health + bootstrap: seeded sample, cited data, role filtering", async () =
   const health = await call(env, "GET", "/api/health", buyer);
   assert.equal(health.status, 200);
   assert.equal(health.body.db, true);
-  assert.equal(health.body.counts.participants, 6);
+  assert.equal(health.body.counts.participants, 8); // 3 buyers + 5 dealers
   assert.equal(health.body.counts.market_observations, 38);
   assert.equal(health.body.reconciliation.ok, true);
 
   const boot = await call(env, "GET", "/api/bootstrap", buyer);
   assert.equal(boot.status, 200);
-  assert.equal(boot.body.participants.length, 6);
-  assert.equal(boot.body.rfqs.length, 26); // 2 original + 24 expanded Sample
+  assert.equal(boot.body.participants.length, 8);
+  // Buyer 1 sees only own + invited Sample requests (10 of 26), not all.
+  assert.equal(boot.body.rfqs.length, 10);
   const detail = boot.body.rfqs.find((d) => d.rfq.id === "rfq-sample-1");
   assert.equal(detail.rfq.delivery_city, "Austin");
   assert.equal(detail.rfq.sample, true);
@@ -380,8 +381,8 @@ test("sell-side: seeded fleet, blind bids, expired bid, creator awards", async (
   assert.equal(creator.body.rfq.creator_id, "dealer-a");
   assert.equal(creator.body.rfq.delivery_city, "Dallas");
   assert.deepEqual(creator.body.quotes.map((q) => q.dealer_id),
-    ["dealer-b", "dealer-c", "buyer-1"]);
-  const expired = creator.body.quotes[2];
+    ["dealer-b", "dealer-d", "dealer-c", "buyer-1"]);
+  const expired = creator.body.quotes[3];
   assert.equal(expired.compliant, false);
   assert.ok(expired.reasons.includes("expired"));
   assert.equal(expired.expired, true);
@@ -391,7 +392,8 @@ test("sell-side: seeded fleet, blind bids, expired bid, creator awards", async (
   assert.equal(bidder.body.quotes.length, 1);
   assert.equal(bidder.body.rfq.delivery_city, undefined);
   const raw = JSON.stringify(bidder.body);
-  assert.ok(!raw.includes("9500000") && !raw.includes("Dallas"));
+  assert.ok(!raw.includes("9500000") && !raw.includes("9350000") &&
+    !raw.includes("Dallas"));
 
   // Creator cannot bid on own RFQ; non-creator cannot award.
   const selfBid = await call(env, "POST", SELL + "/quotes",
@@ -466,7 +468,7 @@ test("participants directory + health version", async () => {
   const env = makeEnv();
   const res = await call(env, "GET", "/api/participants");
   assert.equal(res.status, 200);
-  assert.equal(res.body.participants.length, 6);
+  assert.equal(res.body.participants.length, 8);
   for (const p of res.body.participants) {
     assert.deepEqual(Object.keys(p).sort(),
       ["id", "joined", "name", "role", "verified"]);
@@ -482,12 +484,12 @@ test("participants directory + health version", async () => {
 test("rfq filters + pagination with total", async () => {
   const env = makeEnv();
   const sell = await call(env, "GET", "/api/rfqs?side=sell", buyer);
-  assert.equal(sell.body.total, 9); // 1 original + 8 expanded Sample
+  assert.equal(sell.body.total, 4); // sell RFQs Buyer 1 is invited to
   assert.equal(sell.body.rfqs[0].rfq.side, "sell");
   const h100 = await call(env, "GET", "/api/rfqs?gpu=H100&status=open", buyer);
-  assert.equal(h100.body.total, 5); // 1 original + 4 expanded Sample
+  assert.equal(h100.body.total, 2); // Buyer 1's own open H100 requests
   const page = await call(env, "GET", "/api/rfqs?limit=1&offset=1", buyer);
-  assert.equal(page.body.total, 26);
+  assert.equal(page.body.total, 10);
   assert.equal(page.body.rfqs.length, 1);
   assert.equal(page.body.limit, 1);
   assert.equal(page.body.offset, 1);
@@ -589,7 +591,7 @@ test("schema is rerunnable (idempotent fresh D1)", async () => {
   assert.equal(Number(n), 26);
   const health = await call(env, "GET", "/api/health", buyer);
   assert.equal(health.body.counts.rfqs, 26);
-  assert.equal(health.body.counts.quotes, 66);
+  assert.equal(health.body.counts.quotes, 88); // 66 + 22 Dealer D/E/A/B
 });
 
 // ---------------------------------------------------------- intake tests
@@ -2006,11 +2008,11 @@ test("YC criticals: per-lane mark, audit leak, notifications, cross-buyer", asyn
       grade: "B", lead_days: 30, warranty_months: 12 } });
   assert.equal(quote.status, 201, JSON.stringify(quote.body));
   for (const other of [buyer, buyer3]) {
+    // Uninvited buyers get no information at all: 404, no address leak.
     const view = await call(env, "GET", `/api/rfqs/${rfqId}`, other);
-    assert.equal(view.status, 200);
-    assert.deepEqual(view.body.quotes, [], "other buyer sees no quotes");
-    assert.equal(view.body.rfq.delivery_city, undefined);
-    assert.equal(view.body.rfq.delivery_street, undefined);
+    assert.equal(view.status, 404, "uninvited buyer sees nothing");
+    assert.ok(!JSON.stringify(view.body).includes("Dallas"));
+    assert.ok(!JSON.stringify(view.body).includes("Private Way"));
     const awardTry = await call(env, "POST", `/api/rfqs/${rfqId}/award`,
       { ...other, body: { quote_id: quote.body.quote.id,
         binding_ack: true } });
@@ -2127,4 +2129,103 @@ test("YC criticals: per-lane mark, audit leak, notifications, cross-buyer", asyn
     { ...buyer, ...rlIp, body: rfqBody })).status, 429);
   // Reads are never rate-limited.
   assert.equal((await call(rlEnv, "GET", "/api/market", rlIp)).status, 200);
+});
+
+test("multi-party: 3 buyers + 5 dealers, invited-only visibility", async () => {
+  const env = makeEnv();
+  const buyers = [1, 2, 3].map((n) => ({ role: "buyer", actor: "buyer-" + n }));
+  const dealers = ["a", "b", "c", "d", "e"].map(
+    (x) => ({ role: "dealer", actor: "dealer-" + x }));
+  // Every view holds different data (own + invited Sample requests).
+  const views = [];
+  for (const who of [...buyers, ...dealers]) {
+    const list = await call(env, "GET", "/api/rfqs?limit=100", who);
+    assert.equal(list.status, 200);
+    views.push(list.body.rfqs.map((d) => d.rfq.id).sort().join(","));
+    // Own quotes only for non-creators; creator sees all on own RFQs.
+    for (const d of list.body.rfqs)
+      if (d.rfq.creator_id !== who.actor)
+        assert.ok(d.quotes.every((q) => q.dealer_id === who.actor),
+          who.actor + " saw a rival quote on " + d.rfq.id);
+  }
+  assert.equal(new Set(views).size, 8, "all 8 views differ");
+  // Notifications and activity are per-party too.
+  const noteSets = [];
+  for (const who of [...buyers, ...dealers]) {
+    const notes = await call(env, "GET", "/api/notifications?limit=200", who);
+    assert.ok(notes.body.notifications.length > 0, who.actor + " notes");
+    noteSets.push(notes.body.notifications
+      .map((n) => n.rfq_id + ":" + n.event_type).sort().join(","));
+  }
+  assert.equal(new Set(noteSets).size, 8, "notification sets differ");
+  // Sample RFQ 1 invites A/B/C only: D/E get nothing anywhere.
+  for (const uninvited of [dealers[3], dealers[4]]) {
+    assert.equal((await call(env, "GET", RFQ, uninvited)).status, 404);
+    const list = await call(env, "GET", "/api/rfqs?limit=100", uninvited);
+    assert.ok(!list.body.rfqs.some((d) => d.rfq.id === "rfq-sample-1"));
+    const inbox = await call(env, "GET", "/api/dealer/inbox?limit=100",
+      uninvited);
+    assert.ok(!inbox.body.inbox.some((i) => i.rfq.id === "rfq-sample-1"));
+    const notes = await call(env, "GET", "/api/notifications?limit=200",
+      uninvited);
+    assert.ok(!notes.body.notifications
+      .some((n) => n.rfq_id === "rfq-sample-1"));
+    assert.equal((await call(env, "GET",
+      "/api/audit?rfq_id=rfq-sample-1", uninvited)).status, 404);
+    assert.equal((await call(env, "POST", RFQ + "/quotes",
+      { ...uninvited, body: { unit_cents: 20000000, grade: "C",
+        lead_days: 10, warranty_months: 12 } })).status, 404,
+      "uninvited dealer cannot bid");
+    const act = await call(env, "GET", "/api/activity?limit=200", uninvited);
+    assert.ok(!act.body.activity.some((a) => a.rfq_id === "rfq-sample-1"));
+  }
+  // Creator sees the invite list; invited dealer does not.
+  const creator = await call(env, "GET", RFQ, buyers[0]);
+  assert.deepEqual(creator.body.rfq.invited_dealers,
+    ["dealer-a", "dealer-b", "dealer-c"]);
+  const invited = await call(env, "GET", RFQ, dealers[0]);
+  assert.equal(invited.body.rfq.invited, true);
+  assert.equal(invited.body.rfq.invited_dealers, undefined);
+  // Buyer invites A+B only on a new RFQ: C/D/E invisible, no notify.
+  const created = await call(env, "POST", "/api/rfqs", { ...buyers[1], body: {
+    side: "buy", gpu: "H100", quantity: 2, grade_minimum: "B",
+    warranty_min_months: 12, max_lead_days: 45, delivery_city: "Dallas",
+    delivery_state: "TX", delivery_street: "9 Private Way",
+    invited_dealers: ["dealer-a", "dealer-b"] } });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  assert.deepEqual(created.body.rfq.invited_dealers,
+    ["dealer-a", "dealer-b"]);
+  const id = created.body.rfq.id;
+  assert.equal((await call(env, "GET", `/api/rfqs/${id}`, dealers[0]))
+    .status, 200);
+  for (const uninvited of dealers.slice(2)) {
+    assert.equal((await call(env, "GET", `/api/rfqs/${id}`, uninvited))
+      .status, 404);
+    const notes = await call(env, "GET", "/api/notifications?limit=200",
+      uninvited);
+    assert.ok(!notes.body.notifications.some((n) => n.rfq_id === id));
+  }
+  const bNotes = await call(env, "GET", "/api/notifications?limit=200",
+    dealers[1]);
+  assert.ok(bNotes.body.notifications.some((n) => n.rfq_id === id &&
+    n.event_type === "rfq_published"));
+  // Invite validation: empty, unknown, buyer-on-buy-side, self.
+  for (const invited_dealers of [[], ["dealer-zzz"], ["buyer-1"],
+      ["buyer-2"], "dealer-a"]) {
+    const bad = await call(env, "POST", "/api/rfqs", { ...buyers[1], body: {
+      side: "buy", gpu: "H100", quantity: 1, grade_minimum: "B",
+      warranty_min_months: 0, max_lead_days: 30, delivery_city: "Dallas",
+      delivery_state: "TX", delivery_street: "9 Private Way",
+      invited_dealers } });
+    assert.equal(bad.status, 422, JSON.stringify(invited_dealers));
+    assert.equal(bad.body.code, "invalid_invited_dealers");
+  }
+  // Omitted invites = all 5 dealers on a buy RFQ.
+  const open = await call(env, "POST", "/api/rfqs", { ...buyers[2], body: {
+    side: "buy", gpu: "H200", quantity: 1, grade_minimum: "B",
+    warranty_min_months: 0, max_lead_days: 30, delivery_city: "Austin",
+    delivery_state: "TX", delivery_street: "1 Main St" } });
+  assert.equal(open.status, 201);
+  assert.deepEqual(open.body.rfq.invited_dealers,
+    ["dealer-a", "dealer-b", "dealer-c", "dealer-d", "dealer-e"]);
 });
