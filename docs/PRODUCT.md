@@ -59,12 +59,17 @@ of scope by design.
 Full-stack application: one Cloudflare Worker serving the console UI
 (`web/index.html`) and a JSON API (`/api/*`, `src/worker.js`) backed by
 Cloudflare D1 (`db/schema.sql`). A Python reference core
-(`src/rfq_desk.py`, `src/app.py`) implements the same invariants with
-deeper validation and is covered by its own test suite. State persists
+(`src/rfq_desk.py`, `src/app.py`) models a subset of the invariants
+(RFQ/quote/award/settlement/ledger/mark, catalog validation,
+pipeline, draft CLI), is not deployed, and does not implement
+auth, invited-only visibility, rank feedback, intake, agents,
+owner, trust, risk controls or workspace; it is covered by its
+own test suite. State persists
 server-side; compliance, ranking, award atomicity and settlement
 legality are decided by the server.
 
-- **Buy-side RFQs** — structured request (GPU, quantity, grade minimum
+- **Buy-side RFQs** — structured request (GPU, quantity, condition minimum
+  NEW/REFURBISHED/USED/AS_IS (legacy A/B/C/D mapped),
   A/B/C, warranty floor, lead-time cap, delivery address) soliciting
   blind firm quotes from verified dealers.
 - **Sell-side RFQs / listings** — a verified holder offers a fleet;
@@ -72,11 +77,17 @@ legality are decided by the server.
   bid. Economics mirror the buy side (winner pays creator;
   `payer_id`/`payee_id` on every trade).
 - **Blind quoting** — bidders see only their own quote and the delivery
-  state; never city/street, never a rival price, terms or rank —
-  including through the audit/activity feed, where winning amounts are
-  redacted for non-parties.
+  state; never city/street, never a rival price, identity or terms —
+  including through the audit/activity feed, where winning amounts
+  and identities are redacted for non-parties. Quotes are anonymised
+  to the creator pre-award ("Quote 1", …); only the winner is named
+  after award, to the trade parties, and losers stay anonymous.
+- **Rank feedback** — after award each bidder learns only their own
+  rank among firm compliant bids by landed cost (rank 2 = cover;
+  ties share a rank). Indicative, withdrawn and non-compliant bids
+  are unranked with their own reasons. No rival price or identity.
 - **Landed-cost ranking + compliance** — quotes normalised to landed
-  unit/total cost in integer cents; grade, lead time, warranty and
+  unit/total cost in integer cents; condition, lead time, warranty and
   quote expiry checked server-side; non-compliant quotes carry reasons
   and cannot win, however cheap the headline.
 - **Atomic single-winner award** — binding acknowledgement required;
@@ -104,9 +115,10 @@ legality are decided by the server.
   invents fields, human acknowledgement required to submit.
 
 Deployment status, honestly: the Worker + D1 code is complete and
-tested locally (47 Worker API tests against the real schema, 34
-red-team tests, 6 catalog tests, 21 Python core tests, 52/52 intake
-evals). The public link still serves the previous static build until
+tested locally (157 Node tests across worker/auth/owner/red-team/
+catalog/receipts/quote-types/trust/risk/workspace against the real
+schema, 22 Python core tests, 52/52 intake evals, 56 cited
+observations seeded). The public link still serves the previous static build until
 the one-time free D1 database creation in `docs/FULLSTACK.md` is done
 and the new build is pushed. Until then `/api/*` on the public link is
 not the product described above.
@@ -132,7 +144,7 @@ feedback and versioned policy: `docs/AGENT_IDENTITY.md`,
 
 ### 1. Intelligence board
 
-A price board by SKU × condition (new / refurbished / used), the
+A price board by SKU × condition (NEW / REFURBISHED / USED / AS_IS), the
 surface capital customers open first.
 
 - Table: SKU, asset type, condition, mark, observation count `n`,

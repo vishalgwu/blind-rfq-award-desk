@@ -172,7 +172,10 @@ function scoreExtraction(stat, expected, extraction) {
     side: f.side === expected.side,
     gpu: f.gpu === expected.gpu,
     quantity: f.quantity === expected.quantity,
-    grade: f.grade === expected.grade,
+    // Extraction returns canonical condition terms; generated plans
+    // still carry legacy letters (A=NEW, B=REFURBISHED, C=USED).
+    grade: f.grade === ({ A: "NEW", B: "REFURBISHED", C: "USED",
+      D: "AS_IS" }[expected.grade] || expected.grade),
     warranty_months: f.warranty_months === expected.warranty_months,
     max_lead_days: (f.max_lead_days ?? f.lead_days) === expected.max_lead_days,
     // Price within 2% counts (WhatsApp "$213k" shorthand rounds).

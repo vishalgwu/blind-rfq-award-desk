@@ -77,3 +77,11 @@ test("seed gpu_slugs exist in catalog", () => {
     assert.ok(o.source_url && o.accessed_date, "seed row cited");
   }
 });
+
+test("condition axis uses canonical terms incl. AS_IS lane", () => {
+  const axis = cat.config_axes.find((a) => a.key === "condition_grade");
+  assert.deepEqual(axis.values, ["NEW", "REFURBISHED", "USED", "AS_IS"]);
+  for (const o of seed.observations)
+    assert.ok(["NEW", "REFURBISHED", "USED", "AS_IS", "n/a"]
+      .includes(o.condition), `seed condition ${o.condition}`);
+});

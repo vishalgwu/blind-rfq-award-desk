@@ -41,7 +41,10 @@ constant regardless of RFQ count (regression-tested).
 1. **Bulk detail reads** — `rfqDetails()` loads quotes + trades +
    audit for N RFQs in exactly 3 `IN (...)` queries, blindness
    enforced in the SQL `WHERE` (creator sees all quotes on own RFQs,
-   others only their own rows, market none). Was 3 queries per RFQ.
+   others only their own rows, market none; on awarded RFQs rival
+   rows are fetched server-side only to compute the caller's own
+   rank and are filtered out before serialization). Was 3 queries
+   per RFQ.
 2. **SQL-side filtering/pagination** — `/api/rfqs` status/side/gpu,
    `LIMIT/OFFSET`, and total via `COUNT(*) OVER()` in one query.
    Was: fetch all, filter/slice in JS.

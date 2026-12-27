@@ -25,19 +25,25 @@ shows, in simple English:
 | **Quotes** | Every blind quote with landed total and compliance — dealers cannot see each other, the owner can, to police collusion |
 | **Trades** | Binding awards and settlement stage (confirmed → payment secured → shipped → delivered → inspected → settled) |
 | **People & KYB** | Every company, contact, activity counts, last login; **Approve/Reject** pending applications |
-| **Prices** | Settled-trade marks per lane (suppressed below n=3, Sample kept apart) plus all 38 cited public observations with source + date |
+| **Prices** | Settled-trade marks per lane (suppressed below n=3, Sample kept apart) plus all 56 cited public observations with source + date |
 | **Ledger & fees** | Double-entry balances, reconciliation checks, recent journal entries |
 | **Activity** | Append-only audit trail — who did what, when; cannot be edited |
 | **Notifications** | Outbox backlog by channel/status and recent notices (no email/SMS service connected yet) |
+| **Watchlists & fleet (Workspace)** | Participant watchlists, templates, API-key metadata (never hashes/secrets), signed webhook outbox, and the fleet register with cited-median values |
 | **Intake review** | Messy-file submissions after PII redaction, extracted fields, confidence, status |
+| **Trust & disputes** | Document vault/e-sign stub records, dispute freezes, logistics/insurance evidence, serial registry; owner can freeze/resolve a dispute and release a serial |
 | **Policies** | Versioned guardrail rules, view-only (see below) |
+| **Risk controls** | Trading halt switch, price-collar/exposure config, per-participant exposure limits, pending four-eyes award approvals (owner can approve/reject), collar-flagged quotes |
 | **System** | Health, table counts, active sessions, safety config (secret values never shown) |
 
 ### Safe actions only
 
-The owner's one write power here is **KYB approve/reject**. The owner
-cannot bid, award, move settlement, extend deadlines, or edit
-policies from this dashboard:
+The owner's write powers here are the control-room ones: **KYB
+approve/reject**, **four-eyes approval decisions**, **trading
+halt/resume**, **per-participant exposure limits**, **dispute
+freeze/resolve** and **serial release**. The owner cannot bid,
+award, move settlement, extend deadlines, or edit policies from
+this dashboard:
 
 - Trading belongs to the parties; an owner who could award would
   destroy dealer trust in blindness.
@@ -85,8 +91,18 @@ GET  /api/owner/market          per-lane marks + cited observations
 GET  /api/owner/ledger          balances + reconciliation + entries
 GET  /api/owner/audit           append-only audit trail
 GET  /api/owner/notifications   outbox counts + recent
+GET  /api/owner/workspace       watchlists/templates/keys/webhooks/fleet
 GET  /api/owner/policies        all policy versions (view only)
 GET  /api/owner/intake          intake queue (?status=needs_review)
+GET  /api/owner/trust           documents/disputes/serials evidence
+GET  /api/owner/trades/:id/documents
+POST /api/owner/trades/:id/dispute/freeze|resolve
+POST /api/owner/serials/:id/release
+GET  /api/owner/risk            halt state, config, exposure, approvals
+POST /api/owner/risk/halt       halt/resume trading
+POST /api/owner/participants/:id/exposure-limit
+GET  /api/owner/award-approvals four-eyes queue (real quote ids)
+POST /api/owner/award-approvals/:id/approve|reject
 GET  /api/owner/health          counts + reconciliation + config flags
 ```
 

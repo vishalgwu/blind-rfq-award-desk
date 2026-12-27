@@ -60,7 +60,7 @@ test("auth: login, me, own data only, logout invalidates", async () => {
   assert.equal((await call(env, "GET", "/api/auth/me")).status, 401);
   const mkt = await call(env, "GET", "/api/market");
   assert.equal(mkt.status, 200);
-  assert.equal(mkt.body.observations.length, 38);
+  assert.equal(mkt.body.observations.length, 56);
   const boot = await call(env, "GET", "/api/bootstrap");
   assert.deepEqual(boot.body.rfqs, []); // public market view
 

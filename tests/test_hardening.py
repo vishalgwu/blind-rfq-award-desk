@@ -157,7 +157,7 @@ class PipelineTest(unittest.TestCase):
         report = pipeline.reconciliation_report(self.db)
         self.assertEqual(report["observations_in_db"], len(self.observations))
         h100_used = [c for c in report["comparisons"]
-                     if c["gpu_slug"] == "h100-sxm5" and c["condition"] == "used"
+                     if c["gpu_slug"] == "h100-sxm5" and c["condition"] == "USED"
                      and c["unit"] == "usd_per_node"][0]
         self.assertEqual(len(h100_used["sources"]), 2)  # reference + ask
         self.assertLess(h100_used["spread_pct"], 1.0)   # $195k vs $196k

@@ -23,7 +23,41 @@ import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
 
-GRADES = {"A": 3, "B": 2, "C": 1}  # A new/sealed, B refurbished, C used
+# Canonical condition terminology: NEW > REFURBISHED > USED > AS_IS.
+# API/UI display only these terms. Legacy letter grades are accepted
+# on input and mapped (A=NEW, B=REFURBISHED, C=USED, D=AS_IS); the
+# stored legacy grade columns are a mirror only (AS_IS mirrors to
+# 'C', the closest legacy lane, for databases created before AS_IS
+# existed) and the canonical condition columns are authoritative.
+CONDITION_TERMS = ("NEW", "REFURBISHED", "USED", "AS_IS")
+CONDITION_RANK = {"NEW": 4, "REFURBISHED": 3, "USED": 2, "AS_IS": 1}
+LEGACY_GRADE_TO_CONDITION = {"A": "NEW", "B": "REFURBISHED",
+                             "C": "USED", "D": "AS_IS"}
+CONDITION_TO_LEGACY_GRADE = {"NEW": "A", "REFURBISHED": "B",
+                             "USED": "C", "AS_IS": "C"}
+_CONDITION_ALIASES = {"SEALED": "NEW", "NEW_SEALED": "NEW",
+                      "REFURB": "REFURBISHED", "LIKE_NEW": "REFURBISHED",
+                      "PRE_OWNED": "USED", "USED_TESTED": "USED"}
+GRADES = {"A": 4, "B": 3, "C": 2, "D": 1}  # legacy letters, same rank
+
+
+def normalize_condition(value) -> str | None:
+    """Map any accepted condition input to its canonical term."""
+    if not isinstance(value, str):
+        return None
+    v = value.strip().upper().replace("-", "_").replace(" ", "_")
+    if v in CONDITION_RANK:
+        return v
+    return LEGACY_GRADE_TO_CONDITION.get(v) or _CONDITION_ALIASES.get(v)
+
+
+def _condition_of(row, canonical_key: str, legacy_key: str) -> str | None:
+    keys = row.keys() if hasattr(row, "keys") else row
+    if canonical_key in keys:
+        condition = normalize_condition(row[canonical_key])
+        if condition:
+            return condition
+    return normalize_condition(row[legacy_key])
 CATALOG = {"a100-80gb", "h100-sxm5", "h200-sxm5", "b200-sxm6", "b300-sxm6"}
 ASSET_TYPES = {"bare", "node", "rack"}
 # GPUs per asset by form factor. HGX nodes are 4 or 8 GPUs depending on
@@ -89,6 +123,27 @@ class RFQDesk:
                                    "schema.sql")
         with open(schema_path, encoding="utf-8") as fh:
             self.db.executescript(fh.read())
+        # Lazy terminology migration for databases created before the
+        # canonical condition columns existed: additive columns, then
+        # backfill from the legacy grade letters (NULLs only, so AS_IS
+        # rows are never overwritten back to USED).
+        for table, column in (("rfqs", "condition_minimum"),
+                              ("quotes", "condition")):
+            cols = {r[1] for r in
+                    self.db.execute(f"PRAGMA table_info({table})")}
+            if cols and column not in cols:
+                self.db.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+        self.db.execute(
+            "UPDATE rfqs SET condition_minimum = CASE grade_minimum"
+            " WHEN 'A' THEN 'NEW' WHEN 'B' THEN 'REFURBISHED'"
+            " WHEN 'D' THEN 'AS_IS' ELSE 'USED' END"
+            " WHERE condition_minimum IS NULL")
+        self.db.execute(
+            "UPDATE quotes SET condition = CASE grade_offered"
+            " WHEN 'A' THEN 'NEW' WHEN 'B' THEN 'REFURBISHED'"
+            " WHEN 'D' THEN 'AS_IS' ELSE 'USED' END"
+            " WHERE condition IS NULL")
         self.db.commit()
 
     # -- helpers --------------------------------------------------------
@@ -183,8 +238,11 @@ class RFQDesk:
             errors.append("unknown gpu_slug")
         if not isinstance(spec.get("quantity"), int) or not 1 <= spec["quantity"] <= 1000:
             errors.append("quantity must be 1..1000")
-        if spec.get("grade_minimum") not in GRADES:
-            errors.append("grade_minimum must be A, B or C")
+        condition_minimum = normalize_condition(
+            spec.get("grade_minimum", spec.get("condition_minimum")))
+        if condition_minimum is None:
+            errors.append("grade_minimum must be NEW, REFURBISHED, USED"
+                          " or AS_IS (legacy A, B, C, D also accepted)")
         if not spec.get("delivery_state"):
             errors.append("delivery_state is required")
         deadline = spec.get("delivery_deadline")
@@ -198,14 +256,17 @@ class RFQDesk:
         with self.db:
             self.db.execute(
                 "INSERT INTO rfqs (id, buyer_org_id, asset_type, gpu_slug,"
-                " gpu_count_per_node, quantity, grade_minimum, grade_is_exact,"
+                " gpu_count_per_node, quantity, grade_minimum,"
+                " condition_minimum, grade_is_exact,"
                 " config_json, exact_axes_json, delivery_state,"
                 " delivery_city_private, delivery_street_private, delivery_deadline,"
                 " max_lead_time_days, quote_deadline_at, warranty_min_months, created_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (rfq_id, buyer_org_id, spec["asset_type"], spec["gpu_slug"],
                  int(spec.get("gpu_count_per_node", 8)), spec["quantity"],
-                 spec["grade_minimum"], int(bool(spec.get("grade_is_exact"))),
+                 CONDITION_TO_LEGACY_GRADE[condition_minimum],
+                 condition_minimum,
+                 int(bool(spec.get("grade_is_exact"))),
                  json.dumps(spec.get("config", {})),
                  json.dumps(spec.get("exact_axes", [])),
                  spec["delivery_state"], spec.get("delivery_city"),
@@ -214,7 +275,9 @@ class RFQDesk:
                  _iso(_now() + timedelta(days=quote_days)),
                  int(spec.get("warranty_min_months", 0)), _iso(_now())))
             self._audit("rfq", rfq_id, buyer_org_id, "rfq_created", None, "open")
-            result = {"id": rfq_id, "status": "open"}
+            result = {"id": rfq_id, "status": "open",
+                      "grade_minimum": condition_minimum,
+                      "condition_minimum": condition_minimum}
             self._idem_store(buyer_org_id, idempotency_key, "create_rfq", spec, result)
         return result
 
@@ -223,6 +286,10 @@ class RFQDesk:
         if row is None:
             raise DeskError(404, "rfq not found")
         out = {k: row[k] for k in row.keys()}
+        condition_minimum = _condition_of(
+            row, "condition_minimum", "grade_minimum")
+        out["grade_minimum"] = condition_minimum
+        out["condition_minimum"] = condition_minimum
         if viewer_org_id != row["buyer_org_id"]:
             # Blind market: dealers see the state, never city/street.
             out.pop("delivery_city_private", None)
@@ -259,25 +326,33 @@ class RFQDesk:
         price = quote.get("unit_price_cents")
         if not isinstance(price, int) or price <= 0:
             raise DeskError(422, "unit_price_cents must be a positive integer (cents)")
-        if quote.get("grade_offered") not in GRADES:
-            raise DeskError(422, "grade_offered must be A, B or C")
+        condition = normalize_condition(
+            quote.get("grade_offered", quote.get("condition")))
+        if condition is None:
+            raise DeskError(422, "grade_offered must be NEW, REFURBISHED,"
+                                 " USED or AS_IS (legacy A, B, C, D also"
+                                 " accepted)")
         quote_id = f"q-{uuid.uuid4().hex[:10]}"
         expires = _now() + timedelta(days=float(quote.get("expires_in_days", 2)))
         try:
             with self.db:
                 self.db.execute(
                     "INSERT INTO quotes (id, rfq_id, dealer_org_id, unit_price_cents,"
-                    " shipping_cents, quantity_offered, grade_offered, lead_time_days,"
+                    " shipping_cents, quantity_offered, grade_offered,"
+                    " condition, lead_time_days,"
                     " warranty_months, config_json, expires_at, created_at)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (quote_id, rfq_id, dealer_org_id, price,
                      int(quote.get("shipping_cents", 0)),
                      int(quote.get("quantity_offered", rfq["quantity"])),
-                     quote["grade_offered"], int(quote["lead_time_days"]),
+                     CONDITION_TO_LEGACY_GRADE[condition], condition,
+                     int(quote["lead_time_days"]),
                      int(quote["warranty_months"]),
                      json.dumps(quote.get("config", {})), _iso(expires), _iso(_now())))
                 self._audit("quote", quote_id, dealer_org_id, "quote_submitted", None, "submitted")
-                result = {"id": quote_id, "status": "submitted"}
+                result = {"id": quote_id, "status": "submitted",
+                          "grade_offered": condition,
+                          "condition": condition}
                 self._idem_store(dealer_org_id, idempotency_key, "submit_quote", payload, result)
         except sqlite3.IntegrityError:
             raise DeskError(409, "dealer already has an active quote on this RFQ")
@@ -286,10 +361,13 @@ class RFQDesk:
     def _quote_view(self, rfq: sqlite3.Row, q: sqlite3.Row) -> dict:
         """Normalise a quote to a comparable landed cost and flag compliance."""
         reasons = []
-        if GRADES[q["grade_offered"]] < GRADES[rfq["grade_minimum"]]:
-            reasons.append("grade below minimum")
-        if rfq["grade_is_exact"] and q["grade_offered"] != rfq["grade_minimum"]:
-            reasons.append("grade is not exact")
+        condition = _condition_of(q, "condition", "grade_offered")
+        condition_minimum = _condition_of(
+            rfq, "condition_minimum", "grade_minimum")
+        if CONDITION_RANK[condition] < CONDITION_RANK[condition_minimum]:
+            reasons.append("condition below minimum")
+        if rfq["grade_is_exact"] and condition != condition_minimum:
+            reasons.append("condition is not exact")
         if rfq["max_lead_time_days"] and q["lead_time_days"] > rfq["max_lead_time_days"]:
             reasons.append("lead time exceeds maximum")
         if q["warranty_months"] < rfq["warranty_min_months"]:
@@ -314,7 +392,7 @@ class RFQDesk:
             "unit_price_cents": q["unit_price_cents"],
             "landed_unit_cents": landed_unit,
             "landed_total_cents": landed_unit * rfq["quantity"],
-            "grade_offered": q["grade_offered"],
+            "grade_offered": condition, "condition": condition,
             "lead_time_days": q["lead_time_days"],
             "warranty_months": q["warranty_months"],
             "status": q["status"], "expires_at": q["expires_at"],
@@ -535,16 +613,26 @@ class RFQDesk:
 
     # -- pricing --------------------------------------------------------
     def price_mark(self, gpu_slug: str, asset_type: str = "node",
-                   grade: str = "C") -> dict:
-        """Median settled-trade mark, computed in SQL. Quotes never enter."""
+                   grade: str = "USED") -> dict:
+        """Median settled-trade mark per condition lane, computed in
+        SQL. Quotes never enter. Legacy grades map to canonical."""
+        condition = normalize_condition(grade)
+        if condition is None:
+            raise DeskError(422, "grade must be NEW, REFURBISHED, USED"
+                                 " or AS_IS (legacy A, B, C, D also"
+                                 " accepted)")
         base = (" FROM trades t JOIN rfqs r ON r.id = t.rfq_id"
                 " JOIN quotes q ON q.id = t.accepted_quote_id"
                 " WHERE t.status='settled' AND r.gpu_slug=?"
-                " AND r.asset_type=? AND q.grade_offered=?")
-        params = (gpu_slug, asset_type, grade)
+                " AND r.asset_type=? AND COALESCE(q.condition,"
+                " CASE q.grade_offered WHEN 'A' THEN 'NEW'"
+                " WHEN 'B' THEN 'REFURBISHED' WHEN 'D' THEN 'AS_IS'"
+                " ELSE 'USED' END)=?")
+        params = (gpu_slug, asset_type, condition)
         n = self.db.execute("SELECT COUNT(*) AS n" + base, params).fetchone()["n"]
         if n == 0:
-            return {"gpu_slug": gpu_slug, "asset_type": asset_type, "grade": grade,
+            return {"gpu_slug": gpu_slug, "asset_type": asset_type,
+                    "grade": condition, "condition": condition,
                     "mark_cents": None, "n": 0, "confidence": "no_data",
                     "as_of": _iso(_now())}
         # Median via ordered window: middle row, or mean of two middle rows.
@@ -553,7 +641,8 @@ class RFQDesk:
             " ORDER BY t.unit_price_cents LIMIT ? OFFSET ?",
             (*params, 2 - (n % 2), (n - 1) // 2)).fetchall()
         mark = sum(r["p"] for r in rows) // len(rows)
-        return {"gpu_slug": gpu_slug, "asset_type": asset_type, "grade": grade,
+        return {"gpu_slug": gpu_slug, "asset_type": asset_type,
+                "grade": condition, "condition": condition,
                 "mark_cents": int(mark), "n": n,
                 "confidence": "low" if n < 3 else "normal",
                 "as_of": _iso(_now())}

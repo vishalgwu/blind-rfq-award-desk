@@ -42,16 +42,69 @@ Worker + D1) regardless of what the client sends, and covered by
 `tests/test_worker.mjs`:
 
 - **Blindness.** A dealer/bidder sees only their own quote on an RFQ —
-  never a rival's price, rank, or terms — and only the delivery
+  never a rival's price, identity, or terms (own rank only, after
+  award, among firm compliant bids; indicative/withdrawn/
+  non-compliant unranked) — and only the delivery
   **state**, never city or street (`rfqView`, quote filtering in the
   RFQ detail/list handlers). The RFQ creator sees all quotes on their
-  own RFQ and full delivery. The market role sees cited public data
+  own RFQ and full delivery, but anonymised pre-award ("Quote 1", …;
+  no dealer id/name in quote, audit, activity or notification
+  payloads, watchlist price alerts, webhook deliveries and
+  exposure-limit errors included; anonymised quote ids are opaque
+  `quote-anon-<hash>` aliases (seeded ids encode the dealer) in
+  quote/audit/activity/notification/approval views for
+  creator/approver/losers pre- and post-award, resolved server-side
+  only against that RFQ's quotes on award; own/winner/owner keep
+  the real id; four-eyes approver validation
+  returns one generic error so approver ids cannot be probed to
+  unmask a quote); only the winner is named after award, to trade
+  parties only, and losers stay anonymised. Owner views are exempt.
+  The market role sees cited public data
   and the settled-trade mark only; it cannot view RFQs, quotes, audit,
   activity, ledger, intake, or trade confirmations (403).
-- **Audit redaction.** Winning amounts are stripped from audit detail
-  for anyone who is not a party to the trade (`auditView`), so the
-  audit trail cannot be used to learn a rival's winning price.
-  Activity feeds hide rival `quote_submitted` events.
+- **Audit redaction.** Winning amounts and bidder/winner identity are
+  stripped from audit detail for anyone who is not a party to the
+  trade (`auditView`), and bidder actors are anonymised to their
+  quote label, so the audit trail cannot be used to learn who bid or
+  a rival's winning price. Activity feeds hide rival
+  quote lifecycle events; notifications never carry bidder identity
+  to anyone but that bidder. Trust/risk audit fields (evidence
+  hashes, serials, collar, approver, exposure figures) stay
+  parties-only / creator-only as before — anonymisation is layered
+  on top, not instead.
+- **No aggregate/oracle leaks (red-team cross-verify, 2026-12-26).**
+  Escrow balances and reconciliation amounts are scoped to the
+  caller's own trades (a global escrow total would reveal rival
+  winning totals by subtraction); `/api/health` publishes no global
+  table counts and `/api/audit/verify` no global entry count/head
+  (activity oracles); trade-lifecycle audit events (settlement,
+  dispute, documents, logistics, serials) and trade ids are hidden
+  from non-parties in detail/audit/activity/bootstrap; non-party
+  trade, uninvited RFQ award/deadline, non-approver approval, and
+  feedback on unseen entities all return the same 404 as a
+  nonexistent id; award payloads anonymise counterparty exposure;
+  agents are default-denied on unmapped writes and API keys cannot
+  change policy. Fresh dealer-side re-audit (2026-12-26) also closed
+  two audit-event-existence leaks: four-eyes `award_approval_*` rows
+  are creator/approver-only (the event alone told a rival bidder the
+  creator picked an above-threshold quote), and `intake_confirmed`
+  rows are quote-lifecycle events (creator/quoting dealer only), so
+  rival bidders cannot learn a quote arrived via intake. Fresh owner/market/anon re-audit (2026-12-26) also
+  closed: duplicate KYB application / login-email probing returns an
+  identical generic 201 storing nothing (no contact-email oracle),
+  malformed session cookies are 401 not 500, and schema-bootstrap
+  failures return a generic 503 (raw DB errors stay in server logs).
+  Fresh buyer-side re-audit (2026-12-26) also closed: quote aliases
+  are keyed with a random DB-stored secret (`system_secrets`, never
+  exposed via API), so the public algorithm plus a guessed/seeded
+  quote id cannot recompute an alias and unmask Quote 1/2/3; and
+  feedback on a rival quote resolves by opaque alias only — a
+  guessed real (dealer-encoding) id returns the same 404 as a fake.
+  Regression tests: `tests/test_redteam.mjs` ("RT leak: …") and
+  `tests/test_owner.mjs` ("leak: anon/market surface …"). Residual: sequential audit/notification ids let a
+  participant count hidden events between their own; serial-registry
+  duplicate checks confirm a guessed serial exists on some active
+  trade (anti-counterfeit by design, no party/trade named).
 - **KYB gate (modeled).** Only participants with
   `kyb_status = 'verified'` can act as buyer/dealer; others get 403
   `not_verified`. The status is currently seeded data, not a vendor
@@ -60,7 +113,7 @@ Worker + D1) regardless of what the client sends, and covered by
   (`INSERT … SELECT … WHERE rfq still 'open'`) in one D1 batch with
   accept/reject/status/ledger/audit gated on the trade row existing,
   plus `UNIQUE(trades.rfq_id)`. A simultaneous second award changes
-  nothing and returns 409. Non-compliant quotes (grade, lead time,
+  nothing and returns 409. Non-compliant quotes (condition, lead time,
   warranty, expiry) cannot win (422 with reasons). Award requires
   `binding_ack: true` from the RFQ creator only.
 - **Idempotency.** Quote submission and award accept an

@@ -78,12 +78,19 @@ def parse_rfq_text(text: str) -> dict:
     if m:
         spec["quantity"] = int(m.group(1))
         found["quantity"] = m.group(0).strip()
-    if re.search(r"\bnew\b|\bsealed\b", t):
-        spec["grade_minimum"] = "A"
+    grade_letter = re.search(r"\bgrade\s*[:=]?\s*([abcd])\b", t)
+    if grade_letter:
+        spec["grade_minimum"] = {"a": "NEW", "b": "REFURBISHED",
+                                 "c": "USED", "d": "AS_IS"}[
+                                     grade_letter.group(1)]
+    elif re.search(r"\bas[-_ ]is\b", t):
+        spec["grade_minimum"] = "AS_IS"
     elif re.search(r"\brefurbished\b|\blike[- ]new\b", t):
-        spec["grade_minimum"] = "B"
-    elif re.search(r"\bused\b", t):
-        spec["grade_minimum"] = "C"
+        spec["grade_minimum"] = "REFURBISHED"
+    elif re.search(r"\bused\b|\bpre[- ]owned\b", t):
+        spec["grade_minimum"] = "USED"
+    elif re.search(r"\bnew\b|\bsealed\b", t):
+        spec["grade_minimum"] = "NEW"
     if "grade_minimum" in spec:
         found["grade_minimum"] = spec["grade_minimum"]
 
@@ -119,7 +126,7 @@ QUESTIONS = {
     "gpu_slug": "Which GPU model? (a100-80gb, h100-sxm5, h200-sxm5, b200-sxm6, b300-sxm6)",
     "asset_type": "Asset type: bare card, 8-GPU node, or 72-GPU rack?",
     "quantity": "How many units?",
-    "grade_minimum": "Minimum grade? A=new/sealed, B=refurbished, C=used",
+    "grade_minimum": "Minimum condition? NEW, REFURBISHED, USED or AS_IS",
     "delivery_state": "Delivery state? (dealers see state only, pre-award)",
     "warranty_min_months": "Minimum warranty in months? (0 if none required)",
     "max_lead_time_days": "Maximum lead time in days?",

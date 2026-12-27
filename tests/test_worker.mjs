@@ -109,8 +109,8 @@ test("health + bootstrap: seeded sample, cited data, role filtering", async () =
   const health = await call(env, "GET", "/api/health", buyer);
   assert.equal(health.status, 200);
   assert.equal(health.body.db, true);
-  assert.equal(health.body.counts.participants, 8); // 3 buyers + 5 dealers
-  assert.equal(health.body.counts.market_observations, 38);
+  assert.equal(health.body.counts, undefined); // no activity oracle
+  assert.equal(health.body.ok, true);
   assert.equal(health.body.reconciliation.ok, true);
 
   const boot = await call(env, "GET", "/api/bootstrap", buyer);
@@ -122,13 +122,17 @@ test("health + bootstrap: seeded sample, cited data, role filtering", async () =
   assert.equal(detail.rfq.delivery_city, "Austin");
   assert.equal(detail.rfq.sample, true);
   // Ranked: compliant first by landed cost; cheapest headline flagged last.
-  assert.deepEqual(detail.quotes.map((q) => q.dealer_id),
-    ["dealer-b", "dealer-c", "dealer-a"]);
+  // Anonymised pre-award: Quote N labels (submission order), no identity.
+  assert.deepEqual(detail.quotes.map((q) => q.label),
+    ["Quote 2", "Quote 3", "Quote 1"]);
+  assert.ok(detail.quotes.every((q) => q.anonymised === true &&
+    q.identity_revealed === false && q.dealer_id === undefined &&
+    q.dealer_name === undefined && q.is_own === false));
   const a = detail.quotes[2];
   assert.equal(a.compliant, false);
   assert.equal(a.reasons.length, 2); // lead time + warranty
   assert.equal(detail.quotes[0].landed_total_cents, 85200000);
-  assert.equal(boot.body.market.observations.length, 38);
+  assert.equal(boot.body.market.observations.length, 56);
   assert.ok(boot.body.market.observations.every(
     (o) => o.label === "Real public data" && o.source && o.observed_date));
   assert.deepEqual(boot.body.market.settledMark.n, 0);
@@ -239,9 +243,27 @@ test("award: ack required, non-compliant 422, single winner, ledger", async () =
 
   const detail = await call(env, "GET", RFQ, buyer);
   assert.equal(detail.body.rfq.status, "awarded");
-  assert.deepEqual(
-    Object.fromEntries(detail.body.quotes.map((q) => [q.dealer_id, q.status])),
-    { "dealer-a": "rejected", "dealer-b": "accepted", "dealer-c": "rejected" });
+  // Only the winner is revealed post-award; losers stay anonymised.
+  const byId = Object.fromEntries(
+    detail.body.quotes.map((q) => [q.id, q]));
+  assert.equal(byId["quote-sample-b"].status, "accepted");
+  assert.equal(byId["quote-sample-b"].dealer_id, "dealer-b");
+  assert.ok(byId["quote-sample-b"].dealer_name);
+  assert.equal(byId["quote-sample-b"].identity_revealed, true);
+  // Losers keep only an opaque alias id post-award: the real seeded
+  // ids encode the dealer and must not reach the creator.
+  const losers = detail.body.quotes.filter((q) => q.status === "rejected");
+  assert.equal(losers.length, 2);
+  for (const loser of losers) {
+    assert.match(loser.id, /^quote-anon-[0-9a-f]{16}$/);
+    assert.equal(loser.dealer_id, undefined);
+    assert.equal(loser.dealer_name, undefined);
+    assert.equal(loser.anonymised, true);
+  }
+  assert.ok(!detail.text.includes("quote-sample-a"));
+  assert.ok(!detail.text.includes("quote-sample-c"));
+  assert.equal(detail.body.trade.winner_id, "dealer-b");
+  assert.ok(detail.body.trade.winner_name);
 
   // Losing dealer still cannot learn the winning price, even via audit.
   const loser = await call(env, "GET", RFQ, dealerA);
@@ -268,7 +290,7 @@ test("concurrent awards: exactly one trade", async () => {
   ]);
   assert.deepEqual([r1.status, r2.status].sort(), [200, 409]);
   const health = await call(env, "GET", "/api/health", buyer);
-  assert.equal(health.body.counts.trades, 1);
+  assert.equal(health.body.counts, undefined);
   assert.equal(health.body.reconciliation.ok, true);
 });
 
@@ -281,7 +303,7 @@ test("settlement chain, illegal jump, settled mark n=1, reset", async () => {
     call(env, "POST", `/api/trades/${tradeId}/transition`, { ...who, body: { to } });
 
   assert.equal((await step("settled")).status, 409); // cannot skip
-  assert.equal((await step("payment_secured", dealerA)).status, 403); // not a party
+  assert.equal((await step("payment_secured", dealerA)).status, 404); // non-party = not found
   for (const to of ["payment_secured", "shipped", "delivered"]) {
     const res = await step(to);
     assert.equal(res.status, 200, to);
@@ -315,8 +337,8 @@ test("settlement chain, illegal jump, settled mark n=1, reset", async () => {
     "sample mark suppressed below n=3 per lane");
   assert.equal(mkt.body.sampleSettledMark.suppressed, true);
   assert.equal(mkt.body.sampleSettledMark.lanes[0].lane,
-    "H100 node used");
-  assert.equal(mkt.body.observations.length, 38); // cited kept separate
+    "H100 node USED");
+  assert.equal(mkt.body.observations.length, 56); // cited kept separate
 
   const ledger = await call(env, "GET", "/api/ledger/balances", buyer);
   // Everything settles to zero except the 1% platform fee receivable
@@ -345,7 +367,7 @@ test("settlement chain, illegal jump, settled mark n=1, reset", async () => {
   assert.ok(after.body.quotes.every((q) => q.status === "submitted"));
   const mkt2 = await call(env, "GET", "/api/market");
   assert.equal(mkt2.body.settledMark.n, 0);
-  assert.equal(mkt2.body.observations.length, 38); // cited survive reset
+  assert.equal(mkt2.body.observations.length, 56); // cited survive reset
 });
 
 test("cancel after payment refunds escrow; books stay balanced", async () => {
@@ -384,8 +406,10 @@ test("sell-side: seeded fleet, blind bids, expired bid, creator awards", async (
   assert.equal(creator.body.rfq.side, "sell");
   assert.equal(creator.body.rfq.creator_id, "dealer-a");
   assert.equal(creator.body.rfq.delivery_city, "Dallas");
-  assert.deepEqual(creator.body.quotes.map((q) => q.dealer_id),
-    ["dealer-b", "dealer-d", "dealer-c", "buyer-1"]);
+  // Sell-side creator also sees anonymised bids pre-award.
+  assert.ok(creator.body.quotes.every((q) => q.anonymised === true &&
+    q.dealer_id === undefined && q.dealer_name === undefined &&
+    /^Quote \d+$/.test(q.label)));
   const expired = creator.body.quotes[3];
   assert.equal(expired.compliant, false);
   assert.ok(expired.reasons.includes("expired"));
@@ -577,7 +601,7 @@ test("trade confirmation: parties only, full terms", async () => {
   assert.equal(winner.body.confirmation.terms.delivery_street, undefined);
   // Loser and market cannot.
   assert.equal((await call(env, "GET",
-    `/api/trades/${tradeId}/confirmation`, dealerA)).status, 403);
+    `/api/trades/${tradeId}/confirmation`, dealerA)).status, 404);
   assert.equal((await call(env, "GET",
     `/api/trades/${tradeId}/confirmation`, market)).status, 403);
   assert.equal((await call(env, "GET",
@@ -594,8 +618,8 @@ test("schema is rerunnable (idempotent fresh D1)", async () => {
   const n = db.prepare("SELECT COUNT(*) AS n FROM rfqs").get().n;
   assert.equal(Number(n), 26);
   const health = await call(env, "GET", "/api/health", buyer);
-  assert.equal(health.body.counts.rfqs, 26);
-  assert.equal(health.body.counts.quotes, 88); // 66 + 22 Dealer D/E/A/B
+  assert.equal(health.body.counts, undefined);
+  assert.equal(health.body.ok, true);
 });
 
 // ---------------------------------------------------------- intake tests
@@ -612,7 +636,7 @@ test("intake: messy phone note extracts RFQ fields, missing asked", async () => 
   assert.equal(res.body.extraction.kind, "rfq");
   const f = res.body.extraction.fields;
   assert.equal(f.gpu, "H100"); assert.equal(f.quantity, 4);
-  assert.equal(f.grade, "C"); assert.equal(f.warranty_months, 12);
+  assert.equal(f.grade, "USED"); assert.equal(f.warranty_months, 12);
   assert.equal(f.max_lead_days, 45); assert.equal(f.delivery_state, "TX");
   assert.equal(f.side, "buy"); assert.equal(f.unit_cents, 21300000);
   assert.equal(res.body.guardrails.llm_used, false); // no key: deterministic
@@ -678,7 +702,7 @@ test("intake: CSV inventory with messy headers + duplicate detection", async () 
   assert.equal(res.body.extraction.fields.row_count, 2);
   assert.equal(res.body.extraction.fields.items[1].gpu, "A100");
   assert.equal(res.body.extraction.fields.items[1].unit_cents, 9200000);
-  assert.equal(res.body.extraction.fields.items[0].grade, "C");
+  assert.equal(res.body.extraction.fields.items[0].grade, "USED");
   const dup = await intake(env, dealerA,
     { source_type: "excel_csv", filename: "fleet.csv", content_text: csv });
   assert.equal(dup.body.guardrails.duplicate_of, res.body.intake_id);
@@ -959,7 +983,7 @@ test("agent action log: hash chain verifies, tamper blocked + detected", async (
       lead_days: 20, warranty_months: 12 });
   const verify = await call(env, "GET", "/api/audit/verify", buyer);
   assert.equal(verify.body.ok, true, JSON.stringify(verify.body));
-  assert.ok(verify.body.entries >= 1);
+  assert.equal(verify.body.entries, undefined); // no global count oracle
 
   // Direct UPDATE/DELETE are blocked by triggers.
   assert.throws(() => env.DB._sqlite.prepare(
@@ -1215,11 +1239,20 @@ test("feedback: capture redacts PII, own-only list, stats + calibration", async 
   assert.equal(typeof fb.body.feedback.confidence, "number");
   assert.equal(fb.body.feedback.source_type, "phone_note");
   // Calibration seeds: high-confidence correct + near-threshold wrong.
+  // Creator references a rival quote by its opaque alias only; the
+  // real (dealer-encoding) id is a 404 oracle and must not resolve.
+  const detail = await call(env, "GET", "/api/rfqs/rfq-sample-1", buyer);
+  const aliasB = detail.body.quotes
+    .find((q) => q.unit_cents === 21300000).id;
+  assert.ok(aliasB.startsWith("quote-anon-"));
+  assert.equal((await call(env, "POST", "/api/feedback", { ...buyer,
+    body: { entity_type: "quote", entity_id: "quote-sample-b",
+      verdict: "correct" } })).status, 404);
   for (const [verdict, confidence] of [["correct", 0.97],
                                        ["correct", 0.99],
                                        ["wrong", 0.92]]) {
     const r = await call(env, "POST", "/api/feedback", { ...buyer, body: {
-      entity_type: "quote", entity_id: "quote-sample-b", verdict,
+      entity_type: "quote", entity_id: aliasB, verdict,
       confidence, kind: "quote", source_type: "email" } });
     assert.equal(r.status, 201);
   }
@@ -1540,7 +1573,7 @@ test("core: inspection evidence gate, serials, checklist, parties only", async (
   for (const to of ["payment_secured", "shipped", "delivered"])
     assert.equal((await step(to)).status, 200, to);
   assert.equal((await insp(dealerA, { serials: ["SN-0001"],
-    checklist: checks, result: "pass" })).status, 403);
+    checklist: checks, result: "pass" })).status, 404);
   assert.equal((await insp(market, { serials: ["SN-0001"],
     checklist: checks, result: "pass" })).status, 403);
   // Validation: bad serial, dup serial, pass with failed check.
@@ -1570,7 +1603,7 @@ test("core: inspection evidence gate, serials, checklist, parties only", async (
   assert.equal(list.status, 200);
   assert.equal(list.body.inspections.length, 2);
   assert.equal((await call(env, "GET", `/api/trades/${id}/inspection`,
-    dealerA)).status, 403);
+    dealerA)).status, 404);
   assert.equal((await step("settled")).status, 200);
 });
 
@@ -1586,7 +1619,7 @@ test("core: platform fee journalled, confirmation-only, loser blind", async () =
   assert.equal(conf.body.confirmation.platform_fee.fee_cents, 852000);
   assert.equal(conf.body.confirmation.platform_fee.charged_to, "buyer-1");
   assert.equal((await call(env, "GET", `/api/trades/${id}/confirmation`,
-    dealerA)).status, 403);
+    dealerA)).status, 404);
   // Loser sees no fee/total anywhere: ledger, audit, RFQ detail.
   const loserLedger = await call(env, "GET", "/api/ledger/balances",
     dealerA);
@@ -1676,10 +1709,12 @@ test("core: KYB application -> pending blocked -> approve/reject", async () => {
   const dir = await call(env, "GET", "/api/participants");
   assert.ok(!dir.body.participants.some((p) => p.id === pid));
   assert.ok(!JSON.stringify(dir.body).includes("harbour.example"));
-  // Duplicate + invalid applications.
+  // Duplicate applications get the identical generic 201 (anti-
+  // enumeration: anonymous callers cannot probe contact emails);
+  // nothing new is stored. Invalid applications still 422.
   assert.equal((await call(env, "POST", "/api/participants/apply", {
     body: { org_name: "Harbour Again", type: "dealer", region: "HK",
-      contact_email: "ops@harbour.example" } })).status, 409);
+      contact_email: "ops@harbour.example" } })).status, 201);
   assert.equal((await call(env, "POST", "/api/participants/apply", {
     body: { org_name: "X", type: "dealer", region: "HK",
       contact_email: "not-an-email" } })).status, 422);
@@ -1897,7 +1932,7 @@ test("structured intake: JSON + TOML parsed, invalid flagged", async () => {
   assert.equal(js.status, 201, JSON.stringify(js.body));
   const jf = js.body.extraction.fields;
   assert.equal(jf.gpu, "H100"); assert.equal(jf.quantity, 4);
-  assert.equal(jf.grade, "C"); assert.equal(jf.warranty_months, 12);
+  assert.equal(jf.grade, "USED"); assert.equal(jf.warranty_months, 12);
   assert.equal(jf.max_lead_days, 45);
   assert.equal(jf.unit_cents, 19800000);
   assert.equal(jf.delivery_country, "DE");
@@ -1928,7 +1963,7 @@ test("structured intake: JSON + TOML parsed, invalid flagged", async () => {
       'delivery_region = "Maharashtra"'].join("\n") });
   const tf = toml.body.extraction.fields;
   assert.equal(tf.gpu, "H200"); assert.equal(tf.quantity, 2);
-  assert.equal(tf.grade, "B"); assert.equal(tf.warranty_months, 12);
+  assert.equal(tf.grade, "REFURBISHED"); assert.equal(tf.warranty_months, 12);
   assert.equal(tf.max_lead_days, 30);
   assert.equal(tf.unit_cents, 30000000);
   assert.equal(tf.delivery_country, "IN");
@@ -2020,7 +2055,7 @@ test("YC criticals: per-lane mark, audit leak, notifications, cross-buyer", asyn
     const awardTry = await call(env, "POST", `/api/rfqs/${rfqId}/award`,
       { ...other, body: { quote_id: quote.body.quote.id,
         binding_ack: true } });
-    assert.equal(awardTry.status, 403, "other buyer cannot award");
+    assert.equal(awardTry.status, 404, "other buyer cannot award");
   }
   // Notifications: dealers got rfq_published + quote_deadline; creator did
   // not; market has none; own-only.
@@ -2066,29 +2101,57 @@ test("YC criticals: per-lane mark, audit leak, notifications, cross-buyer", asyn
   // Per-lane mark: settle trades in two lanes via direct observations is
   // covered by shape; here assert no cross-lane headline exists and lanes
   // are keyed gpu+asset_type+condition.
-  // Seed settled observations in two real lanes + one sample lane:
-  // medians must stay per-lane, never blended across GPUs.
-  const ins = env.DB._sqlite.prepare(
-    "INSERT INTO market_observations (kind, source, metric, gpu, " +
-    "configuration, condition, value_cents, unit, observed_date, " +
-    "accessed_date, is_sample, asset_type) VALUES ('settled', ?, " +
-    "'settled_trade', ?, '8-GPU node', 'used', ?, 'usd_per_node', " +
-    "'2026-12-26', '2026-12-26', ?, 'node')");
+  // Seed settlement receipts in two real lanes + one sample lane:
+  // marks must stay per-lane, never blended across GPUs. (Receipts,
+  // not settled observations, are the mark input.)
+  const sql = env.DB._sqlite;
+  const settledAt = new Date().toISOString();
+  let seedN = 0;
+  const seedReceipt = (gpu, v, isSample) => {
+    seedN += 1;
+    const id = "seed" + seedN;
+    sql.prepare(
+      "INSERT INTO rfqs (id, buyer_id, gpu, quantity, grade_minimum, " +
+      "warranty_min_months, max_lead_days, delivery_city, " +
+      "delivery_state, delivery_street, status, is_sample, created_at) " +
+      "VALUES (?, 'buyer-1', ?, 1, 'C', 12, 45, 'Austin', 'TX', " +
+      "'1 Seed Way', 'awarded', ?, ?)").run("rfq-" + id, gpu, isSample,
+        settledAt);
+    sql.prepare(
+      "INSERT INTO quotes (id, rfq_id, dealer_id, unit_cents, grade, " +
+      "lead_days, warranty_months, status, is_sample, created_at) " +
+      "VALUES (?, ?, 'dealer-b', ?, 'C', 30, 12, 'accepted', ?, ?)")
+      .run("quote-" + id, "rfq-" + id, v, isSample, settledAt);
+    sql.prepare(
+      "INSERT INTO trades (id, rfq_id, quote_id, buyer_id, dealer_id, " +
+      "unit_cents, quantity, total_cents, status, created_at, " +
+      "settled_at) VALUES (?, ?, ?, 'buyer-1', 'dealer-b', ?, 1, ?, " +
+      "'settled', ?, ?)").run("trade-" + id, "rfq-" + id,
+        "quote-" + id, v, v, settledAt, settledAt);
+    sql.prepare(
+      "INSERT INTO receipts (id, trade_id, gpu, asset_type, condition, " +
+      "configuration, unit_cents, quantity, total_cents, unit, " +
+      "is_sample, settled_at, issued_at, payload_json, content_hash) " +
+      "VALUES (?, ?, ?, 'node', 'used', '8-GPU node', ?, 1, ?, " +
+      "'usd_per_node', ?, ?, ?, '{}', ?)")
+      .run("rcpt-trade-" + id, "trade-" + id, gpu, v, v, isSample,
+        settledAt, settledAt, "seed-hash-" + id);
+  };
   for (const v of [20000000, 21000000, 22000000])
-    ins.run("t-h100-" + v, "H100", v, 0);
+    seedReceipt("H100", v, 0);
   for (const v of [9000000, 9500000, 10000000])
-    ins.run("t-a100-" + v, "A100", v, 0);
+    seedReceipt("A100", v, 0);
   for (const v of [50000000, 51000000, 52000000])
-    ins.run("t-sample-" + v, "H100", v, 1);
+    seedReceipt("H100", v, 1);
   const mkt = await call(env, "GET", "/api/market");
   const byLane = Object.fromEntries(mkt.body.settledMark.lanes
     .map((l) => [l.lane, l]));
-  assert.equal(byLane["H100 node used"].mark_cents, 21000000);
-  assert.equal(byLane["A100 node used"].mark_cents, 9500000);
+  assert.equal(byLane["H100 node USED"].mark_cents, 21000000);
+  assert.equal(byLane["A100 node USED"].mark_cents, 9500000);
   assert.equal(mkt.body.settledMark.mark_cents, null,
     "no cross-lane headline when multiple lanes publish");
   assert.equal(mkt.body.sampleSettledMark.lanes
-    .find((l) => l.lane === "H100 node used").mark_cents, 51000000,
+    .find((l) => l.lane === "H100 node USED").mark_cents, 51000000,
     "sample lane separate from real H100 lane");
   assert.ok(Array.isArray(mkt.body.settledMark.lanes));
   assert.ok(Array.isArray(mkt.body.sampleSettledMark.lanes));
@@ -2232,4 +2295,562 @@ test("multi-party: 3 buyers + 5 dealers, invited-only visibility", async () => {
   assert.equal(open.status, 201);
   assert.deepEqual(open.body.rfq.invited_dealers,
     ["dealer-a", "dealer-b", "dealer-c", "dealer-d", "dealer-e"]);
+});
+
+test("condition terminology: canonical display, legacy mapping, AS_IS lane",
+  async () => {
+    const env = makeEnv();
+    const base = { gpu: "H100", quantity: 1, warranty_min_months: 0,
+      max_lead_days: 30, delivery_city: "Dallas", delivery_state: "TX",
+      delivery_street: "1 Condition Way" };
+    // Legacy letters and canonical terms both accepted, always
+    // displayed canonically (A=NEW, B=REFURBISHED, C=USED, D=AS_IS).
+    for (const [input, canonical] of [["A", "NEW"], ["B", "REFURBISHED"],
+        ["C", "USED"], ["D", "AS_IS"], ["NEW", "NEW"],
+        ["refurbished", "REFURBISHED"], ["USED", "USED"],
+        ["as-is", "AS_IS"]]) {
+      const r = await call(env, "POST", "/api/rfqs",
+        { ...buyer, body: { ...base, grade_minimum: input } });
+      assert.equal(r.status, 201, input + " " + JSON.stringify(r.body));
+      assert.equal(r.body.rfq.grade_minimum, canonical);
+      assert.equal(r.body.rfq.condition_minimum, canonical);
+    }
+    // condition_minimum alias + invalid term rejected.
+    const alias = await call(env, "POST", "/api/rfqs",
+      { ...buyer, body: { ...base, condition_minimum: "AS_IS" } });
+    assert.equal(alias.status, 201);
+    assert.equal(alias.body.rfq.condition_minimum, "AS_IS");
+    const bad = await call(env, "POST", "/api/rfqs",
+      { ...buyer, body: { ...base, grade_minimum: "E" } });
+    assert.equal(bad.status, 422);
+    assert.equal(bad.body.code, "invalid_grade");
+
+    // AS_IS quote complies with an AS_IS minimum, not with USED.
+    const asIsRfq = alias.body.rfq.id;
+    const asIsQuote = await call(env, "POST",
+      `/api/rfqs/${asIsRfq}/quotes`, { ...dealerA, body: {
+        unit_cents: 10000000, grade: "D", lead_days: 10,
+        warranty_months: 0 } });
+    assert.equal(asIsQuote.status, 201, JSON.stringify(asIsQuote.body));
+    assert.equal(asIsQuote.body.quote.grade, "AS_IS");
+    assert.equal(asIsQuote.body.quote.condition, "AS_IS");
+    assert.equal(asIsQuote.body.quote.compliant, true);
+    const usedRfq = (await call(env, "POST", "/api/rfqs",
+      { ...buyer, body: { ...base, grade_minimum: "USED" } })).body.rfq.id;
+    const lowQuote = await call(env, "POST",
+      `/api/rfqs/${usedRfq}/quotes`, { ...dealerA, body: {
+        unit_cents: 9000000, condition: "AS_IS", lead_days: 10,
+        warranty_months: 0 } });
+    assert.equal(lowQuote.status, 201);
+    assert.equal(lowQuote.body.quote.compliant, false);
+    assert.ok(lowQuote.body.quote.reasons.some((r) =>
+      r.includes("condition AS_IS below minimum USED")),
+      JSON.stringify(lowQuote.body.quote.reasons));
+
+    // Sample board carries the AS_IS lane (rfq-sample-25 + its quote).
+    const sampleRow = env.DB._sqlite.prepare(
+      "SELECT buyer_id, condition_minimum FROM rfqs " +
+      "WHERE id = 'rfq-sample-25'").get();
+    assert.equal(sampleRow.condition_minimum, "AS_IS");
+    const creator = env.DB._sqlite.prepare(
+      "SELECT role FROM participants WHERE id = ?")
+      .get(sampleRow.buyer_id);
+    const sample = await call(env, "GET", "/api/rfqs/rfq-sample-25",
+      { role: creator.role, actor: sampleRow.buyer_id });
+    assert.equal(sample.status, 200, JSON.stringify(sample.body));
+    assert.equal(sample.body.rfq.condition_minimum, "AS_IS");
+    assert.ok(sample.body.quotes.some((q) => q.condition === "AS_IS"),
+      "sample AS_IS quote visible");
+    assert.ok(sample.body.quotes.every((q) =>
+      ["NEW", "REFURBISHED", "USED", "AS_IS"].includes(q.condition)));
+
+    // Mark lanes group legacy/canonical receipt spellings into one
+    // AS_IS lane; cited observations display canonical terms, rental
+    // stays n/a. (The mark reads settlement receipts.)
+    const settledAt = new Date().toISOString();
+    const seedAsIs = (id, condition, unitCents) => {
+      const sql = env.DB._sqlite;
+      sql.prepare(
+        "INSERT INTO rfqs (id, buyer_id, gpu, quantity, grade_minimum, " +
+        "warranty_min_months, max_lead_days, delivery_city, " +
+        "delivery_state, delivery_street, status, is_sample, " +
+        "created_at) VALUES (?, 'buyer-1', 'H100', 1, 'C', 0, 30, " +
+        "'Austin', 'TX', '1 Seed Way', 'awarded', 0, ?)")
+        .run("rfq-" + id, settledAt);
+      sql.prepare(
+        "INSERT INTO quotes (id, rfq_id, dealer_id, unit_cents, grade, " +
+        "lead_days, warranty_months, status, is_sample, created_at) " +
+        "VALUES (?, ?, 'dealer-b', ?, 'C', 30, 0, 'accepted', 0, ?)")
+        .run("quote-" + id, "rfq-" + id, unitCents, settledAt);
+      sql.prepare(
+        "INSERT INTO trades (id, rfq_id, quote_id, buyer_id, " +
+        "dealer_id, unit_cents, quantity, total_cents, status, " +
+        "created_at, settled_at) VALUES (?, ?, ?, 'buyer-1', " +
+        "'dealer-b', ?, 1, ?, 'settled', ?, ?)")
+        .run("trade-" + id, "rfq-" + id, "quote-" + id, unitCents,
+          unitCents, settledAt, settledAt);
+      sql.prepare(
+        "INSERT INTO receipts (id, trade_id, gpu, asset_type, " +
+        "condition, configuration, unit_cents, quantity, " +
+        "total_cents, unit, is_sample, settled_at, issued_at, " +
+        "payload_json, content_hash) VALUES (?, ?, 'H100', 'node', ?, " +
+        "'8-GPU node', ?, 1, ?, 'usd_per_node', 0, ?, ?, '{}', ?)")
+        .run("rcpt-trade-" + id, "trade-" + id, condition, unitCents,
+          unitCents, settledAt, settledAt, "seed-hash-" + id);
+    };
+    seedAsIs("t-asis-1", "as_is", 8000000);
+    seedAsIs("t-asis-2", "AS_IS", 9000000);
+    seedAsIs("t-asis-3", "D", 10000000);
+    const mkt = await call(env, "GET", "/api/market");
+    const asIsLane = mkt.body.settledMark.lanes
+      .find((l) => l.lane === "H100 node AS_IS");
+    assert.ok(asIsLane, JSON.stringify(mkt.body.settledMark.lanes));
+    assert.equal(asIsLane.n, 3);
+    assert.equal(asIsLane.mark_cents, 9000000);
+    assert.ok(mkt.body.observations.every((o) =>
+      ["NEW", "REFURBISHED", "USED", "AS_IS", "n/a"]
+        .includes(o.condition)),
+      JSON.stringify(mkt.body.observations.map((o) => o.condition)));
+
+    // Intake extracts canonical terms incl. AS_IS (text + CSV).
+    const note = await call(env, "POST", "/api/intake", { ...buyer, body: {
+      source_type: "text", intent: "rfq",
+      content_text: "Buy 2 H100 nodes as-is, warranty 0 months, " +
+        "lead 30 days, deliver to Austin, TX" } });
+    assert.equal(note.body.extraction.fields.grade, "AS_IS",
+      JSON.stringify(note.body.extraction.fields));
+    const csv = await call(env, "POST", "/api/intake", { ...buyer, body: {
+      source_type: "csv", intent: "inventory",
+      content_text: "gpu,quantity,condition,unit_price_usd," +
+        "location_state,warranty_months\nH100,2,AS_IS,90000,TX,0\n" +
+        "A100,4,D,50000,VA,0" } });
+    assert.equal(csv.body.extraction.fields.items[0].grade, "AS_IS");
+    assert.equal(csv.body.extraction.fields.items[1].grade, "AS_IS");
+  });
+
+test("condition terminology: lazy columns on pre-migration database",
+  async () => {
+    const env = makeEnv();
+    // Simulate a database created before canonical condition columns.
+    env.DB._sqlite.exec(
+      "ALTER TABLE rfqs DROP COLUMN condition_minimum;" +
+      "ALTER TABLE quotes DROP COLUMN condition;");
+    const boot = await call(env, "GET", "/api/bootstrap", buyer);
+    assert.equal(boot.status, 200, JSON.stringify(boot.body).slice(0, 200));
+    // Columns re-added + backfilled; sample AS_IS lane restored.
+    const row = env.DB._sqlite.prepare(
+      "SELECT condition_minimum FROM rfqs WHERE id = 'rfq-sample-25'")
+      .get();
+    assert.equal(row.condition_minimum, "AS_IS");
+    const legacy = env.DB._sqlite.prepare(
+      "SELECT condition_minimum FROM rfqs WHERE id = 'rfq-sample-1'")
+      .get();
+    assert.equal(legacy.condition_minimum, "USED");
+    // AS_IS writes work on the migrated database.
+    const created = await call(env, "POST", "/api/rfqs", { ...buyer, body: {
+      gpu: "H100", quantity: 1, grade_minimum: "AS_IS",
+      warranty_min_months: 0, max_lead_days: 30,
+      delivery_city: "Dallas", delivery_state: "TX",
+      delivery_street: "1 Condition Way" } });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.rfq.condition_minimum, "AS_IS");
+  });
+test("dealer identity hidden pre-award, winner-only reveal post-award", async () => {
+  const env = makeEnv();
+  const created = await call(env, "POST", "/api/rfqs", { ...buyer, body: {
+    side: "buy", gpu: "H100", quantity: 2, grade_minimum: "B",
+    warranty_min_months: 12, max_lead_days: 45, delivery_city: "Austin",
+    delivery_state: "TX", delivery_street: "1 Private Way",
+    invited_dealers: ["dealer-a", "dealer-b", "dealer-c"] } });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const id = created.body.rfq.id;
+  const quote = (unit) => ({ unit_cents: unit, shipping_cents: 0,
+    grade: "B", lead_days: 20, warranty_months: 12 });
+  // B quotes first (Quote 1), then A (Quote 2), then C (Quote 3).
+  const qb = await call(env, "POST", `/api/rfqs/${id}/quotes`,
+    { ...dealerB, body: quote(21000000) });
+  assert.equal(qb.status, 201);
+  assert.equal(qb.body.quote.label, "Your quote");
+  assert.equal(qb.body.quote.is_own, true);
+  assert.equal(qb.body.quote.dealer_id, "dealer-b"); // own identity to self
+  const qa = await call(env, "POST", `/api/rfqs/${id}/quotes`,
+    { ...dealerA, body: quote(20000000) });
+  const qc = await call(env, "POST", `/api/rfqs/${id}/quotes`,
+    { ...{ role: "dealer", actor: "dealer-c" }, body: quote(22000000) });
+  assert.equal(qa.status, 201); assert.equal(qc.status, 201);
+
+  const stripPool = (d) => { const c = JSON.parse(JSON.stringify(d));
+    if (c.rfq) delete c.rfq.invited_dealers; return JSON.stringify(c); };
+  // Creator detail/list/bootstrap: anonymised quotes + audit actors.
+  // (invited_dealers/participants are the known pool/directory the
+  // creator chose; they carry no quote->dealer linkage.)
+  const detail = await call(env, "GET", `/api/rfqs/${id}`, buyer);
+  assert.deepEqual(detail.body.quotes.map((q) => [q.label, q.unit_cents]),
+    [["Quote 2", 20000000], ["Quote 1", 21000000], ["Quote 3", 22000000]]);
+  assert.ok(detail.body.quotes.every((q) => q.dealer_id === undefined &&
+    q.dealer_name === undefined && q.anonymised === true));
+  const submitted = detail.body.audit
+    .filter((a) => a.event === "quote_submitted");
+  assert.deepEqual(submitted.map((a) => a.actor_label).sort(),
+    ["Quote 1", "Quote 2", "Quote 3"]);
+  assert.ok(submitted.every((a) => a.actor_id === "anonymous" &&
+    a.anonymised_actor === true));
+  for (const raw of [stripPool(detail.body)])
+    for (const leak of ["dealer-a", "dealer-b", "dealer-c",
+        "Dealer A", "Dealer B", "Dealer C"])
+      assert.ok(!raw.includes(leak), leak + " leaked pre-award");
+  const list = await call(env, "GET", "/api/rfqs?limit=100", buyer);
+  const listed = list.body.rfqs.find((d) => d.rfq.id === id);
+  assert.ok(listed.quotes.every((q) => q.dealer_id === undefined));
+  const boot = await call(env, "GET", "/api/bootstrap", buyer);
+  const booted = boot.body.rfqs.find((d) => d.rfq.id === id);
+  assert.ok(booted.quotes.every((q) => q.dealer_id === undefined &&
+    q.dealer_name === undefined));
+  assert.ok(booted.audit.filter((a) => a.event === "quote_submitted")
+    .every((a) => a.actor_id === "anonymous"));
+  const audit = await call(env, "GET", `/api/audit?rfq_id=${id}`, buyer);
+  assert.ok(audit.body.audit.filter((a) => a.event === "quote_submitted")
+    .every((a) => a.actor_id === "anonymous" &&
+      /^Quote \d+$/.test(a.actor_label)));
+  const activity = await call(env, "GET", "/api/activity?limit=200", buyer);
+  const acts = activity.body.activity.filter((a) => a.rfq_id === id &&
+    a.event === "quote_submitted");
+  assert.equal(acts.length, 3);
+  assert.ok(acts.every((a) => a.actor_id === "anonymous"));
+  const notes = await call(env, "GET", "/api/notifications?limit=200", buyer);
+  assert.ok(!JSON.stringify(notes.body.notifications
+    .filter((n) => n.rfq_id === id)).includes("dealer-"));
+  // Dealer still blind: own quote only, no rival identity/price.
+  const dealerView = await call(env, "GET", `/api/rfqs/${id}`, dealerA);
+  assert.equal(dealerView.body.quotes.length, 1);
+  assert.equal(dealerView.body.quotes[0].label, "Your quote");
+  assert.ok(!JSON.stringify(dealerView.body).includes("dealer-b"));
+
+  // Award Quote 1 (dealer-b): winner revealed to parties only.
+  const award = await call(env, "POST", `/api/rfqs/${id}/award`,
+    { ...buyer, body: { quote_id: qb.body.quote.id, binding_ack: true } });
+  assert.equal(award.status, 200, JSON.stringify(award.body));
+  assert.equal(award.body.trade.winner_id, "dealer-b");
+  assert.ok(award.body.trade.winner_name);
+  const after = await call(env, "GET", `/api/rfqs/${id}`, buyer);
+  const winner = after.body.quotes.find((q) => q.id === qb.body.quote.id);
+  assert.equal(winner.dealer_id, "dealer-b");
+  assert.equal(winner.label, "Quote 1");
+  assert.ok(after.body.quotes.filter((q) => q.id !== qb.body.quote.id)
+    .every((q) => q.dealer_id === undefined &&
+      q.dealer_name === undefined && q.anonymised === true),
+    "losers stay anonymised post-award");
+  // Loser learns neither winner identity nor price, anywhere.
+  const loser = await call(env, "GET", `/api/rfqs/${id}`, dealerA);
+  assert.equal(loser.body.trade, null);
+  assert.ok(!JSON.stringify(loser.body).includes("dealer-b"));
+  assert.ok(!JSON.stringify(loser.body).includes("21000000"));
+  const loserNotes = await call(env, "GET",
+    "/api/notifications?limit=200", dealerA);
+  assert.ok(!JSON.stringify(loserNotes.body.notifications
+    .filter((n) => n.rfq_id === id)).includes("dealer-b"));
+  // Winner ships; loser activity/audit must not name the winner.
+  const tradeId = award.body.trade.id;
+  for (const [who, to] of [[buyer, "payment_secured"],
+      [dealerB, "shipped"]]) {
+    const tr = await call(env, "POST", `/api/trades/${tradeId}/transition`,
+      { ...who, body: { to } });
+    assert.equal(tr.status, 200, JSON.stringify(tr.body));
+    assert.equal(tr.body.trade.winner_id, "dealer-b");
+  }
+  const loserAct = await call(env, "GET", "/api/activity?limit=200", dealerA);
+  assert.ok(!JSON.stringify(loserAct.body.activity
+    .filter((a) => a.rfq_id === id)).includes("dealer-b"),
+    "winner leaked to loser via activity");
+  const loserAudit = await call(env, "GET", `/api/audit?rfq_id=${id}`, dealerA);
+  assert.ok(!JSON.stringify(loserAudit.body).includes("dealer-b"));
+  // Confirmation (party): winner named, losing audit actors anonymised.
+  const conf = await call(env, "GET",
+    `/api/trades/${tradeId}/confirmation`, buyer);
+  assert.equal(conf.status, 200);
+  assert.equal(conf.body.confirmation.parties.winner_id, "dealer-b");
+  const confSubmitted = conf.body.confirmation.audit_refs
+    .filter((a) => a.event === "quote_submitted");
+  assert.ok(confSubmitted.some((a) => a.actor_id === "dealer-b"));
+  assert.ok(confSubmitted.filter((a) => a.actor_id !== "dealer-b")
+    .every((a) => a.actor_id === "anonymous"));
+  assert.ok(!JSON.stringify(conf.body).includes("dealer-a"));
+  assert.ok(!JSON.stringify(conf.body).includes("dealer-c"));
+});
+
+test("rank feedback: cover, unranked non-compliant, winner, no leaks", async () => {
+  const env = makeEnv();
+  const dealerD = { role: "dealer", actor: "dealer-d" };
+  // Pre-award: no rank anywhere.
+  const pre = await call(env, "GET", RFQ + "/my-result", dealerC);
+  assert.equal(pre.status, 409);
+  assert.equal(pre.body.code, "not_awarded");
+  assert.equal(pre.body.my_result, null);
+  assert.equal((await call(env, "GET", RFQ, dealerC)).body.my_result, null);
+
+  const award = await call(env, "POST", RFQ + "/award",
+    { ...buyer, body: { quote_id: "quote-sample-b", binding_ack: true } });
+  assert.equal(award.status, 200);
+
+  // Loser C: cover (second) of 2 compliant, 3 bids total. Rank only.
+  const c = await call(env, "GET", RFQ + "/my-result", dealerC);
+  assert.equal(c.status, 200);
+  assert.deepEqual(
+    (({ outcome, rank, of, label, compliant, ranked_bidder_count,
+        total_bidder_count, basis }) =>
+      ({ outcome, rank, of, label, compliant, ranked_bidder_count,
+         total_bidder_count, basis }))(c.body.my_result),
+    { outcome: "lost", rank: 2, of: 2, label: "cover (second)",
+      compliant: true, ranked_bidder_count: 2, total_bidder_count: 3,
+      basis: "landed_cost" });
+  const cRaw = JSON.stringify(c.body);
+  for (const leak of ["dealer-b", "Dealer B", "21300000", "85200000",
+      "dealer-a", "20500000"])
+    assert.ok(!cRaw.includes(leak), "rival leak in my-result: " + leak);
+  // Same feedback embedded in detail + list; detail still own quote only.
+  const cDetail = await call(env, "GET", RFQ, dealerC);
+  assert.equal(cDetail.body.my_result.rank, 2);
+  assert.equal(cDetail.body.quotes.length, 1);
+  assert.equal(cDetail.body.quotes[0].dealer_id, "dealer-c");
+  assert.ok(!JSON.stringify(cDetail.body).includes("21300000"));
+  assert.ok(!JSON.stringify(cDetail.body).includes("dealer-b"));
+  const cList = await call(env, "GET", "/api/rfqs?limit=100", dealerC);
+  assert.equal(cList.body.rfqs.find((d) => d.rfq.id === "rfq-sample-1")
+    .my_result.label, "cover (second)");
+
+  // Loser A: cheapest headline but non-compliant -> unranked + reasons.
+  const a = await call(env, "GET", RFQ + "/my-result", dealerA);
+  assert.equal(a.body.my_result.outcome, "lost");
+  assert.equal(a.body.my_result.rank, null);
+  assert.equal(a.body.my_result.label, "unranked (non-compliant)");
+  assert.equal(a.body.my_result.reasons.length, 2);
+
+  // Winner sees won (and own rank); creator/market/uninvited get none.
+  const b = await call(env, "GET", RFQ + "/my-result", dealerB);
+  assert.equal(b.body.my_result.outcome, "won");
+  assert.equal(b.body.my_result.rank, 1);
+  assert.equal(b.body.my_result.label, "best");
+  assert.equal((await call(env, "GET", RFQ, buyer)).body.my_result, null);
+  const creator = await call(env, "GET", RFQ + "/my-result", buyer);
+  assert.equal(creator.status, 403);
+  assert.equal(creator.body.code, "not_a_bidder");
+  assert.equal((await call(env, "GET", RFQ + "/my-result", market)).status, 403);
+  assert.equal((await call(env, "GET", RFQ + "/my-result", dealerD)).status, 404);
+
+  // Award notifications carry own rank only.
+  const cNotes = await call(env, "GET", "/api/notifications", dealerC);
+  const cAward = cNotes.body.notifications.find(
+    (n) => n.rfq_id === "rfq-sample-1" && n.event_type === "award");
+  assert.equal(cAward.detail.outcome, "awarded");
+  assert.equal(cAward.detail.result, "lost");
+  assert.equal(cAward.detail.rank, 2);
+  assert.equal(cAward.detail.label, "cover (second)");
+  assert.ok(!JSON.stringify(cAward).includes("dealer-b"));
+  const bNotes = await call(env, "GET", "/api/notifications", dealerB);
+  const bAward = bNotes.body.notifications.find(
+    (n) => n.rfq_id === "rfq-sample-1" && n.event_type === "award");
+  assert.equal(bAward.detail.outcome, "won");
+  assert.equal(bAward.detail.rank, 1);
+});
+
+test("rank feedback: landed-total ties, shipping, non-best winner", async () => {
+  const env = makeEnv();
+  const dealerD = { role: "dealer", actor: "dealer-d" };
+  const dealerE = { role: "dealer", actor: "dealer-e" };
+  const created = await call(env, "POST", "/api/rfqs",
+    { ...buyer, body: { gpu: "H200", quantity: 2, grade_minimum: "B",
+      warranty_min_months: 12, max_lead_days: 30, delivery_city: "Dallas",
+      delivery_state: "TX", delivery_street: "9 Private Rd" } });
+  assert.equal(created.status, 201);
+  const id = created.body.rfq.id;
+  const quote = (who, body) =>
+    call(env, "POST", `/api/rfqs/${id}/quotes`, { ...who, body });
+  const terms = { grade: "B", lead_days: 20, warranty_months: 12 };
+  // Landed totals: A 20.0M, C 20.0M (tie), B 20.2M (lower unit, more
+  // shipping), D 21.0M; E non-compliant (lead time).
+  const qa = await quote(dealerA, { unit_cents: 10000000, shipping_cents: 0, ...terms });
+  await quote(dealerB, { unit_cents: 9900000, shipping_cents: 400000, ...terms });
+  await quote(dealerC, { unit_cents: 9950000, shipping_cents: 100000, ...terms });
+  const qd = await quote(dealerD, { unit_cents: 10500000, shipping_cents: 0, ...terms });
+  await quote(dealerE, { unit_cents: 9000000, shipping_cents: 0,
+    grade: "B", lead_days: 90, warranty_months: 12 });
+  assert.equal(qa.status, 201);
+  // Creator may award a non-best compliant bid; ranks stay honest.
+  const award = await call(env, "POST", `/api/rfqs/${id}/award`,
+    { ...buyer, body: { quote_id: qd.body.quote.id, binding_ack: true } });
+  assert.equal(award.status, 200, JSON.stringify(award.body));
+  const mine = async (who) =>
+    (await call(env, "GET", `/api/rfqs/${id}/my-result`, who)).body.my_result;
+  const [ra, rb, rc, rd, re] = await Promise.all(
+    [dealerA, dealerB, dealerC, dealerD, dealerE].map(mine));
+  assert.deepEqual([ra.rank, ra.tied, ra.label, ra.outcome],
+    [1, true, "tied for best", "lost"]);
+  assert.deepEqual([rc.rank, rc.tied], [1, true]);
+  assert.deepEqual([rb.rank, rb.label], [3, "third"]); // tie skips rank 2
+  assert.deepEqual([rd.rank, rd.of, rd.outcome], [4, 4, "won"]);
+  assert.deepEqual([re.rank, re.compliant, re.total_bidder_count],
+    [null, false, 5]);
+  assert.ok(re.reasons.some((r) => r.includes("lead time")));
+});
+
+test("rank feedback: sell side, invited non-bidder, expiry frozen at award", async () => {
+  const env = makeEnv();
+  const dealerD = { role: "dealer", actor: "dealer-d" };
+  const award = await call(env, "POST", SELL + "/award",
+    { ...dealerA, body: { quote_id: "quote-sample-sell-b",
+      binding_ack: true } });
+  assert.equal(award.status, 200);
+  const mine = async (who) =>
+    (await call(env, "GET", SELL + "/my-result", who)).body.my_result;
+  const [rb, rd, rc, rBuyer] = await Promise.all(
+    [dealerB, dealerD, dealerC, buyer].map(mine));
+  assert.deepEqual([rb.outcome, rb.rank, rb.of], ["won", 1, 3]);
+  assert.deepEqual([rd.outcome, rd.rank, rd.label],
+    ["lost", 2, "cover (second)"]);
+  assert.deepEqual([rc.rank, rc.total_bidder_count], [3, 4]);
+  // Expired bid: unranked with reason, even though cheapest.
+  assert.deepEqual([rBuyer.rank, rBuyer.compliant], [null, false]);
+  assert.ok(rBuyer.reasons.includes("expired"));
+  // Creator (Dealer A) gets no bidder rank; invited non-bidder neither.
+  assert.equal((await call(env, "GET", SELL + "/my-result", dealerA)).status, 403);
+  const buyer2 = { role: "buyer", actor: "buyer-2" };
+  const noQuote = await call(env, "GET", SELL + "/my-result", buyer2);
+  assert.equal(noQuote.status, 404);
+  assert.equal(noQuote.body.code, "no_quote");
+  assert.equal((await call(env, "GET", SELL, buyer2)).body.my_result, null);
+
+  // A quote live at award that expires afterwards keeps its rank:
+  // backdate the trade, expire the cover bid after that instant.
+  env.DB._sqlite.prepare(
+    "UPDATE trades SET created_at = '2026-12-21T00:00:00.000Z' " +
+    "WHERE rfq_id = 'rfq-sample-sell-1'").run();
+  env.DB._sqlite.prepare(
+    "UPDATE quotes SET expires_at = '2026-12-22T00:00:00.000Z' " +
+    "WHERE id = 'quote-sample-sell-d'").run();
+  const rdAfter = await mine(dealerD);
+  assert.deepEqual([rdAfter.rank, rdAfter.compliant], [2, true]);
+});
+
+test("rank feedback: withdrawn bid unranked, excluded from pool", async () => {
+  const env = makeEnv();
+  const created = await call(env, "POST", "/api/rfqs", { ...buyer, body: {
+    side: "buy", gpu: "H100", quantity: 1, grade_minimum: "B",
+    warranty_min_months: 12, max_lead_days: 45, delivery_city: "Austin",
+    delivery_state: "TX", delivery_street: "1 Private Way",
+    invited_dealers: ["dealer-a", "dealer-b", "dealer-c"] } });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const id = created.body.rfq.id;
+  const quote = (unit) => ({ unit_cents: unit, shipping_cents: 0,
+    grade: "B", lead_days: 20, warranty_months: 12 });
+  const qa = await call(env, "POST", `/api/rfqs/${id}/quotes`,
+    { ...dealerA, body: quote(19000000) }); // cheapest, then withdraws
+  const qb = await call(env, "POST", `/api/rfqs/${id}/quotes`,
+    { ...dealerB, body: quote(20000000) });
+  await call(env, "POST", `/api/rfqs/${id}/quotes`,
+    { ...dealerC, body: quote(21000000) });
+  const wd = await call(env, "POST",
+    `/api/rfqs/${id}/quotes/${qa.body.quote.id}/withdraw`,
+    { ...dealerA, body: {} });
+  assert.equal(wd.status, 200);
+  assert.equal(wd.body.quote.dealer_id, "dealer-a"); // own identity
+  assert.equal(wd.body.quote.label, "Your quote");
+  const award = await call(env, "POST", `/api/rfqs/${id}/award`,
+    { ...buyer, body: { quote_id: qb.body.quote.id, binding_ack: true } });
+  assert.equal(award.status, 200, JSON.stringify(award.body));
+  const a = await call(env, "GET", `/api/rfqs/${id}/my-result`, dealerA);
+  assert.deepEqual(
+    [a.body.my_result.rank, a.body.my_result.ranked,
+     a.body.my_result.exclusion, a.body.my_result.label,
+     a.body.my_result.ranked_bidder_count,
+     a.body.my_result.total_bidder_count],
+    [null, false, "withdrawn", "unranked (withdrawn)", 2, 3]);
+  assert.ok(!JSON.stringify(a.body).includes("dealer-b"));
+  assert.ok(!JSON.stringify(a.body).includes("20000000"));
+  const c = await call(env, "GET", `/api/rfqs/${id}/my-result`, dealerC);
+  assert.deepEqual([c.body.my_result.rank, c.body.my_result.label],
+    [2, "cover (second)"]); // withdrawn cheapest does not shift rank
+  // Withdrawn bidder opted out: no award notification.
+  const aNotes = await call(env, "GET", "/api/notifications", dealerA);
+  assert.ok(!aNotes.body.notifications.some(
+    (n) => n.rfq_id === id && n.event_type === "award"));
+});
+
+test("anonymised quote alias: no sample id leak, award by alias", async () => {
+  const env = makeEnv();
+  // Legacy rows carrying the real (dealer-encoding) id: audit +
+  // notification read paths must alias them for the creator.
+  env.DB._sqlite.prepare(
+    "INSERT INTO audit_events (rfq_id, entity_type, entity_id, " +
+    "actor_id, event, detail_json, created_at) VALUES " +
+    "('rfq-sample-1','quote','quote-sample-b','dealer-b'," +
+    "'quote_submitted',?,?)")
+    .run(JSON.stringify({ quote_id: "quote-sample-b" }),
+      "2026-12-26T00:00:00.000Z");
+  env.DB._sqlite.prepare(
+    "INSERT INTO notifications (recipient_id, event_type, rfq_id, " +
+    "detail_json, created_at, channel, status) VALUES " +
+    "('buyer-1','price_alert','rfq-sample-1',?,?,'in_app','pending')")
+    .run(JSON.stringify({ quote_id: "quote-sample-b",
+      quote_version_key: "quote-sample-b:v1" }),
+      "2026-12-26T00:00:00.000Z");
+
+  // Creator pre-award: every quote is an opaque alias, in detail,
+  // audit, activity and notifications alike.
+  const detail = await call(env, "GET", RFQ, buyer);
+  assert.equal(detail.status, 200, detail.text);
+  assert.equal(detail.body.quotes.length, 3);
+  for (const q of detail.body.quotes) {
+    assert.match(q.id, /^quote-anon-[0-9a-f]{16}$/);
+    assert.equal(q.anonymised, true);
+    assert.equal(q.dealer_id, undefined);
+  }
+  assert.ok(!detail.text.includes("quote-sample-"), detail.text);
+  const winnerAlias = detail.body.quotes
+    .find((q) => q.unit_cents === 21300000).id;
+  for (const path of ["/api/activity?limit=200",
+      "/api/audit?rfq_id=rfq-sample-1", "/api/notifications?limit=200",
+      "/api/bootstrap", "/api/rfqs?limit=100"]) {
+    const r = await call(env, "GET", path, buyer);
+    assert.equal(r.status, 200, path);
+    for (const real of ['"quote-sample-a"', '"quote-sample-b"',
+        '"quote-sample-c"'])
+      assert.ok(!r.text.includes(real), path + " leaked " + real);
+  }
+  // Own quote and owner view keep the real id.
+  const own = await call(env, "GET", RFQ, dealerB);
+  assert.equal(own.body.quotes[0].id, "quote-sample-b");
+  const login = await call(env, "POST", "/api/auth/login",
+    { body: { email: "owner@awarddesk.example",
+      password: "Owner-Sample-2026!" } });
+  const ownerQuotes = await call(env, "GET",
+    "/api/owner/quotes?limit=300",
+    { headers: { authorization: "Bearer " + login.body.session_token } });
+  assert.ok(ownerQuotes.body.quotes
+    .some((q) => q.id === "quote-sample-b" &&
+      q.dealer_id === "dealer-b"));
+
+  // An alias only resolves on its own RFQ.
+  const cross = await call(env, "POST", "/api/rfqs/rfq-sample-6/award",
+    { ...buyer, body: { quote_id: winnerAlias, binding_ack: true } });
+  assert.equal(cross.status, 404);
+  // Creator awards by alias; trade carries the real winning id.
+  const award = await call(env, "POST", RFQ + "/award",
+    { ...buyer, body: { quote_id: winnerAlias, binding_ack: true } });
+  assert.equal(award.status, 200, award.text);
+  assert.equal(award.body.trade.quote_id, "quote-sample-b");
+  assert.equal(award.body.trade.dealer_id, "dealer-b");
+
+  // Post-award: winner real to creator, losers still aliased, and
+  // loser notifications/activity never carry a sample quote id.
+  const after = await call(env, "GET", RFQ, buyer);
+  assert.ok(after.body.quotes.some((q) => q.id === "quote-sample-b" &&
+    q.identity_revealed));
+  assert.ok(!after.text.includes("quote-sample-a"));
+  assert.ok(!after.text.includes("quote-sample-c"));
+  for (const path of ["/api/activity?limit=200",
+      "/api/notifications?limit=200"]) {
+    const loser = await call(env, "GET", path, dealerA);
+    assert.ok(!loser.text.includes("quote-sample-b"), path);
+    assert.ok(!loser.text.includes("quote-sample-c"), path);
+  }
 });

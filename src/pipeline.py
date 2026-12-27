@@ -18,7 +18,7 @@ import sys
 from datetime import date
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from rfq_desk import CATALOG  # noqa: E402
+from rfq_desk import CATALOG, normalize_condition  # noqa: E402
 
 METRICS = {"reference_value", "median_ask", "rental_median"}
 UNITS = {"usd_per_node", "usd_per_gpu_hour", "usd_per_gpu", "usd_per_rack"}
@@ -40,7 +40,16 @@ def _catalog_slugs() -> set[str]:
 
 
 KNOWN_SLUGS = _catalog_slugs()
-CONDITIONS = {"used", "new", "n/a"}
+# Canonical condition terms; legacy lowercase words (new/used) and
+# letter grades are accepted on input and normalised to canonical.
+# Rental rows keep condition "n/a" (not a hardware condition lane).
+CONDITIONS = {"NEW", "REFURBISHED", "USED", "AS_IS", "n/a"}
+
+
+def canonical_condition(value) -> str | None:
+    if isinstance(value, str) and value.strip().lower() == "n/a":
+        return "n/a"
+    return normalize_condition(value)
 REQUIRED = ["source", "source_url", "metric", "gpu_slug", "configuration",
             "condition", "unit", "observed_date", "accessed_date"]
 MAX_AGE_DAYS = 400  # older than this is stale and rejected, not loaded
@@ -63,7 +72,7 @@ def validate_observation(obs: dict, today: date | None = None) -> list[str]:
         errors.append(f"unknown metric {obs['metric']}")
     if obs["unit"] not in UNITS:
         errors.append(f"unknown unit {obs['unit']}")
-    if obs["condition"] not in CONDITIONS:
+    if canonical_condition(obs["condition"]) is None:
         errors.append(f"unknown condition {obs['condition']}")
     if obs["gpu_slug"] not in KNOWN_SLUGS:
         errors.append(f"unknown gpu_slug {obs['gpu_slug']}")
@@ -136,7 +145,9 @@ def load_observations(db: sqlite3.Connection, observations: list[dict],
                 " value_low_cents, value_high_cents, unit, observed_date,"
                 " accessed_date, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (obs["source"], obs["source_url"], obs["metric"], obs["gpu_slug"],
-                 obs["configuration"], obs["condition"], obs.get("value_cents"),
+                 obs["configuration"],
+                 canonical_condition(obs["condition"]),
+                 obs.get("value_cents"),
                  obs.get("value_low_cents"), obs.get("value_high_cents"),
                  obs["unit"], obs["observed_date"], obs["accessed_date"],
                  obs.get("note", "")))
@@ -157,7 +168,8 @@ def reconciliation_report(db: sqlite3.Connection) -> dict:
         point = r["value_cents"]
         if point is None:
             point = (r["value_low_cents"] + r["value_high_cents"]) // 2
-        groups.setdefault((r["gpu_slug"], r["condition"], r["unit"]), []).append({
+        condition = canonical_condition(r["condition"]) or r["condition"]
+        groups.setdefault((r["gpu_slug"], condition, r["unit"]), []).append({
             "source": r["source"], "metric": r["metric"],
             "point_cents": point, "is_range_midpoint": r["value_cents"] is None,
             "observed_date": r["observed_date"]})

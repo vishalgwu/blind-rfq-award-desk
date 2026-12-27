@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS rfqs (
     gpu_slug                TEXT NOT NULL,
     gpu_count_per_node      INTEGER NOT NULL CHECK (gpu_count_per_node > 0),
     quantity                INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND 1000),
-    grade_minimum           TEXT NOT NULL CHECK (grade_minimum IN ('A','B','C')),
+    grade_minimum           TEXT NOT NULL CHECK (grade_minimum IN ('A','B','C','D','NEW','REFURBISHED','USED','AS_IS')),  -- legacy grade mirror (A=NEW, B=REFURBISHED, C=USED, AS_IS mirrors to 'C' pre-migration)
+    condition_minimum       TEXT CHECK (condition_minimum IS NULL OR condition_minimum IN ('NEW','REFURBISHED','USED','AS_IS')),  -- canonical condition minimum; authoritative when set
     grade_is_exact          INTEGER NOT NULL DEFAULT 0,
     config_json             TEXT NOT NULL DEFAULT '{}',
     exact_axes_json         TEXT NOT NULL DEFAULT '[]',
@@ -42,7 +43,8 @@ CREATE TABLE IF NOT EXISTS quotes (
     unit_price_cents  INTEGER NOT NULL CHECK (unit_price_cents > 0),
     shipping_cents    INTEGER NOT NULL DEFAULT 0 CHECK (shipping_cents >= 0),
     quantity_offered  INTEGER NOT NULL CHECK (quantity_offered > 0),
-    grade_offered     TEXT NOT NULL CHECK (grade_offered IN ('A','B','C')),
+    grade_offered     TEXT NOT NULL CHECK (grade_offered IN ('A','B','C','D','NEW','REFURBISHED','USED','AS_IS')),  -- legacy grade mirror, see rfqs.grade_minimum
+    condition         TEXT CHECK (condition IS NULL OR condition IN ('NEW','REFURBISHED','USED','AS_IS')),  -- canonical condition offered; authoritative when set
     lead_time_days    INTEGER NOT NULL CHECK (lead_time_days >= 0),
     warranty_months   INTEGER NOT NULL CHECK (warranty_months >= 0),
     config_json       TEXT NOT NULL DEFAULT '{}',
@@ -117,7 +119,7 @@ CREATE TABLE IF NOT EXISTS market_observations (
     metric        TEXT NOT NULL,  -- reference_value | median_ask | rental_median
     gpu_slug      TEXT NOT NULL,
     configuration TEXT NOT NULL,
-    condition     TEXT NOT NULL,  -- used | new | n/a
+    condition     TEXT NOT NULL,  -- NEW | REFURBISHED | USED | AS_IS | n/a (rental)
     value_cents   INTEGER,        -- point value, integer cents
     value_low_cents  INTEGER,     -- range low when source gives a range
     value_high_cents INTEGER,     -- range high when source gives a range

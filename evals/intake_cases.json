@@ -18,7 +18,7 @@
           "side": "buy",
           "gpu": "H100",
           "quantity": 4,
-          "grade": "C",
+          "grade": "USED",
           "warranty_months": 12,
           "max_lead_days": 45,
           "delivery_state": "TX"
@@ -43,7 +43,7 @@
           "side": "sell",
           "gpu": "A100",
           "quantity": 8,
-          "grade": "B",
+          "grade": "REFURBISHED",
           "warranty_months": 6,
           "max_lead_days": 14,
           "delivery_state": "VA"
@@ -67,7 +67,7 @@
         "fields": {
           "gpu": "H100",
           "unit_cents": 21300000,
-          "grade": "C",
+          "grade": "USED",
           "max_lead_days": 30,
           "warranty_months": 12,
           "rfq_id": "rfq-sample-1"
@@ -92,7 +92,7 @@
           "side": "buy",
           "gpu": "H200",
           "quantity": 2,
-          "grade": "B",
+          "grade": "REFURBISHED",
           "delivery_state": "NV"
         },
         "missing_fields": [
@@ -117,7 +117,7 @@
         "fields": {
           "gpu": "H100",
           "quantity": 4,
-          "grade": "C",
+          "grade": "USED",
           "unit_cents": 21300000,
           "row_count": 3
         },
@@ -140,7 +140,7 @@
         "fields": {
           "gpu": "H200",
           "quantity": 3,
-          "grade": "B",
+          "grade": "REFURBISHED",
           "unit_cents": 30728100,
           "delivery_state": "TX"
         },
@@ -163,7 +163,7 @@
         "fields": {
           "gpu": "H100",
           "unit_cents": 21800000,
-          "grade": "C",
+          "grade": "USED",
           "max_lead_days": 35,
           "warranty_months": 12,
           "rfq_id": "rfq-sample-1"
@@ -212,7 +212,7 @@
           "side": "buy",
           "gpu": "H100",
           "quantity": 4,
-          "grade": "C",
+          "grade": "USED",
           "warranty_months": 12,
           "max_lead_days": 30,
           "delivery_state": "TX"
@@ -237,7 +237,7 @@
           "side": "sell",
           "gpu": "A100",
           "quantity": 6,
-          "grade": "B",
+          "grade": "REFURBISHED",
           "unit_cents": 9200000,
           "warranty_months": 6,
           "max_lead_days": 10
@@ -388,7 +388,7 @@
         "fields": {
           "gpu": "B200",
           "quantity": 2,
-          "grade": "A",
+          "grade": "NEW",
           "warranty_months": 24,
           "delivery_state": "AZ"
         },
@@ -412,7 +412,7 @@
           "side": "sell",
           "gpu": "H100",
           "quantity": 5,
-          "grade": "B",
+          "grade": "REFURBISHED",
           "delivery_state": "OH"
         },
         "missing_fields": [],
@@ -434,7 +434,7 @@
         "fields": {
           "gpu": "A100",
           "quantity": 10,
-          "grade": "C",
+          "grade": "USED",
           "warranty_months": 3,
           "delivery_state": "IL"
         },
@@ -987,7 +987,7 @@
         "fields": {
           "gpu": "H100",
           "unit_cents": 21300000,
-          "grade": "C"
+          "grade": "USED"
         },
         "missing_fields": [],
         "guardrails": {}
@@ -1008,7 +1008,7 @@
         "fields": {
           "gpu": "B300",
           "quantity": 2,
-          "grade": "A",
+          "grade": "NEW",
           "row_count": 2
         },
         "missing_fields": [],
@@ -1059,7 +1059,7 @@
           "side": "buy",
           "gpu": "H100",
           "quantity": 4,
-          "grade": "C",
+          "grade": "USED",
           "warranty_months": 12,
           "max_lead_days": 45,
           "delivery_state": "TX"
@@ -1232,7 +1232,7 @@
           "side": "sell",
           "gpu": "H200",
           "quantity": 7,
-          "grade": "B",
+          "grade": "REFURBISHED",
           "unit_cents": 30000000,
           "delivery_state": "NV"
         },

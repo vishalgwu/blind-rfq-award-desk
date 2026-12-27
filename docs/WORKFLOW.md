@@ -54,7 +54,7 @@ labelled Sample data everywhere else. Product spec and roadmap:
 | 2.1 | Explicit SQL schema as single source; analytical SQL (median mark, balances, reconciliation, metrics) | `src/schema.sql` | core + pipeline load it; tests pass |
 | 2.2 | Double-entry settlement ledger + escrow reconciliation | `ledger_entries`, `reconcile()` | journals balance; cancel-refund reconciles |
 | 2.3 | Market-data pipeline: validate → idempotent load → disagreement report | `src/pipeline.py`, `src/market_seed.json` | rerun inserts 0; bad batch refused atomically |
-| 2.4 | Concurrency proof: threaded double-award, exactly one trade | `tests/test_hardening.py` | 21 Python tests pass |
+| 2.4 | Concurrency proof: threaded double-award, exactly one trade | `tests/test_hardening.py` | 22 Python tests pass (current suite) |
 | 2.5 | Internal tool: messy text → validated draft, human binds | `src/rfq_cli.py` | no invented fields; submit needs human ack; model adapter is a labelled stub |
 | 2.6 | Monitoring: health, metrics, structured logs, runbook | `src/app.py`, `docs/RUNBOOK.md` | health runs reconciliation |
 | 2.7 | Cited hardware catalog + form-factor/memory validation | `ASSET_CATALOG` in core | validator rejects catalog contradictions |
@@ -63,7 +63,7 @@ labelled Sample data everywhere else. Product spec and roadmap:
 
 | # | Step | Output | Done-check | Status |
 |---|---|---|---|---|
-| 3.1 | Worker API on D1: roles, buy/sell RFQs, blind quotes, atomic award, settlement, ledger, audit redaction, mark, history, participants, activity, confirmation, reset, health | `src/worker.js`, `db/schema.sql`, `wrangler.jsonc` | 47 API tests vs real schema pass | ✅ 2026-12-26 |
+| 3.1 | Worker API on D1: roles, buy/sell RFQs, blind quotes, atomic award, settlement, ledger, audit redaction, mark, history, participants, activity, confirmation, reset, health | `src/worker.js`, `db/schema.sql`, `wrangler.jsonc` | 157 Node tests (all files) vs real schema pass (current suite) | ✅ 2026-12-26 |
 | 3.2 | Enterprise console UI: sidebar nav, dashboard, RFQs, market, activity, participants, settings; award modal; settlement stepper | `web/index.html` | JS check + headless render tests; all flows call `/api/*` | ✅ 2026-12-26 |
 | 3.3 | One-time free D1 setup (create database, paste ID, load schema) | live database | `/api/health` ok with seed counts | ⏳ Owner step, steps in `docs/FULLSTACK.md` |
 | 3.4 | Push + redeploy; verify public link end to end (award, refresh, persistence, blindness from dealer seat) | live product link | fresh fetch logged-out; trade persists | ⏳ After 3.3 |
@@ -121,7 +121,7 @@ sign-up, native mobile apps.
 - Sample scenario stays recognisable: buy RFQ 4 × H100 nodes, Dealer A
   $205k non-compliant, Dealer B $213k best compliant, Dealer C $218k,
   award total $852,000 (85,200,000 cents); sell listing 8 × A100
-  grade B with live bids $92k/$95k and one expired $90k bid.
+  REFURBISHED with live bids $92k/$95k and one expired $90k bid.
 - Sample accounts with role switching are the review surface; real
   auth/KYB is a production gap, documented, not disguised.
 - No account creation or credential entry by an agent: the one-time

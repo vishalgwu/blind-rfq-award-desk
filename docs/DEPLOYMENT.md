@@ -83,11 +83,10 @@ have no unique key, so each extra schema run adds two duplicate
 `scenario_seeded` audit rows. Harmless, but run it once; if re-run,
 expect `audit_events` to grow by 2 per run and nothing else to change.
 
-Seed state after one run (verified 2026-12-26): **4 participants**
-(buyer-1 + dealer-a/b/c, KYB verified), **2 RFQs** (buy Sample
-`rfq-sample-1`, sell Sample `rfq-sample-sell-1`), **6 quotes**,
-**12 cited market observations**, **6 active policies**, 2 audit events,
-0 trades/intake/agents/feedback.
+Seed state after one run: **8 participants** (3 buyers + 5 dealers,
+KYB verified, plus the separate owner account), **26 Sample RFQs**,
+**88 Sample quotes**, **56 cited market observations**,
+**6 active policies**, 28 audit events, 0 trades/intake/agents/feedback.
 
 ### 4. (Optional) Set secrets
 
@@ -189,7 +188,7 @@ both checked against Cloudflare docs in Dec 2026):
 
 | Limit (Free) | Allowance | This product |
 |---|---|---|
-| Worker requests | 100,000/day (account) | API calls only; static assets free + unlimited. Demo/founder traffic is orders of magnitude below. |
+| Worker requests | 100,000/day (account) | API calls only; static assets free + unlimited. Demo traffic is orders of magnitude below. |
 | CPU per request | 10 ms (I/O wait excluded) | **The tightest limit.** Handlers are small SQL + JSON; intake parsing/PDF extraction is the heaviest path. Watch for Error 1102 in logs after launch; if hit, the fix is trimming intake CPU or Workers Paid ($5/mo) — not needed pre-launch, and no card is on file. |
 | Memory | 128 MB/isolate | Worker bundle ~140 KB; PDF intake caps input at 5 MB, inflated streams at 10 MB total. |
 | D1 rows read | 5M/day | Indexed, paginated queries; bootstrap/market are the widest reads. |
@@ -202,9 +201,12 @@ allowance returns errors until 00:00 UTC; it does not bill.
 
 ## What is NOT deployed
 
-Only `src/worker.js` + `web/` ship. `tests/`, `docs/` (including
+Only `src/worker.js` + `web/` (trading site) and `owner/`
+(owner site, same Worker code) ship. `tests/`, `docs/` (including
 gitignored `docs/private/`), `evals/`, `sim/`, `bench/` and the Python
 reference core (`src/*.py`) stay in the private repo as evidence and
 tooling; they are not reachable from the public URL. The Python core is
-the correctness reference; the Worker re-implements the same invariants
-against D1 and is tested against the real schema.
+a subset reference model (RFQ/quote/award/settlement/ledger/mark,
+catalog, pipeline, draft CLI; no auth/owner/trust/risk/workspace/
+intake/agents) and is not deployed; the Worker implements the full
+product against D1 and is tested against the real schema.

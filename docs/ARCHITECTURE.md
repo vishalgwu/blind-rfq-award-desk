@@ -1,6 +1,6 @@
 # Architecture — Blind RFQ Award Desk
 
-One product, two implementations of the same invariants:
+One deployed product, plus a Python reference model of a subset:
 
 1. **Deployed product** — one Cloudflare Worker (`src/worker.js`)
    serving the console UI (`web/index.html`) and a JSON API (`/api/*`)
@@ -8,10 +8,14 @@ One product, two implementations of the same invariants:
    server-side; the server enforces blindness, compliance, award
    atomicity and settlement legality. Contract: `docs/FULLSTACK.md`.
 2. **Python reference core** (`src/rfq_desk.py` + `src/app.py`) —
-   standard library + SQLite, zero installs. Deeper validation
-   (hardware catalog, config axes), data pipeline, internal draft
-   CLI, metrics/runbook surface. It is the correctness proof the
-   Worker mirrors; 21 tests.
+   standard library + SQLite, zero installs. A subset model:
+   RFQ/quote/award/settlement/ledger/mark, hardware-catalog and
+   config-axis validation, data pipeline, internal draft CLI,
+   metrics/runbook surface; 22 tests. It is not deployed and does
+   not implement login/auth, invited-only visibility, rank
+   feedback, intake, agents, owner, trust, risk controls or
+   workspace — the Worker above is the authoritative surface, and
+   where the two differ the Worker wins.
 
 Product spec and roadmap: `docs/PRODUCT.md`. Intake/guardrails are a
 parallel in-progress track (see `docs/PRODUCT.md`); this document
@@ -39,7 +43,7 @@ flowchart LR
   end
   Views -->|"fetch /api/*"| API --> DB
   Views -.-> Assets
-  Desk -. "same invariants, tested" .-> API
+  Desk -. "subset invariants, tested" .-> API
 ```
 
 ## Components
@@ -48,14 +52,14 @@ flowchart LR
 |---|---|---|
 | Console UI | `web/index.html` | Single-file enterprise console: sidebar nav, role switcher, dashboard KPIs/chart, RFQ list/create/detail, blind quote table, award confirmation modal, settlement stepper, market board, activity, participants, settings. No domain decisions client-side beyond display |
 | Worker API | `src/worker.js` | `/api/*` REST API on D1: role enforcement, buy/sell RFQs, blind quotes, landed-cost ranking, compliance, atomic award, settlement, ledger, audit redaction, settled mark, market history, participants, activity, trade confirmation, reset, health reconciliation |
-| D1 schema + seed | `db/schema.sql` | Tables, CHECK/UNIQUE constraints, seeded Sample scenario (buy + sell RFQ) and 12 cited market observations; safe to run twice |
+| D1 schema + seed | `db/schema.sql` | Tables, CHECK/UNIQUE constraints, seeded Sample scenario (26 RFQs, 88 quotes, 8 participants) and 56 cited market observations; safe to run twice |
 | Deploy config | `wrangler.jsonc` | Worker name, assets binding (`./web`), D1 binding `DB`; database ID filled at one-time setup |
 | Domain core | `src/rfq_desk.py` | Reference rules: KYB gating, RFQ + hardware-catalog validation, config-axis compliance, blind quotes, atomic award, settlement machine, double-entry ledger, reconciliation, metrics, audit, SQL settled-only mark, idempotency |
 | Core schema | `src/schema.sql` | Single source loaded by core and pipeline; constraints as second line of defence |
 | Core HTTP API | `src/app.py` | Thin JSON layer; `X-Org-Id` identity stub; `/health` (reconciliation), `/metrics`, `/ledger/balances`; structured JSON log per request; `--demo` walkthrough |
 | Data pipeline | `src/pipeline.py` + `src/market_seed.json` | Cited public market data: validate (schema/range/unit/staleness/duplicates) → idempotent load → cross-source reconciliation flagging disagreement |
 | Internal tool | `src/rfq_cli.py` | Messy text → validated RFQ draft; never invents fields (asks questions); dry-run default; human binding acknowledgement to submit; no award command; optional model adapter interface (shipped adapter is a labelled no-key stub) |
-| Tests | `tests/test_worker.mjs` (16), `tests/test_rfq_desk.py` + `tests/test_hardening.py` (21) | Worker tests run the real Worker + real `db/schema.sql` against an in-memory D1-shaped fake; Python tests cover invariants, threaded concurrency, ledger, pipeline, CLI, catalog |
+| Tests | 157 Node tests across `tests/test_*.mjs` (worker, auth, owner, red-team, catalog, receipts, quote types, trust, risk, workspace); 22 Python tests (`tests/test_rfq_desk.py` + `tests/test_hardening.py`); 52 intake evals | Node tests run the real Worker + real `db/schema.sql` against an in-memory D1-shaped fake: `node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs tests/test_receipts.mjs tests/test_quote_types.mjs tests/test_trust.mjs tests/test_risk.mjs tests/test_workspace.mjs`. Python tests cover invariants, threaded concurrency, ledger, pipeline, CLI, catalog |
 | Fallback host configs | `netlify.toml`, `vercel.json`, `render.yaml`, `web/_headers` | Earlier static-host options, kept for reference; the product route is Worker + D1 (`docs/DEPLOYMENT.md`) |
 
 ## Roles and privacy (enforced server-side)
@@ -66,13 +70,20 @@ requests:
 
 - **Creator** (buyer on a buy RFQ, holder on a sell listing) sees all
   quotes ranked by landed cost, full delivery/pickup address, trades,
-  ledger and audit for their RFQs. Only the creator can award, with a
-  binding acknowledgement. The creator can never bid on their own RFQ.
+  ledger and audit for their RFQs — but quotes are anonymised
+  pre-award ("Quote 1", …; no dealer id/name in quote, audit,
+  activity, notification, watchlist-alert or exposure-error
+  payloads). Only the winner is named after award, to trade parties
+  only; losers stay anonymised. Owner views see all identities.
+  Only the creator can award, with a binding acknowledgement. The
+  creator can never bid on their own RFQ.
 - **Bidder/dealer** sees open RFQs plus those they quoted on, **only
   their own quote**, and delivery **state only** — never city/street,
-  never a rival price, terms or rank. The activity/audit feed applies
-  the same redaction: rival quote events hidden, winning amounts
-  redacted for non-parties.
+  never a rival price, identity or terms. After award they learn
+  only their own rank among firm compliant bids (cover = second;
+  indicative/withdrawn/non-compliant unranked). The activity/audit
+  feed applies the same redaction: rival quote events hidden,
+  winning amounts and identities redacted for non-parties.
 - **Market** sees cited public data and the settled-trade mark. No
   RFQs, quotes, ledger or audit.
 
@@ -83,14 +94,16 @@ the shape; the core adds organisations/KYB status and config JSON.
 
 - `participants` / `organizations` — id, name, role/type, verified
   (KYB) status, joined date. Only verified participants can trade.
-- `rfqs` — creator, `side` (buy/sell), GPU, quantity 1–1000, grade
-  minimum A/B/C, warranty floor, max lead days, delivery state
+- `rfqs` — creator, `side` (buy/sell), GPU, quantity 1–1000, condition
+  minimum NEW/REFURBISHED/USED/AS_IS (legacy A/B/C/D accepted and
+  mapped; canonical `condition_minimum` column authoritative, legacy
+  grade column a mirror), warranty floor, max lead days, delivery state
   (public), city/street (private, creator-only), status
   (open/awarded/cancelled), sample flag. Core adds asset type
   (bare/node/rack), GPU slug, config axes with exact pinning, quote
   and delivery deadlines.
 - `quotes` — one live quote per bidder per RFQ; unit + shipping in
-  **integer cents**; grade, lead days, warranty months, `expires_at`,
+  **integer cents**; condition, lead days, warranty months, `expires_at`,
   status (submitted/accepted/rejected/withdrawn in core), sample flag.
 - `trades` — `UNIQUE(rfq_id)` makes a second trade per RFQ impossible
   at the schema level; winner, payer/payee, landed unit + total cents
@@ -114,7 +127,7 @@ the shape; the core adds organisations/KYB status and config JSON.
 - `landed_unit_cents = unit_cents + floor(shipping_cents / quantity)`
 - `landed_total_cents = landed_unit_cents × rfq.quantity`
 - Non-compliant reasons (any one disqualifies the quote from winning):
-  grade below minimum, lead time over maximum, warranty below floor,
+  condition below minimum, lead time over maximum, warranty below floor,
   quote expired. Core adds: quantity below requested, missing config
   axis, exact-axis mismatch, capacity axis below minimum, catalog
   contradictions (form factor / memory).
@@ -174,7 +187,7 @@ POST /rfqs/{id}/accept-quote        {quote_id, binding_ack: true}
 POST /rfqs/{id}/cancel
 POST /trades/{id}/transition        {to_status, note}
 GET  /trades/{id}/timeline          audit events
-GET  /pricing/mark?gpu_slug=h100-sxm5&asset_type=node&grade=C
+GET  /pricing/mark?gpu_slug=h100-sxm5&asset_type=node&grade=USED
 GET  /health                        liveness + reconciliation (503 if broken)
 GET  /metrics                       counts by state, stuck trades, audit gaps
 GET  /ledger/balances               account balances + reconciliation

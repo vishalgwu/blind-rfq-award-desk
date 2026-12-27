@@ -176,7 +176,7 @@ test("RT award: 10-way race, exactly one winner, books balanced", async () => {
       body: { quote_id: i % 2 ? "quote-sample-b" : "quote-sample-c", binding_ack: true } })));
   assert.equal(rs.filter(r => r.status === 200).length, 1);
   const h = await call(env, "GET", "/api/health", buyer);
-  assert.equal(h.body.counts.trades, 1);
+  assert.equal(h.body.counts, undefined); // no activity oracle
   assert.equal(h.body.reconciliation.ok, true);
 });
 test("RT award: ack must be boolean true, not truthy", async () => {
@@ -268,7 +268,8 @@ test("RT validation: quantity/grade/GPU/terms bypass attempts", async () => {
   for (const patch of [{ quantity: 0 }, { quantity: -5 }, { quantity: 1001 },
       { quantity: 2.5 }, { quantity: "2" }, { quantity: true },
       { gpu: "H100 " }, { gpu: "H100\n" }, { gpu: "MI300" }, { gpu: "" },
-      { grade_minimum: "D" }, { grade_minimum: "a" }, { grade_minimum: "AA" },
+      { grade_minimum: "E" }, { grade_minimum: "a" }, { grade_minimum: "AA" },
+      { grade_minimum: "ASIS" }, { grade_minimum: "NEWISH" },
       { warranty_min_months: -1 }, { warranty_min_months: 1e9 },
       { max_lead_days: -1 }, { max_lead_days: 1e9 },
       { delivery_state: "TEXAS" }, { delivery_state: "XX" },
@@ -512,4 +513,260 @@ test("RT intake: oversize/binary/empty rejected without 500", async (t) => {
     assert.ok(r.status < 500, `-> ${r.status}`);
     if (content.length > 200000) assert.equal(r.status, 413);
   }
+});
+
+// ---------------------------------------------- data-leak cross-verify
+// (2026-12-26) Leaks found by red-team probe and fixed; these tests
+// pin the secure behaviour.
+const buyer2 = { role: "buyer", actor: "buyer-2" };
+test("RT leak: escrow/reconciliation scoped to own trades only", async () => {
+  const env = makeEnv();
+  const tradeId = await awardB(env); // buyer-1/dealer-b $852k
+  assert.equal((await step(env, tradeId, "payment_secured")).status, 200);
+  // Dealer C gets its own $200k escrowed trade with buyer-2.
+  const rfq = await call(env, "POST", "/api/rfqs", { ...buyer2, body: {
+    side: "buy", gpu: "H100", quantity: 1, grade_minimum: "C",
+    warranty_min_months: 12, max_lead_days: 45, delivery_city: "Dallas",
+    delivery_state: "TX", delivery_street: "1 Main St",
+    invited_dealers: ["dealer-c"] } });
+  assert.equal(rfq.status, 201, rfq.text);
+  const rfq2 = rfq.body.rfq.id;
+  assert.equal((await call(env, "POST", `/api/rfqs/${rfq2}/quotes`,
+    { ...C, body: { unit_cents: 20000000, shipping_cents: 0, grade: "C",
+      lead_days: 30, warranty_months: 12 } })).status, 201);
+  const det = await call(env, "GET", `/api/rfqs/${rfq2}`, buyer2);
+  const aw2 = await call(env, "POST", `/api/rfqs/${rfq2}/award`,
+    { ...buyer2, body: { quote_id: det.body.quotes[0].id,
+      binding_ack: true } });
+  assert.equal(aw2.status, 200, aw2.text);
+  assert.equal((await step(env, aw2.body.trade.id,
+    "payment_secured", buyer2)).status, 200);
+  // Global escrow is $1,052k; C must see only its own $200k, never
+  // infer the rival $852k by subtraction.
+  const led = await call(env, "GET", "/api/ledger/balances", C);
+  assert.equal(led.body.balances.escrow_cash, 20000000);
+  assert.equal(led.body.reconciliation.escrow_cents, 20000000);
+  assert.equal(led.body.reconciliation.expected_escrow_cents, 20000000);
+  assert.ok(!led.text.includes("85200000") && !led.text.includes("105200000"));
+  const h = await call(env, "GET", "/api/health", C);
+  assert.equal(h.body.counts, undefined); // no activity oracle
+  assert.equal(h.body.reconciliation.escrow_cents, 20000000);
+});
+test("RT leak: award payload anonymises counterparty exposure", async () => {
+  const env = makeEnv();
+  const r = await call(env, "POST", RFQ + "/award",
+    { ...buyer, body: { quote_id: "quote-sample-b", binding_ack: true } });
+  assert.equal(r.status, 200);
+  const counter = r.body.exposure.find(
+    (e) => e.participant_id !== "buyer-1");
+  assert.equal(counter.participant_id, "anonymous_counterparty");
+  assert.equal(counter.exposure_cents, undefined);
+  assert.equal(counter.limit_cents, undefined);
+  assert.equal(counter.headroom_cents, undefined);
+});
+test("RT leak: feedback is not an ID existence oracle", async () => {
+  const env = makeEnv(); const tradeId = await awardB(env);
+  for (const [entity_type, entity_id] of [["rfq", "rfq-sample-1"],
+      ["trade", tradeId], ["quote", "quote-sample-b"]]) {
+    const r = await call(env, "POST", "/api/feedback", { ...buyer2,
+      body: { entity_type, entity_id, verdict: "correct" } });
+    assert.equal(r.status, 404, `${entity_type} oracle`);
+  }
+  // Own/involved feedback still works.
+  assert.equal((await call(env, "POST", "/api/feedback", { ...buyer,
+    body: { entity_type: "trade", entity_id: tradeId,
+      verdict: "correct" } })).status, 201);
+  assert.equal((await call(env, "POST", "/api/feedback", { ...B,
+    body: { entity_type: "quote", entity_id: "quote-sample-b",
+      verdict: "correct" } })).status, 201);
+});
+test("RT leak: quote alias is keyed, not recomputable from seeded id; " +
+     "creator feedback by guessed real id is 404, by alias 201", async () => {
+  const env = makeEnv();
+  const detail = await call(env, "GET", RFQ, buyer);
+  assert.equal(detail.status, 200);
+  // Old unkeyed deterministic alias for the seeded dealer-B quote.
+  // If the server still used it, the creator could recompute aliases
+  // for quote-sample-a/b/c offline and unmask Quote 1/2/3.
+  const unkeyed = (rfqId, quoteId) => {
+    const s = rfqId + "\0" + quoteId;
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
+      Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
+      Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return "quote-anon-" + (h2 >>> 0).toString(16).padStart(8, "0") +
+      (h1 >>> 0).toString(16).padStart(8, "0");
+  };
+  const aliases = detail.body.quotes.map((q) => q.id);
+  for (const seeded of ["quote-sample-a", "quote-sample-b",
+                        "quote-sample-c"])
+    assert.ok(!aliases.includes(unkeyed("rfq-sample-1", seeded)),
+      `alias for ${seeded} must not be recomputable offline`);
+  // Creator feedback: guessed real rival id 404 (same as fake),
+  // opaque alias from the creator view 201.
+  assert.equal((await call(env, "POST", "/api/feedback", { ...buyer,
+    body: { entity_type: "quote", entity_id: "quote-sample-b",
+      verdict: "correct" } })).status, 404);
+  assert.equal((await call(env, "POST", "/api/feedback", { ...buyer,
+    body: { entity_type: "quote", entity_id: aliases[0],
+      verdict: "correct" } })).status, 201);
+  // Award by keyed alias still binds the intended quote.
+  const winner = detail.body.quotes
+    .find((q) => q.unit_cents === 21300000);
+  const award = await call(env, "POST", RFQ + "/award",
+    { ...buyer, body: { quote_id: winner.id, binding_ack: true } });
+  assert.equal(award.status, 200);
+  assert.equal(award.body.trade.dealer_id, "dealer-b");
+});
+test("RT leak: trade/approval IDs give no existence oracle; loser " +
+     "audit/activity hide trade lifecycle", async () => {
+  const env = makeEnv(); const tradeId = await awardB(env);
+  for (const p of ["confirmation", "documents", "logistics", "serials",
+      "inspection", "receipt"]) {
+    assert.equal((await call(env, "GET",
+      `/api/trades/${tradeId}/${p}`, A)).status, 404, p);
+    assert.equal((await call(env, "GET",
+      `/api/trades/trade-nope/${p}`, A)).status, 404, p + " nope");
+  }
+  assert.equal((await call(env, "POST",
+    "/api/award-approvals/approval-nope/approve",
+    { ...A, body: {} })).status, 404);
+  // Uninvited dealer D: award/deadline on a real RFQ = 404, same as fake.
+  const D = { role: "dealer", actor: "dealer-d" };
+  for (const [path, body] of [[RFQ + "/award",
+      { quote_id: "quote-sample-b", binding_ack: true }],
+      [RFQ + "/deadline",
+      { quote_deadline_at: "2027-01-01T00:00:00.000Z" }]]) {
+    assert.equal((await call(env, "POST", path,
+      { ...D, body })).status, 404, path);
+    assert.equal((await call(env, "POST",
+      path.replace("rfq-sample-1", "rfq-nope"),
+      { ...D, body })).status, 404, path + " fake");
+  }
+  // Freeze the trade; loser must not learn trade id or freeze timing.
+  assert.equal((await call(env, "POST",
+    `/api/trades/${tradeId}/dispute/freeze`,
+    { ...buyer, body: { reason: "quality concern" } })).status, 200);
+  for (const path of ["/api/activity", "/api/audit?rfq_id=rfq-sample-1",
+      RFQ, "/api/bootstrap"]) {
+    const r = await call(env, "GET", path, A);
+    assert.ok(!r.text.includes(tradeId), `${path} leaked trade id`);
+    assert.ok(!r.text.includes("dispute_frozen"),
+      `${path} leaked dispute freeze`);
+    assert.ok(!r.text.includes("quality concern"),
+      `${path} leaked dispute reason`);
+  }
+});
+test("RT leak: agent default-deny, api-key policy, audit verify, " +
+     "scope error echo", async () => {
+  const env = makeEnv({ ADMIN_TOKEN: "probe-admin" });
+  const agent = await call(env, "POST", "/api/agents", { ...buyer,
+    body: { name: "reader", surface: "api", scopes: ["read"] } });
+  assert.equal(agent.status, 201, agent.text);
+  const ah = { "x-agent-uid": agent.body.agent.agent_uid,
+    "x-agent-token": agent.body.agent_token };
+  // Read-only agent cannot create four-eyes approval or watchlist.
+  assert.equal((await call(env, "POST", RFQ + "/award-approvals",
+    { headers: ah, body: { quote_id: "quote-sample-b" } })).status, 403);
+  assert.equal((await call(env, "POST", "/api/watchlists",
+    { headers: ah, body: { gpu: "H100" } })).status, 403);
+  // Audit verify: verdict only, no global count/head oracle.
+  const v = await call(env, "GET", "/api/audit/verify", A);
+  assert.equal(v.body.ok, true);
+  assert.equal(v.body.entries, undefined);
+  assert.equal(v.body.head_hash, undefined);
+  // Unknown scope error must not echo the supplied value.
+  const bad = await call(env, "POST", "/api/agents", { ...buyer,
+    body: { name: "x", surface: "api", scopes: ["ak_secretvalue123"] } });
+  assert.equal(bad.status, 422);
+  assert.ok(!bad.text.includes("ak_secretvalue123"));
+  // Write api-key + admin token still cannot change policy.
+  const key = await call(env, "POST", "/api/api-keys", { ...buyer,
+    body: { name: "writer", scopes: ["write"] } });
+  assert.equal(key.status, 201, key.text);
+  const pol = await call(env, "POST", "/api/policies", {
+    headers: { "x-api-key": key.body.secret,
+      "x-admin-token": "probe-admin" },
+    body: { name: "mark_suppression", rule: { min_n: 3 } } });
+  assert.equal(pol.status, 403, pol.text);
+});
+test("RT leak: four-eyes approval rows hidden from rival bidders", async () => {
+  const env = makeEnv({ FOUR_EYES_AWARD_THRESHOLD_CENTS: "15000000" });
+  const rfq = await call(env, "POST", "/api/rfqs", { ...buyer, body: {
+    gpu: "H100", quantity: 1, grade_minimum: "C",
+    warranty_min_months: 0, max_lead_days: 60, delivery_city: "Austin",
+    delivery_state: "TX", delivery_street: "1 Main St",
+    invited_dealers: ["dealer-a", "dealer-b", "dealer-c"] } });
+  assert.equal(rfq.status, 201, rfq.text);
+  const id = rfq.body.rfq.id;
+  const qB = await call(env, "POST", `/api/rfqs/${id}/quotes`, { ...B,
+    body: { unit_cents: 21000000, shipping_cents: 0, grade: "C",
+      lead_days: 10, warranty_months: 12 } });
+  assert.equal(qB.status, 201, qB.text);
+  // Rival A total is below the threshold: seeing an approval request
+  // would prove the creator picked someone else above it.
+  const qA = await call(env, "POST", `/api/rfqs/${id}/quotes`, { ...A,
+    body: { unit_cents: 14000000, shipping_cents: 0, grade: "C",
+      lead_days: 10, warranty_months: 12 } });
+  assert.equal(qA.status, 201, qA.text);
+  const first = await call(env, "POST", `/api/rfqs/${id}/award`,
+    { ...buyer, body: { quote_id: qB.body.quote.id, binding_ack: true,
+      approver_id: "buyer-2" } });
+  assert.equal(first.status, 409, first.text);
+  const approvalId = first.body.approval.id;
+  for (const path of [`/api/rfqs/${id}`, `/api/audit?rfq_id=${id}`,
+      "/api/activity?limit=200", "/api/bootstrap", "/api/rfqs?limit=100"]) {
+    const r = await call(env, "GET", path, A);
+    assert.ok(!r.text.includes("award_approval"),
+      `${path} leaked approval event to rival`);
+    assert.ok(!r.text.includes(approvalId),
+      `${path} leaked approval id to rival`);
+  }
+  // Creator still sees the approval trail.
+  const own = await call(env, "GET", `/api/audit?rfq_id=${id}`, buyer);
+  assert.ok(own.text.includes("award_approval_requested"));
+});
+test("RT leak: intake-confirmed quote hidden from rival bidders", async () => {
+  const env = makeEnv();
+  const rfq = await call(env, "POST", "/api/rfqs", { ...buyer, body: {
+    gpu: "H100", quantity: 1, grade_minimum: "USED",
+    warranty_min_months: 12, max_lead_days: 45,
+    delivery_city: "Secretville", delivery_state: "TX",
+    delivery_street: "999 Hidden Way",
+    invited_dealers: ["dealer-a", "dealer-b"] } });
+  assert.equal(rfq.status, 201, rfq.text);
+  const id = rfq.body.rfq.id;
+  const qA = await call(env, "POST", `/api/rfqs/${id}/quotes`, { ...A,
+    body: { unit_cents: 19500000, shipping_cents: 0, grade: "USED",
+      lead_days: 30, warranty_months: 12, price_collar_ack: true } });
+  assert.equal(qA.status, 201, qA.text);
+  const intake = await call(env, "POST", "/api/intake", { ...B, body: {
+    source_type: "text", intent: "quote",
+    content_text: `Quote for ${id}: 1 x H100 used, $187,654.32 per ` +
+      "node, 30 day lead, 12 month warranty" } });
+  assert.equal(intake.status, 201, intake.text);
+  const conf = await call(env, "POST",
+    `/api/intake/${intake.body.intake_id}/confirm`, { ...B, body: {
+      kind: "quote", fields: { rfq_id: id, unit_cents: 18765432,
+        shipping_cents: 0, grade: "USED", lead_days: 30,
+        warranty_months: 12, price_collar_ack: true } } });
+  assert.equal(conf.status, 201, conf.text);
+  for (const path of [`/api/rfqs/${id}`, `/api/audit?rfq_id=${id}`,
+      "/api/activity?limit=200", "/api/bootstrap", "/api/rfqs?limit=100"]) {
+    const r = await call(env, "GET", path, A);
+    assert.ok(!r.text.includes("intake_confirmed"),
+      `${path} leaked rival intake quote`);
+    assert.ok(!r.text.includes("18765432"), `${path} leaked rival price`);
+  }
+  // Creator and the quoting dealer still see it.
+  const creator = await call(env, "GET", `/api/audit?rfq_id=${id}`, buyer);
+  assert.ok(creator.text.includes("intake_confirmed"));
+  const self = await call(env, "GET", `/api/audit?rfq_id=${id}`, B);
+  assert.ok(self.text.includes("intake_confirmed"));
 });

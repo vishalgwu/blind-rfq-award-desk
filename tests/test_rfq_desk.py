@@ -99,6 +99,38 @@ class DeskTest(unittest.TestCase):
             self.d.transition_trade(tid, "ops-1", "settled")
         self.assertTrue(self.d.trade_timeline(tid))
 
+    def test_condition_terminology_canonical_and_legacy(self):
+        # Legacy SPEC grade C displays canonically.
+        rfq = self.d.get_rfq(self.rid, "buyer-1")
+        self.assertEqual(rfq["grade_minimum"], "USED")
+        self.assertEqual(rfq["condition_minimum"], "USED")
+        # Every legacy letter + canonical term maps and displays.
+        for given, canonical in [("A", "NEW"), ("B", "REFURBISHED"),
+                                 ("C", "USED"), ("D", "AS_IS"),
+                                 ("AS_IS", "AS_IS"), ("as-is", "AS_IS")]:
+            rid = self.d.create_rfq(
+                "buyer-1", {**SPEC, "grade_minimum": given})["id"]
+            self.assertEqual(
+                self.d.get_rfq(rid, "buyer-1")["condition_minimum"],
+                canonical)
+        with self.assertRaises(DeskError):
+            self.d.create_rfq("buyer-1", {**SPEC, "grade_minimum": "E"})
+        # AS_IS quote: compliant vs AS_IS minimum, not vs USED.
+        as_is = self.d.create_rfq(
+            "buyer-1", {**SPEC, "grade_minimum": "AS_IS"})["id"]
+        self.d.submit_quote(as_is, "dealer-a",
+                            quote(10_000_000, grade="D"))
+        view = self.d.list_quotes(as_is, "buyer-1")[0]
+        self.assertEqual(view["condition"], "AS_IS")
+        self.assertEqual(view["grade_offered"], "AS_IS")
+        self.assertTrue(view["compliant"])
+        self.d.submit_quote(self.rid, "dealer-a",
+                            quote(9_000_000, grade="AS_IS"))
+        low = self.d.list_quotes(self.rid, "buyer-1")[0]
+        self.assertFalse(low["compliant"])
+        self.assertIn("condition below minimum",
+                      low["non_compliant_reasons"])
+
     def test_mark_uses_settled_trades_only(self):
         b = self.d.submit_quote(self.rid, "dealer-b", quote(21_300_000))
         self.d.submit_quote(self.rid, "dealer-a", quote(15_000_000, lead=90, warranty=0))
@@ -106,7 +138,9 @@ class DeskTest(unittest.TestCase):
         for step in ["payment_secured", "shipped", "delivered",
                      "inspection_passed", "settled"]:
             self.d.transition_trade(trade["trade_id"], "ops-1", step)
-        mark = self.d.price_mark("h100-sxm5", "node", "C")
+        mark = self.d.price_mark("h100-sxm5", "node", "C")  # legacy input
+        self.assertEqual(mark["condition"], "USED")
+        self.assertEqual(mark["grade"], "USED")
         self.assertEqual(mark["mark_cents"], 21_300_000)  # $150k quote ignored
         self.assertEqual(mark["n"], 1)
         self.assertEqual(mark["confidence"], "low")

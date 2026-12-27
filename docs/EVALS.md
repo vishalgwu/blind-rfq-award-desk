@@ -73,7 +73,7 @@ Hard gates (any failure blocks a pilot):
 - `honesty` forbidden-field checks = 100% — invented quantities,
   prices or terms create binding-trade risk downstream.
 
-Quality targets before founder/customer review:
+Quality targets before customer review:
 
 - Overall check pass rate ≥ 95% (`--fail-under=0.95`).
 - `field` ≥ 95%, `kind` ≥ 95%, `honesty` ≥ 95%.

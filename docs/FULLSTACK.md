@@ -14,8 +14,11 @@ browser ──► Worker (src/worker.js)
               └─ other   ──► static assets (./web)
 ```
 
-The Python core in `src/rfq_desk.py` remains the reference implementation
-of the same invariants; the Worker re-implements them against D1 so the
+The Python core in `src/rfq_desk.py` is a reference model of a subset
+of the invariants (RFQ/quote/award/settlement/ledger/mark, catalog
+validation, pipeline, draft CLI; not deployed, no auth/owner/trust/
+risk/workspace/intake/agents); the Worker implements the full
+product against D1 so the
 public link is a real, stateful product instead of a browser-only page:
 trades persist across refreshes and visitors, and the server — not the
 client — enforces blindness, single-winner award and settlement order.
@@ -46,10 +49,25 @@ Server-side enforcement, regardless of what the client asks for:
   the invite list itself.
 - **Dealer** sees invited RFQs plus RFQs they quoted on, **only their own
   quote**, and delivery **state only** — never city/street, never a
-  rival's price, terms or rank, including through the audit trail
-  (winning amounts are redacted for losing dealers).
-- **Buyer** sees their own RFQs with all quotes ranked by landed cost,
-  full delivery address, their trades, ledger and audit.
+  rival's price, identity or terms, including through the audit trail
+  (winning amounts are redacted for losing dealers). After award a
+  bidder learns only their **own rank** among firm compliant bids by
+  landed cost (rank 2 = cover/second; ties share a rank;
+  indicative/withdrawn/non-compliant bids are unranked with their own
+  reasons) — never who won or at what price.
+- **Buyer/creator** sees their own RFQs with all quotes ranked by
+  landed cost, full delivery address, their trades, ledger and audit.
+  Quotes are **anonymised pre-award** (`label: "Quote 1"`, …; no
+  `dealer_id`/`dealer_name`; audit actors anonymised to the label).
+  An anonymised quote's `id` is an opaque alias
+  (`quote-anon-<hash>`, deterministic per RFQ), never the real id —
+  seeded Sample ids encode the dealer. The same alias is used in
+  audit/activity entity ids, price-alert notifications/webhooks and
+  four-eyes approval views shown to creator/approver/losers, pre-
+  and post-award. After award only the **winning** bidder's
+  identity (and real quote id) is revealed, to the trade parties
+  only; losing bidders stay anonymised/aliased. Own quotes and the
+  owner (`/api/owner/*`) keep the real id at all times.
 - **Market** sees cited public data and the settled-trade price mark.
   No RFQs, no quotes, no ledger, no audit.
 
@@ -68,14 +86,15 @@ Every RFQ has a `side`. The `buyer_id` column is the RFQ **creator**
   creator. Trades expose `payer_id`/`payee_id` so the direction is
   never ambiguous.
 - The creator can never bid on their own RFQ, sees all bids ranked by
-  landed cost, and is the only actor who sees delivery/pickup
+  landed cost (anonymised Quote N pre-award; winner only named
+  post-award), and is the only actor who sees delivery/pickup
   city+street. Bidders see only their own bid and state only, on
-  either side. Exactly-one-winner, settlement chain, ledger and audit
+  either side, plus their own rank after award. Exactly-one-winner, settlement chain, ledger and audit
   redaction work identically on both sides.
 
 Intake submissions are cleared on reset.
 Seeded Sample scenario: buy RFQ (4× H100, Dealer B best compliant) and
-sell RFQ (Dealer A offers 8× A100 grade B; Dealer B $92k/node and
+sell RFQ (Dealer A offers 8× A100 REFURBISHED; Dealer B $92k/node and
 Dealer C $95k/node live bids; a $90k bid expired 2026-12-20 and is
 non-compliant with reason `expired`).
 
@@ -84,6 +103,29 @@ non-compliant with reason `expired`).
 All money is integer cents; totals are derived server-side.
 Errors are JSON `{error, code}` with a proper HTTP status
 (400/401/403/404/409/422/503).
+
+**Condition terminology.** Conditions are canonical terms, best to
+worst: `NEW` > `REFURBISHED` > `USED` > `AS_IS`. The API and UI only
+ever display these terms (`grade_minimum`/`grade` fields carry the
+canonical value, mirrored as `condition_minimum`/`condition`).
+Legacy letter grades are accepted on every input path — RFQ/quote
+bodies, intake text/CSV/JSON/TOML, Python core — and mapped:
+`A`=`NEW`, `B`=`REFURBISHED`, `C`=`USED`, `D`=`AS_IS` (lowercase and
+`as-is` spellings also accepted). `AS_IS` is its own lane everywhere:
+catalog condition axis, RFQ minimum, quote validation/compliance,
+settled-mark lane, market history. An `AS_IS` quote complies only
+with an `AS_IS` minimum. Storage is lazy-migrated: canonical
+`condition_minimum`/`condition` columns are added additively at
+bootstrap and backfilled from the legacy letters (NULLs only); the
+legacy grade columns remain as a mirror (`AS_IS` mirrors to `C`, the
+closest legacy lane, because pre-`AS_IS` databases CHECK grades to
+`A`/`B`/`C` and a table rebuild is not safe to run lazily on D1;
+fresh schemas widen the CHECK). Reads fall back to mapping the
+legacy letter, so pre-migration rows display canonically. Market
+observations group legacy spellings (`used`, `D`) into the canonical
+lane; rental rows keep condition `n/a`. One labelled Sample
+request/quote pair (`rfq-sample-25`) carries `AS_IS` so the lane is
+visible on the board.
 
 | Endpoint | Who | Notes |
 |---|---|---|
@@ -95,16 +137,25 @@ Errors are JSON `{error, code}` with a proper HTTP status
 | `POST /api/rfqs` | buyer (buy) / any verified (sell) | `{side?, gpu?, catalog_sku?, asset_type?, ram_gb_min?, nic_gbps?, cooling?, quote_deadline_at?, quantity, grade_minimum, warranty_min_months, max_lead_days, delivery_city, delivery_state?, delivery_country?, delivery_region?, delivery_street}` → 201. Delivery: `delivery_country` ISO2 (default `US`) + `delivery_region` text; US requires USPS `delivery_state`, non-US requires region and returns `delivery_state: null` (Frankfurt DE is Germany, never Delaware). Dealers/bidders see country + region/state only; city/street creator-only pre-award, all countries. `catalog_sku` (slug from `src/catalog.json`, bare/node/rack incl. AMD/Intel) derives gpu+asset_type; contradictions 422, never remapped. gpu-only stays backward compatible (asset_type defaults `node`). Config axes validated: ram 0–8192, nic ∈ 25/50/100/200/400/800/1600, cooling air/liquid_direct/liquid_rear_door/hybrid. `quote_deadline_at` defaults created+48h |
 | `GET /api/dealer/inbox?limit=` | buyer/dealer | open RFQs the actor can still bid on, soonest quote deadline first: `{inbox:[{rfq, time_remaining_seconds, own_quote, can_bid}]}`. Blind: own quote only, no rival quotes/counts/prices, delivery state only |
 | `POST /api/rfqs/:id/deadline` | RFQ creator | `{quote_deadline_at}` extension only (later than current, future, ≤30d), audited `rfq_deadline_extended`. Quotes after the deadline → 409 `quote_deadline_passed` |
-| `GET /api/rfqs/:id` | buyer/dealer | `{rfq, quotes, trade, audit}` role-filtered |
-| `POST /api/rfqs/:id/quotes` | dealer (buy) / any non-creator (sell) | `{unit_cents, shipping_cents, grade, lead_days, warranty_months, expires_at?}` → 201; one live quote per bidder per RFQ (409); `Idempotency-Key` replay returns the original |
-| `POST /api/rfqs/:id/award` | RFQ creator | `{quote_id, binding_ack:true}`. Missing ack 400, non-compliant/expired quote 422 with `reasons[]`, second award 409. `Idempotency-Key` supported |
+| `GET /api/rfqs/:id` | buyer/dealer | `{rfq, quotes, trade, audit, my_result}` role-filtered; `my_result` is the caller's own post-award rank feedback (null pre-award / creator / non-bidder) |
+| `GET /api/rfqs/:id/my-result` | bidder | `{my_result:{rfq_id, outcome:won\|lost, rank, of, label, tied, ranked, exclusion, quote_type, compliant, reasons[], ranked_bidder_count, total_bidder_count, basis:"landed_cost", awarded_at}}`; rank is among **firm compliant** bids by exact landed total, `of` = ranked count; indicative/withdrawn/non-compliant → `rank:null`, `ranked:false` + exclusion/reasons. Pre-award 409 `not_awarded`, creator 403 `not_a_bidder`, invited non-bidder 404 `no_quote`, uninvited/market 404/403. Award notifications carry the same rank fields |
+| `POST /api/rfqs/:id/quotes` | dealer (buy) / any non-creator (sell) | `{unit_cents, shipping_cents, condition (legacy `grade` accepted), lead_days, warranty_months, expires_at?, quote_type?}` → 201; `quote_type` is `firm` (default, awardable) or `indicative` (labelled price indication, never awardable as-is; invalid value 422 `invalid_quote_type`). One live quote per bidder per RFQ (409); resubmitting after a withdraw reactivates the same row with `version` + 1. Quote view carries `quote_type`, `indicative`, `awardable`, `version`, `withdrawn_at`; `compliant` is terms-only (condition/lead/warranty/expiry). `Idempotency-Key` replay returns the original |
+| `POST /api/rfqs/:id/quotes/:quoteId/withdraw` | quote owner only (others 404) | Pre-award only: live quote → `status: withdrawn` + `withdrawn_at`, audited `quote_withdrawn` (no price; rival-blind). Awarding a withdrawn quote → 409 `quote_not_live`; withdrawing after award → 409 `rfq_closed`. `Idempotency-Key` supported |
+| `POST /api/rfqs/:id/quotes/:quoteId/convert-to-firm` | quote owner only (others 404) | Indicative → firm, `version` + 1, audited `quote_converted_to_firm`; already firm → 409 `already_firm`; after the quote deadline → 409 `quote_deadline_passed`. One-way: firm → indicative is withdraw + resubmit. `Idempotency-Key` supported |
+| `POST /api/rfqs/:id/award` | RFQ creator | `{quote_id, binding_ack:true}` where `quote_id` is the opaque `quote-anon-<hash>` alias from the anonymised view (resolved server-side against that RFQ's quotes only; another RFQ's alias 404s) or the real id for own/winner/back-compat. Missing ack 400, indicative quote 422 `indicative_not_awardable`, withdrawn quote 409 `quote_not_live`, non-compliant/expired firm quote 422 with `reasons[]`, second award 409. Only live firm losers become `rejected`; indicative/withdrawn keep their status. `Idempotency-Key` supported |
 | `POST /api/trades/:id/transition` | trade parties | `{to, inspection?}` along confirmed → payment_secured → shipped → delivered → inspection_passed → settled, with inspection_failed / disputed / cancelled branches; illegal jump 409 with `legal_next`. `inspection_passed` requires recorded pass evidence (422 `inspection_evidence_required`) or inline `inspection` evidence in the same request |
 | `POST /api/trades/:id/inspection` · `GET …/inspection` | trade parties only | `{serials[], checklist{power_on,burn_in,memory_test,network}, result:pass\|fail, notes?}` → 201. Serials format-validated, unique within record and across trade; pass requires all checks true, fail requires ≥1 false; notes PII-redacted. Delivered trades only (409 earlier) |
 | `GET /api/trades/:id/confirmation` | trade parties only | JSON trade confirmation: parties (payer/payee/creator/winner), asset (asset_type/catalog_sku/config), unit/total cents, `platform_fee{bps,fee_cents,charged_to}`, terms, status, audit refs. Stub document, not a legal contract |
-| `POST /api/participants/apply` | anyone (no account) | `{org_name, type:buyer\|dealer, region, contact_email}` → 201 pending participant. Pending/rejected fail auth 403 `not_verified`: cannot bid/award/create agents. Duplicate live application 409. Contact email operator-only, audit-redacted, never in directory |
+| `GET/POST /api/trades/:id/documents` · `POST …/documents/:docId/sign` | trade parties only | Document vault stub: `{doc_type:contract\|insurance\|logistics\|other, title, content_hash\|content_text, storage_ref?}` — metadata + SHA-256 hash only, no file bytes stored. Sign is contract-only e-sign audit stub (`{intent_ack:true}`), not a legal signature. See docs/TRUST.md |
+| `GET/POST /api/trades/:id/logistics` | trade parties only | Carrier/tracking/ETA + insurance provider/policy/coverage/evidence document (insurance doc in same vault). Party-recorded, not verified with carrier/insurer. Also inline as `{to:"shipped", logistics:{…}}` |
+| `POST /api/trades/:id/dispute/freeze` · `…/dispute/resolve` | parties freeze; operator/owner resolve only | While frozen every settlement transition 409 `dispute_frozen`, `legal_next:[]`. Resolve clears freeze only, moves no money |
+| `GET/POST /api/trades/:id/serials` | trade parties only | Global serial registry: one active trade per serial across all trades (409 `duplicate_serial_global`, other trade never named). Inspection serials register automatically |
+| `POST /api/participants/apply` | anyone (no account) | `{org_name, type:buyer\|dealer, region, contact_email}` → 201 pending participant. Pending/rejected fail auth 403 `not_verified`: cannot bid/award/create agents. Duplicate live application (or an email with a login) returns the identical generic 201 and stores nothing — anonymous callers cannot enumerate contact emails. Contact email operator-only, audit-redacted, never in directory |
 | `GET /api/participants/applications` | operator (`x-admin-token`) | pending/rejected applications incl. contact email |
 | `POST /api/participants/:id/approve` · `…/reject` | operator (`x-admin-token`) | KYB decision on a pending application; audited; double decision 409 |
-| `GET /api/market` | anyone | `{observations, settledMark}` — cited real data labelled, mark from settled trades only |
+| `GET /api/market` | anyone | `{observations, settledMark, sampleSettledMark}` — cited real data labelled; mark from settlement receipts only (see below), Sample receipts in their own mark, never in the real one |
+| `GET /api/trades/:id/receipt` | trade parties only | `{receipt, chain}` — chain head receipt plus superseded history; `receipt: null` before settlement |
+| `POST /api/trades/:id/receipt/correction` | operator (`x-admin-token`) | `{unit_cents, quantity?, reason}` → 201 correction receipt superseding the head; original immutable. Stub: no approval workflow yet, parties can never correct their own trade |
 | `GET /api/market/history?gpu=` | anyone | chart series `[{date, sku, gpu, condition, mark_cents, n, source_type: real\|sample-settled, label}]` — cited node values grouped by date/SKU (median) plus settled-trade points, never mixed |
 | `GET /api/audit?rfq_id=` | buyer/dealer | append-only audit for one RFQ (amounts redacted for losing dealers) |
 | `GET /api/ledger/balances` | buyer/dealer | caller's own account balances only (+ escrow for trade parties) + reconciliation; rivals never see winning amounts |
@@ -119,12 +170,24 @@ Errors are JSON `{error, code}` with a proper HTTP status
 | `GET /api/review-queue` | buyer/dealer | own `needs_review` intakes + agent actions pending human review |
 | `POST /api/reset` | operator only | reseeds the Sample scenario; requires header `x-admin-token` matching the `ADMIN_TOKEN` Worker secret — unset secret = reset disabled (403); cited real observations are kept |
 
-Quote view: `id, rfq_id, dealer_id, dealer_name, unit_cents,
-shipping_cents, landed_unit_cents, landed_total_cents, grade, lead_days,
-warranty_months, compliant, reasons[], status, sample, created_at,
-expires_at, expired`.
-Landed unit = `unit_cents + floor(shipping_cents / quantity)`.
-Compliance: grade at or above the RFQ minimum (A > B > C), lead time
+Quote view: `id, rfq_id, label, anonymised, identity_revealed, is_own,
+unit_cents, shipping_cents, landed_unit_cents, landed_total_cents,
+landed_remainder_cents, grade, condition, lead_days,
+warranty_months, compliant, reasons[], status, quote_type, indicative,
+awardable, version, withdrawn_at, price_collar, sample, created_at,
+expires_at, expired`, plus `dealer_id, dealer_name` **only** when
+identity is revealed (own quote, winning quote shown to a trade party
+after award, or owner view); otherwise `id` is the opaque
+`quote-anon-<hash>` alias, which the creator passes back as
+`quote_id` to award / request four-eyes approval. Trade view adds `winner_id, winner_name`
+for parties/owner. Audit rows carry `actor_id` (`"anonymous"` for a
+hidden bidder), `actor_label` (e.g. `"Quote 2"`) and
+`anonymised_actor`.
+Landed total = `unit_cents * quantity + shipping_cents` (exact);
+landed unit is that total divided by quantity, rounded to the
+nearest cent, with `landed_remainder_cents` disclosing the residue.
+Compliance: condition at or above the RFQ minimum
+(NEW > REFURBISHED > USED > AS_IS), lead time
 within the cap, warranty at or above the floor, and not expired
 (`expires_at` in the past adds reason `expired` and blocks award).
 Every error is `{error, code}` with a stable machine-readable code.
@@ -166,10 +229,27 @@ Every error is `{error, code}` with a stable machine-readable code.
   `buyer_refund_payable:*`). `/api/health` reconciles in SQL: journals
   balance, escrow equals paid-but-unsettled trade totals, every trade
   has audit, every award has a trade.
-- **Settled-only price mark.** Settling inserts one anonymised
-  observation (landed unit price, GPU, condition — no counterparty).
-  The mark is the median of those, with `n` and confidence shown.
-  Quotes and cited reference data never enter it.
+- **Receipts + settled-only price mark.** Settling issues one
+  immutable receipt per trade in the same batch as the ledger/audit
+  writes (`receipts` table; UPDATE/DELETE abort via triggers;
+  `content_hash` is SHA-256 over the canonical JSON payload, stored
+  alongside so it can be recomputed). A correction is a new receipt
+  superseding the chain head — never an edit — and the mark reads
+  heads only. Trades settled before receipts existed are backfilled
+  deterministically on cold start. Settling also inserts one
+  anonymised observation (landed unit price, GPU, condition — no
+  counterparty) for history/back-compat. The mark per lane
+  (GPU + asset type + condition) is the **quantity-weighted median**
+  (lower weighted quantile) of receipt unit prices over a rolling
+  **90-day** window, published with `n`, `total_quantity`, `unit`
+  (`usd_per_gpu` / `usd_per_node` / `usd_per_rack`), weighted
+  Q1/Q3, `iqr_cents`, min/max and `range_cents`. Below n=3 receipts
+  in a lane the value and dispersion are suppressed (n and unit
+  still publish). Sample receipts never enter the real mark.
+  Quotes and cited reference data never enter it. The
+  `/api/market` shape is backward compatible: existing
+  `settledMark`/`sampleSettledMark` fields keep their names and
+  meaning; window/method/dispersion fields are additive.
 - **Idempotency.** Quote submission and award accept an
   `Idempotency-Key`; replaying returns the stored response, reusing a
   key with a different payload conflicts (409).
@@ -186,7 +266,10 @@ cancel-refund reconciliation, sell-side award economics, quote expiry,
 participants, filters/pagination, blind activity feed, market history,
 trade confirmation access, schema rerunnability, and intake guardrails
 (phone note, PII/injection email, CSV inventory + duplicates, PDF-text
-quote + price sanity, confirm paths, mocked LLM merge/fallback), agent identity + hash-chain audit, feedback/policy, hardcoded PDF reader, latency/index proofs, deadline/inbox, inspection gate, platform fee, catalog wiring, KYB onboarding. 47 tests (plus 34 red-team and 6 catalog).
+quote + price sanity, confirm paths, mocked LLM merge/fallback), agent identity + hash-chain audit, feedback/policy, hardcoded PDF reader, latency/index proofs, deadline/inbox, inspection gate, platform fee, catalog wiring, KYB onboarding. The full Node suite is 155 tests across all
+`tests/test_*.mjs` files (worker, auth, owner, red-team, catalog,
+receipts, quote types, trust, risk, workspace), plus 22 Python
+tests and 52/52 intake evals.
 
 ## One-time free Cloudflare D1 setup
 
@@ -214,7 +297,7 @@ still loads.
    Deployments**, retry the latest deployment.
 7. Verify: open `https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev/api/health`
    — it should return `"ok": true, "db": true` with counts
-   (4 participants, 2 RFQs, 6 quotes, 12 cited observations). Then open
+   (8 participants, 26 RFQs, 88 quotes, 56 cited observations). Then open
    the home page, pick Buyer, award Dealer B, refresh — the trade is
    still there, because it now lives in D1.
 

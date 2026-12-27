@@ -25,7 +25,7 @@ def demo() -> None:
     d.seed_demo()
     rfq = d.create_rfq("buyer-1", {
         "asset_type": "node", "gpu_slug": "h100-sxm5", "gpu_count_per_node": 8,
-        "quantity": 4, "grade_minimum": "C", "warranty_min_months": 12,
+        "quantity": 4, "grade_minimum": "USED", "warranty_min_months": 12,
         "max_lead_time_days": 45, "delivery_state": "TX",
         "delivery_city": "Dallas", "delivery_street": "1 Example Way",
         "config": {"system_memory_gb": 2048, "nic_speed_gbps": 400},
@@ -34,13 +34,13 @@ def demo() -> None:
     rid = rfq["id"]
     cfg = {"system_memory_gb": 2048, "nic_speed_gbps": 400}
     d.submit_quote(rid, "dealer-a", {"unit_price_cents": 20_500_000,
-                   "grade_offered": "C", "lead_time_days": 90,
+                   "grade_offered": "USED", "lead_time_days": 90,
                    "warranty_months": 0, "config": cfg})
     b = d.submit_quote(rid, "dealer-b", {"unit_price_cents": 21_300_000,
-                       "grade_offered": "C", "lead_time_days": 30,
+                       "grade_offered": "USED", "lead_time_days": 30,
                        "warranty_months": 12, "config": cfg})
     d.submit_quote(rid, "dealer-c", {"unit_price_cents": 21_800_000,
-                   "grade_offered": "B", "lead_time_days": 20,
+                   "grade_offered": "REFURBISHED", "lead_time_days": 20,
                    "warranty_months": 12, "config": cfg})
     print("Buyer comparison (landed cost, compliant first):")
     for q in d.list_quotes(rid, "buyer-1"):
@@ -52,7 +52,7 @@ def demo() -> None:
     for step in ["payment_secured", "shipped", "delivered",
                  "inspection_passed", "settled"]:
         print(" ", d.transition_trade(trade["trade_id"], "ops-1", step))
-    print("H100 used node mark:", d.price_mark("h100-sxm5", "node", "C"))
+    print("H100 USED node mark:", d.price_mark("h100-sxm5", "node", "USED"))
     print("Ledger balances:", d.ledger_balances())
     print("Reconciliation:", d.reconcile()["checks"], "ok =", d.reconcile()["ok"])
     print("Metrics:", {k: d.metrics()[k] for k in
@@ -110,7 +110,7 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and parts == ["pricing", "mark"]:
                 return 200, desk.price_mark(query.get("gpu_slug", "h100-sxm5"),
                                             query.get("asset_type", "node"),
-                                            query.get("grade", "C"))
+                                            query.get("grade", "USED"))
             return 404, {"error": "not found"}
         except DeskError as e:
             return e.status, {"error": e.message}

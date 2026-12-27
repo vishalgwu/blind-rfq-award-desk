@@ -65,8 +65,10 @@ redacted extracted text, exactly like every other source.
 4. **Deterministic extraction** — GPU catalog (A100/H100/H200/B200/B300;
    AMD Instinct / Intel Gaudi / TPU / RTX detected as out-of-catalog,
    never silently mapped), quantity, money parsing to integer cents
-   (`$213k`, `$213,000`, `$0.34m`, bare CSV dollars), grade
-   (A/B/C plus new/refurbished/used), warranty months, lead days,
+   (`$213k`, `$213,000`, `$0.34m`, bare CSV dollars), condition
+   (canonical NEW/REFURBISHED/USED/AS_IS; legacy A/B/C/D and
+   new/refurbished/used/as-is spellings map onto them), warranty
+   months, lead days,
    buy/sell cues, delivery location, RFQ id, and CSV/Excel-CSV header
    mapping with messy-header synonyms (`Model`, `Qty`, `Unit Price`,
    `Condition`, …), quoted cells, tab/semicolon/comma delimiters.

@@ -22,6 +22,11 @@
     "CONFIDENCE_AUTO_THRESHOLD": "0.95",
     "CONFIDENCE_REVIEW_FLOOR": "0.90",
     "SESSION_TTL_HOURS": "12",
+    // Risk controls (docs/RISK_CONTROLS.md); values = code defaults.
+    "PRICE_COLLAR_HIGH_MULTIPLIER": "3",
+    "PRICE_COLLAR_LOW_MULTIPLIER": "0.2",
+    "PARTICIPANT_EXPOSURE_LIMIT_CENTS": "5000000000",
+    "FOUR_EYES_AWARD_THRESHOLD_CENTS": "1000000000",
     // Test-only header impersonation. MUST stay "0" in production:
     // buyers/dealers log in with email+password (see README).
     "AUTH_ALLOW_HEADER_ACTORS": "0"

@@ -25,7 +25,8 @@ per GPU (pinned exact — 400 vs 800 Gbps is a different cluster), NIC
 count, NVMe storage, cooling (pinned exact — liquid-only assets cannot
 deploy to air-only facilities), host CPU (recorded; x86 vs Grace
 changes the software stack), form factor (pinned exact; SXM/OAM/PCIe
-are not interchangeable), warranty months, lead days, condition grade.
+are not interchangeable), warranty months, lead days, condition
+(NEW / REFURBISHED / USED / AS_IS).
 A quote that does not state a pinned axis is non-comparable, not
 assumed compliant.
 
@@ -38,7 +39,7 @@ One row per observation, never a blended number:
 | Field | Rule |
 |---|---|
 | `sku` | Catalog SKU; bare/node/rack never mixed |
-| `condition` | `new` / `refurbished` / `used`, mapped from grade A/B/C; marks computed per condition, never across |
+| `condition` | Canonical `NEW` / `REFURBISHED` / `USED` / `AS_IS` (legacy A/B/C/D and lowercase spellings map onto these); marks computed per condition lane, never across |
 | `metric` | `settled_trade` / `firm_quote` / `median_ask` / `reference_value` / `rental_median` — different metrics, different series, never averaged together |
 | `value_cents` (+ optional low/high) | Integer cents; ranges stored as ranges, no silent midpoint |
 | `unit` | `usd_per_node` / `usd_per_gpu` / `usd_per_rack` / `usd_per_gpu_hour` |
@@ -77,7 +78,9 @@ One row per observation, never a blended number:
 
 ## Reconciliation with existing data files
 
-`src/market_seed.json` (12 observations) and `docs/DATA_SOURCES.md`
+`src/market_seed.json` (19-observation catalog-GPU subset for the
+Python pipeline; the full 56 cited observations live in
+`db/schema.sql`) and `docs/DATA_SOURCES.md`
 were read against this design. Consistent: integer cents, source +
 accessed date on every row, ranges kept as ranges, rental separated
 from hardware, no per-GPU division, observation counts not claimed.

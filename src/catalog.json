@@ -74,15 +74,16 @@
     },
     {
       "key": "condition_grade",
-      "label": "Condition grade",
+      "label": "Condition",
       "type": "enum",
       "values": [
-        "A_new_sealed",
-        "B_refurbished",
-        "C_used_tested"
+        "NEW",
+        "REFURBISHED",
+        "USED",
+        "AS_IS"
       ],
       "comparability": "pinned_minimum",
-      "note": "Never mix grades in one price mark."
+      "note": "Canonical condition terms, best to worst: NEW > REFURBISHED > USED > AS_IS. Legacy grades map A=NEW, B=REFURBISHED, C=USED, D=AS_IS. Never mix conditions in one price mark."
     }
   ],
   "skus": [

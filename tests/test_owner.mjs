@@ -97,12 +97,16 @@ test("owner: login role owner, not a participant, sees whole company",
     assert.equal(ov.body.kpis.participants, 8);
     assert.equal(ov.body.kpis.buyers, 3);
     assert.equal(ov.body.kpis.dealers, 5);
-    assert.equal(ov.body.kpis.cited_observations, 38);
+    assert.equal(ov.body.kpis.cited_observations, 56);
     assert.equal(ov.body.reconciliation.ok, true);
     // Owner sees rival quotes + invite lists + full delivery.
     const quotes = await call(env, "GET", "/api/owner/quotes?limit=500",
       { headers: owner.headers });
     assert.equal(quotes.body.quotes.length, 88);
+    // Owner sees all dealer identities even pre-award.
+    assert.ok(quotes.body.quotes.every((q) => q.dealer_id &&
+      q.dealer_name && q.identity_revealed === true &&
+      q.anonymised === false));
     const rfqs = await call(env, "GET", "/api/owner/rfqs?limit=500",
       { headers: owner.headers });
     const sample1 = rfqs.body.rfqs.find((r) => r.id === "rfq-sample-1");
@@ -112,7 +116,7 @@ test("owner: login role owner, not a participant, sees whole company",
     assert.ok(sample1.delivery_street);
     const market = await call(env, "GET", "/api/owner/market",
       { headers: owner.headers });
-    assert.equal(market.body.cited_count, 38);
+    assert.equal(market.body.cited_count, 56);
     const health = await call(env, "GET", "/api/owner/health",
       { headers: owner.headers });
     assert.equal(health.body.config.header_actors_allowed, false);
@@ -221,4 +225,60 @@ test("owner: migration seeds owner tables on pre-owner database",
     const boot = await call(env, "GET", "/api/bootstrap",
       { headers: buyer.headers });
     assert.equal(boot.body.rfqs.length, 10);
+  });
+
+test("leak: anon/market surface, malformed cookie, apply enumeration",
+  async () => {
+    const env = makeEnv({ ADMIN_TOKEN: "adm-marker",
+      OPENAI_API_KEY: "sk-marker" });
+    // Malformed session cookie is no session (401), never a 500.
+    const bad = await call(env, "GET", "/api/owner/overview",
+      { headers: { cookie: "rfq_session=%" } });
+    assert.equal(bad.status, 401);
+    // Public/market payloads carry no private markers or secrets,
+    // with or without spoofed role headers.
+    for (const headers of [{}, { "x-role": "owner",
+        "x-actor": "owner-1" }, { "x-role": "dealer",
+        "x-actor": "dealer-a" }]) {
+      for (const path of ["/api/health", "/api/risk/status",
+          "/api/market", "/api/market/history", "/api/participants",
+          "/api/bootstrap"]) {
+        const r = await call(env, "GET", path, { headers });
+        assert.equal(r.status, 200, path);
+        const text = JSON.stringify(r.body);
+        for (const marker of ["adm-marker", "sk-marker",
+            "password_hash", "token_hash", "secret_hash",
+            "1200 Sample Industrial", "contact_email"])
+          assert.ok(!text.includes(marker), path + " leaked " + marker);
+      }
+      // Health/risk disclose no global activity counts to anon.
+      const health = await call(env, "GET", "/api/health", { headers });
+      assert.deepEqual(Object.keys(health.body).sort(),
+        ["db", "halt_reason", "ok", "trading_halted", "version"]);
+    }
+    // Duplicate application / login-email application: identical
+    // generic 201, nothing stored (no contact-email oracle).
+    const before = env.DB._sqlite.prepare(
+      "SELECT COUNT(*) AS n FROM participants").get().n;
+    for (const email of ["buyer1@northwind.example",
+        "owner@awarddesk.example"]) {
+      const r = await call(env, "POST", "/api/participants/apply",
+        { body: { org_name: "Probe Co", type: "buyer",
+          region: "Texas", contact_email: email } });
+      assert.equal(r.status, 201, email);
+      assert.equal(r.body.application.kyb_status, "pending");
+    }
+    const first = await call(env, "POST", "/api/participants/apply",
+      { body: { org_name: "Fresh Co", type: "dealer",
+        region: "Texas", contact_email: "ops@fresh.example" } });
+    assert.equal(first.status, 201);
+    const dup = await call(env, "POST", "/api/participants/apply",
+      { body: { org_name: "Fresh Again", type: "dealer",
+        region: "Texas", contact_email: "ops@fresh.example" } });
+    assert.equal(dup.status, 201);
+    assert.notEqual(dup.body.application.participant_id,
+      first.body.application.participant_id);
+    const after = env.DB._sqlite.prepare(
+      "SELECT COUNT(*) AS n FROM participants").get().n;
+    assert.equal(after, before + 1); // only the fresh application
   });

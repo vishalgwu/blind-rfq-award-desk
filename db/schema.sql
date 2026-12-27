@@ -95,7 +95,8 @@ CREATE TABLE IF NOT EXISTS rfqs (
     invited_dealers     TEXT NOT NULL DEFAULT '[]',  -- JSON array of invited bidder participant ids; uninvited bidders get no information about the RFQ at all
     gpu                 TEXT NOT NULL CHECK (gpu IN ('A100','H100','H200','B200','B300','MI300X','MI325X','MI355X','GAUDI3')),
     quantity            INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND 1000),
-    grade_minimum       TEXT NOT NULL CHECK (grade_minimum IN ('A','B','C')),
+    grade_minimum       TEXT NOT NULL CHECK (grade_minimum IN ('A','B','C','D','NEW','REFURBISHED','USED','AS_IS')),  -- legacy grade mirror (A=NEW, B=REFURBISHED, C=USED, AS_IS mirrors to 'C' on pre-AS_IS databases)
+    condition_minimum   TEXT CHECK (condition_minimum IS NULL OR condition_minimum IN ('NEW','REFURBISHED','USED','AS_IS')),  -- canonical condition minimum; authoritative when set
     warranty_min_months INTEGER NOT NULL DEFAULT 0 CHECK (warranty_min_months BETWEEN 0 AND 120),
     max_lead_days       INTEGER NOT NULL CHECK (max_lead_days BETWEEN 0 AND 730),
     delivery_city       TEXT NOT NULL CHECK (length(delivery_city) <= 100),  -- creator-only; never sent to dealers/bidders
@@ -125,15 +126,30 @@ CREATE TABLE IF NOT EXISTS quotes (
     dealer_id      TEXT NOT NULL REFERENCES participants(id),
     unit_cents     INTEGER NOT NULL CHECK (unit_cents BETWEEN 1 AND 1000000000000),
     shipping_cents INTEGER NOT NULL DEFAULT 0 CHECK (shipping_cents BETWEEN 0 AND 1000000000000),
-    grade          TEXT NOT NULL CHECK (grade IN ('A','B','C')),
+    grade          TEXT NOT NULL CHECK (grade IN ('A','B','C','D','NEW','REFURBISHED','USED','AS_IS')),  -- legacy grade mirror, see rfqs.grade_minimum
+    condition      TEXT CHECK (condition IS NULL OR condition IN ('NEW','REFURBISHED','USED','AS_IS')),  -- canonical condition offered; authoritative when set
     lead_days      INTEGER NOT NULL CHECK (lead_days BETWEEN 0 AND 730),
     warranty_months INTEGER NOT NULL CHECK (warranty_months BETWEEN 0 AND 120),
     status         TEXT NOT NULL DEFAULT 'submitted'
-                   CHECK (status IN ('submitted','accepted','rejected','expired')),
+                   CHECK (status IN ('submitted','accepted','rejected',
+                                     'expired','withdrawn')),
     is_sample      INTEGER NOT NULL DEFAULT 0,
     created_at     TEXT NOT NULL,
     expires_at     TEXT,  -- optional; past expiry = non-compliant 'expired'
-    UNIQUE (rfq_id, dealer_id)  -- one live quote per bidder per RFQ
+    -- firm = awardable/binding on acceptance (default). indicative =
+    -- labelled price indication only: never awardable until the bidder
+    -- converts it to firm. version bumps on withdraw->resubmit and on
+    -- indicative->firm conversion. withdrawn_at set while withdrawn.
+    quote_type     TEXT NOT NULL DEFAULT 'firm'
+                   CHECK (quote_type IN ('firm','indicative')),
+    version        INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+    withdrawn_at   TEXT,
+    collar_status  TEXT CHECK (collar_status IS NULL OR collar_status IN
+                     ('within','above','below','no_reference')),
+    collar_reference_cents INTEGER,  -- cited median at submission
+    collar_ratio   REAL,             -- landed unit / cited median
+    collar_confirmed INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (rfq_id, dealer_id)  -- one quote row per bidder per RFQ
 );
 CREATE INDEX IF NOT EXISTS idx_quotes_rfq ON quotes(rfq_id);
 
@@ -153,7 +169,27 @@ CREATE TABLE IF NOT EXISTS trades (
     created_at   TEXT NOT NULL,
     settled_at   TEXT,
     platform_fee_bps   INTEGER NOT NULL DEFAULT 0 CHECK (platform_fee_bps BETWEEN 0 AND 1000),
-    platform_fee_cents INTEGER NOT NULL DEFAULT 0 CHECK (platform_fee_cents >= 0)
+    platform_fee_cents INTEGER NOT NULL DEFAULT 0 CHECK (platform_fee_cents >= 0),
+    -- Dispute freeze: while 1, every settlement transition is blocked
+    -- for the parties; only an operator/owner resolve clears it.
+    dispute_frozen     INTEGER NOT NULL DEFAULT 0 CHECK (dispute_frozen IN (0,1)),
+    dispute_reason     TEXT,
+    dispute_frozen_at  TEXT,
+    dispute_frozen_by  TEXT,
+    dispute_resolved_at TEXT,
+    dispute_resolved_by TEXT,
+    dispute_resolution_note TEXT,
+    -- Logistics + insurance evidence (parties/owner only via the API).
+    carrier            TEXT,
+    tracking_number    TEXT,
+    eta_at             TEXT,
+    logistics_updated_at TEXT,
+    logistics_updated_by TEXT,
+    insurance_provider TEXT,
+    insurance_policy_ref TEXT,
+    insurance_coverage_cents INTEGER CHECK (insurance_coverage_cents IS NULL
+                                     OR insurance_coverage_cents >= 0),
+    insurance_evidence_document_id TEXT
 );
 
 -- Inspection evidence: serial manifest + checklist recorded by a trade
@@ -170,6 +206,170 @@ CREATE TABLE IF NOT EXISTS trade_inspections (
 );
 CREATE INDEX IF NOT EXISTS idx_inspections_trade
   ON trade_inspections(trade_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_trades_buyer_status
+  ON trades(buyer_id, status);
+CREATE INDEX IF NOT EXISTS idx_trades_dealer_status
+  ON trades(dealer_id, status);
+
+-- Risk controls (docs/RISK_CONTROLS.md). Singleton kill switch: when
+-- trading_halted = 1 the Worker rejects new RFQs, quotes and awards
+-- (reads and settlement of existing trades continue). Owner toggles
+-- it; every toggle is written to audit_events.
+CREATE TABLE IF NOT EXISTS risk_controls (
+    id             TEXT PRIMARY KEY CHECK (id = 'global'),
+    trading_halted INTEGER NOT NULL DEFAULT 0
+                   CHECK (trading_halted IN (0,1)),
+    halt_reason    TEXT NOT NULL DEFAULT '',
+    updated_by     TEXT,
+    updated_at     TEXT
+);
+INSERT OR IGNORE INTO risk_controls (id, trading_halted) VALUES ('global', 0);
+
+-- Optional per-participant exposure override (owner-set). No row =
+-- env/default limit applies to that participant.
+CREATE TABLE IF NOT EXISTS participant_exposure_limits (
+    participant_id TEXT PRIMARY KEY REFERENCES participants(id),
+    exposure_limit_cents INTEGER NOT NULL
+      CHECK (exposure_limit_cents > 0),
+    updated_by TEXT,
+    updated_at TEXT
+);
+
+-- Four-eyes approval for large awards: an award whose landed total is
+-- above the configured threshold needs one approved row here before
+-- the trade can bind. The approver is a designated verified
+-- participant (never the RFQ creator or the winning bidder) or, when
+-- approver_id IS NULL, the company owner. Approval is single-use:
+-- awarding consumes it (status 'consumed', trade_id stamped).
+CREATE TABLE IF NOT EXISTS award_approvals (
+    id              TEXT PRIMARY KEY,
+    rfq_id          TEXT NOT NULL REFERENCES rfqs(id),
+    quote_id        TEXT NOT NULL REFERENCES quotes(id),
+    requested_by    TEXT NOT NULL REFERENCES participants(id),
+    approver_id     TEXT REFERENCES participants(id),  -- NULL = owner queue
+    total_cents     INTEGER NOT NULL CHECK (total_cents > 0),
+    threshold_cents INTEGER NOT NULL CHECK (threshold_cents > 0),
+    status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN
+                      ('pending','approved','rejected','expired','consumed')),
+    decided_by      TEXT,  -- participant id or 'owner-1'
+    decided_at      TEXT,
+    trade_id        TEXT REFERENCES trades(id),
+    created_at      TEXT NOT NULL,
+    expires_at      TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_award_approvals_pending
+  ON award_approvals(rfq_id, quote_id) WHERE status = 'pending';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_award_approvals_approved
+  ON award_approvals(rfq_id, quote_id) WHERE status = 'approved';
+CREATE INDEX IF NOT EXISTS idx_award_approvals_approver
+  ON award_approvals(approver_id, status);
+CREATE INDEX IF NOT EXISTS idx_award_approvals_rfq
+  ON award_approvals(rfq_id, status);
+
+-- Settlement receipts: one immutable receipt per settled trade, issued in
+-- the same batch that flips the trade to 'settled'. content_hash is the
+-- SHA-256 of the canonical JSON payload (payload_json, hash excluded).
+-- A correction never edits a receipt: it is a new receipt_kind='correction'
+-- row superseding the current head (linear chain, one successor each);
+-- the settled mark reads the chain head per trade. UPDATE/DELETE abort.
+CREATE TABLE IF NOT EXISTS receipts (
+    id                    TEXT PRIMARY KEY,
+    trade_id              TEXT NOT NULL REFERENCES trades(id),
+    receipt_kind          TEXT NOT NULL DEFAULT 'settlement'
+                          CHECK (receipt_kind IN ('settlement','correction')),
+    supersedes_receipt_id TEXT REFERENCES receipts(id),
+    correction_reason     TEXT,
+    gpu                   TEXT NOT NULL,
+    asset_type            TEXT NOT NULL DEFAULT 'node'
+                          CHECK (asset_type IN ('bare','node','rack')),
+    condition             TEXT NOT NULL,
+    configuration         TEXT NOT NULL,
+    unit_cents            INTEGER NOT NULL CHECK (unit_cents > 0),
+    quantity              INTEGER NOT NULL CHECK (quantity > 0),
+    total_cents           INTEGER NOT NULL CHECK (total_cents > 0),
+    unit                  TEXT NOT NULL,
+    is_sample             INTEGER NOT NULL DEFAULT 0,
+    settled_at            TEXT NOT NULL,
+    issued_at             TEXT NOT NULL,
+    payload_json          TEXT NOT NULL,
+    content_hash          TEXT NOT NULL UNIQUE,
+    CHECK ((receipt_kind = 'settlement' AND supersedes_receipt_id IS NULL)
+        OR (receipt_kind = 'correction'
+            AND supersedes_receipt_id IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_receipts_one_settlement_per_trade
+  ON receipts(trade_id) WHERE receipt_kind = 'settlement';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_receipts_one_successor
+  ON receipts(supersedes_receipt_id) WHERE supersedes_receipt_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_receipts_lane_settled
+  ON receipts(is_sample, gpu, asset_type, condition, settled_at);
+CREATE TRIGGER IF NOT EXISTS receipts_no_update
+BEFORE UPDATE ON receipts
+BEGIN SELECT RAISE(ABORT, 'receipts are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS receipts_no_delete
+BEFORE DELETE ON receipts
+BEGIN SELECT RAISE(ABORT, 'receipts are immutable'); END;
+-- Contract/document vault (stub): metadata + SHA-256 hash only. No file
+-- bytes are stored or fetched here; storage_ref is an opaque external
+-- reference recorded by a party. Parties-only via the API (owner/ops
+-- may view). E-sign below is an audit stub, not a legal signature.
+CREATE TABLE IF NOT EXISTS trade_documents (
+    id           TEXT PRIMARY KEY,
+    trade_id     TEXT NOT NULL REFERENCES trades(id),
+    doc_type     TEXT NOT NULL CHECK (doc_type IN
+                   ('contract','insurance','logistics','other')),
+    title        TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
+    content_hash TEXT NOT NULL CHECK (length(content_hash) = 64),
+    storage_ref  TEXT,
+    uploaded_by  TEXT NOT NULL REFERENCES participants(id),
+    visibility   TEXT NOT NULL DEFAULT 'parties_only'
+                 CHECK (visibility = 'parties_only'),
+    esign_status TEXT NOT NULL DEFAULT 'unsigned' CHECK (esign_status IN
+                   ('unsigned','partially_signed_stub',
+                    'fully_signed_stub')),
+    created_at   TEXT NOT NULL,
+    UNIQUE (trade_id, doc_type, content_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_trade_documents_trade
+  ON trade_documents(trade_id, created_at, id);
+
+-- E-sign audit stub: records who acknowledged intent, when, and a hash
+-- of that acknowledgement. It is NOT a qualified/legal e-signature and
+-- no identity proofing or signing ceremony is performed.
+CREATE TABLE IF NOT EXISTS trade_document_signatures (
+    id          TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL REFERENCES trade_documents(id),
+    trade_id    TEXT NOT NULL REFERENCES trades(id),
+    signer_id   TEXT NOT NULL REFERENCES participants(id),
+    signer_role TEXT NOT NULL CHECK (signer_role IN ('payer','payee')),
+    intent_ack  INTEGER NOT NULL DEFAULT 1 CHECK (intent_ack = 1),
+    audit_hash  TEXT NOT NULL CHECK (length(audit_hash) = 64),
+    stub_notice TEXT NOT NULL,
+    signed_at   TEXT NOT NULL,
+    UNIQUE (document_id, signer_id)
+);
+CREATE INDEX IF NOT EXISTS idx_doc_signatures_doc
+  ON trade_document_signatures(document_id, signed_at, id);
+
+-- Global serial registry: one active trade per serial, across all
+-- trades (normalised upper-case). Released rows may be re-registered;
+-- release is an owner/ops action with an audit event.
+CREATE TABLE IF NOT EXISTS serial_registry (
+    serial_normalized TEXT PRIMARY KEY,
+    serial            TEXT NOT NULL,
+    trade_id          TEXT NOT NULL REFERENCES trades(id),
+    inspection_id     TEXT REFERENCES trade_inspections(id),
+    registered_by     TEXT NOT NULL,
+    status            TEXT NOT NULL DEFAULT 'active'
+                      CHECK (status IN ('active','released')),
+    release_reason    TEXT,
+    released_by       TEXT,
+    released_at       TEXT,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_serial_registry_trade
+  ON serial_registry(trade_id, status);
 
 -- Double-entry settlement ledger. Every journal_id group must balance:
 -- SUM(debit_cents) = SUM(credit_cents). Checked by /api/health.
@@ -239,7 +439,8 @@ CREATE TABLE IF NOT EXISTS notifications (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     recipient_id TEXT NOT NULL REFERENCES participants(id),
     event_type   TEXT NOT NULL CHECK (event_type IN
-                   ('rfq_published','quote_deadline','award')),
+                   ('rfq_published','quote_deadline','award','watchlist_alert',
+                   'price_alert')),
     rfq_id       TEXT,
     detail_json  TEXT NOT NULL DEFAULT '{}',
     created_at   TEXT NOT NULL,
@@ -290,7 +491,7 @@ INSERT OR IGNORE INTO users
 
 
 -- ------------------------------------------- seed: Sample scenario (labelled)
--- Buyer wants 4 x 8-GPU H100 nodes, used (grade C) or better, 12-month
+-- Buyer wants 4 x 8-GPU H100 nodes, USED or better, 12-month
 -- warranty floor, delivery within 45 days to Austin, TX (street private).
 INSERT OR IGNORE INTO rfqs (id, buyer_id, gpu, quantity, grade_minimum,
   warranty_min_months, max_lead_days, delivery_city, delivery_state,
@@ -320,7 +521,7 @@ INSERT OR IGNORE INTO audit_events (rfq_id, entity_type, entity_id, actor_id,
   ('rfq-sample-1', 'rfq', 'rfq-sample-1', 'system', 'scenario_seeded',
    '{"sample":true}', '2026-12-26T00:00:00.000Z');
 
--- Sell-side Sample: Dealer A offers a fleet of 8 x A100 nodes (grade B);
+-- Sell-side Sample: Dealer A offers a fleet of 8 x A100 nodes (REFURBISHED);
 -- verified participants bid blind to buy it. Dealer B $92k/node and
 -- Dealer C $95k/node are live compliant bids; Northwind's $90k bid is
 -- cheapest but expired 2026-12-20, so it is non-compliant ('expired').
@@ -525,6 +726,29 @@ WHERE r.is_sample = 1 AND je.value != r.buyer_id
     WHERE n.recipient_id = je.value AND n.rfq_id = r.id
       AND n.event_type = 'quote_deadline');
 
+-- Canonical condition backfill (lazy terminology migration): fill the
+-- canonical condition columns from the legacy grade letters. Only NULL
+-- values are touched, so AS_IS rows are never overwritten. On a
+-- database created before the canonical columns existed, let the
+-- Worker bootstrap add the columns first (additive ALTER TABLE in
+-- ensureCoreSchema), then this block is safe to re-run.
+UPDATE rfqs SET condition_minimum = CASE grade_minimum
+  WHEN 'A' THEN 'NEW' WHEN 'B' THEN 'REFURBISHED'
+  WHEN 'D' THEN 'AS_IS' ELSE 'USED' END
+  WHERE condition_minimum IS NULL;
+UPDATE quotes SET condition = CASE grade
+  WHEN 'A' THEN 'NEW' WHEN 'B' THEN 'REFURBISHED'
+  WHEN 'D' THEN 'AS_IS' ELSE 'USED' END
+  WHERE condition IS NULL;
+-- Sample AS_IS lane: one labelled Sample request/quote pair carries
+-- AS_IS so the lane is visible on the board (mirrors the Worker
+-- SAMPLE_DISTRIBUTION_SQL top-up for already-bootstrapped databases).
+UPDATE rfqs SET condition_minimum = 'AS_IS'
+  WHERE id = 'rfq-sample-25' AND is_sample = 1 AND status = 'open';
+UPDATE quotes SET condition = 'AS_IS'
+  WHERE id = 'quote-sample-25-a' AND is_sample = 1
+    AND status = 'submitted';
+
 -- ------------------------------- seed: cited real market data (labelled real)
 -- Generated from src/market_seed.json, which is derived only from values
 -- cited in docs/DATA_SOURCES.md (accessed 2026-12-26). Reference values,
@@ -575,6 +799,32 @@ INSERT OR IGNORE INTO market_observations (kind, source, source_url,
   ('cited', 'American Compute', 'https://www.amcompute.com/appraisals', 'reference_value', 'A40', 'A40 PCIe bare card', 'used', NULL, 370000, 390000, 'usd_per_gpu', '2026-12-26', '2026-12-26', 'Latest appraisal/ballpark figure on source page accessed 2026-12-26; not a live quote'),
   ('cited', 'American Compute', 'https://www.amcompute.com/appraisals', 'reference_value', 'B300', 'GB300 NVL72 rack', 'new', NULL, 800000000, 860000000, 'usd_per_rack', '2026-12-26', '2026-12-26', 'Latest appraisal/ballpark figure on source page accessed 2026-12-26; not a live quote'),
   ('cited', 'American Compute', 'https://www.amcompute.com/appraisals', 'reference_value', 'RTX PRO 6000', 'RTX PRO 6000 8-GPU server', 'new', NULL, 10000000, 15000000, 'usd_per_node', '2026-12-26', '2026-12-26', 'Latest appraisal/ballpark figure on source page accessed 2026-12-26; not a live quote');
+
+-- Cited top-up 2026-12-27: 18 more observations (56 total):
+-- gpucompare rental medians, American Compute used bare-card
+-- appraisals, FastGPU lowest 8-GPU-machine rents (docs/DATA_SOURCES.md).
+INSERT OR IGNORE INTO market_observations (kind, source, source_url,
+  metric, gpu, configuration, condition, value_cents, value_low_cents,
+  value_high_cents, unit, observed_date, accessed_date, note, is_sample,
+  asset_type) VALUES
+  ('cited', 'gpucompare.com', 'https://gpucompare.com/cheapest-gpu-cloud', 'rental_median', 'RTX A6000', 'NVIDIA RTX A6000 48GB', 'n/a', 57, NULL, NULL, 'usd_per_gpu_hour', '2026-12-27', '2026-12-27', 'Rental list-price market median, 5 providers, checked 2026-12-27 02:25 UTC; not a hardware value', 0, 'bare'),
+  ('cited', 'gpucompare.com', 'https://gpucompare.com/cheapest-gpu-cloud', 'rental_median', 'RTX 4000 Ada', 'NVIDIA RTX 4000 Ada 20GB', 'n/a', 76, NULL, NULL, 'usd_per_gpu_hour', '2026-12-27', '2026-12-27', 'Rental list-price market median, 3 providers, checked 2026-12-27 02:25 UTC; not a hardware value', 0, 'bare'),
+  ('cited', 'gpucompare.com', 'https://gpucompare.com/cheapest-gpu-cloud', 'rental_median', 'RTX 6000 Ada', 'NVIDIA RTX 6000 Ada 48GB', 'n/a', 81, NULL, NULL, 'usd_per_gpu_hour', '2026-12-27', '2026-12-27', 'Rental list-price market median, 5 providers, checked 2026-12-27 02:25 UTC; not a hardware value', 0, 'bare'),
+  ('cited', 'gpucompare.com', 'https://gpucompare.com/cheapest-gpu-cloud', 'rental_median', 'L40', 'NVIDIA L40 48GB', 'n/a', 95, NULL, NULL, 'usd_per_gpu_hour', '2026-12-27', '2026-12-27', 'Rental list-price market median, 5 providers, checked 2026-12-27 02:25 UTC; not a hardware value', 0, 'bare'),
+  ('cited', 'gpucompare.com', 'https://gpucompare.com/cheapest-gpu-cloud', 'rental_median', 'A10', 'NVIDIA A10 24GB', 'n/a', 142, NULL, NULL, 'usd_per_gpu_hour', '2026-12-27', '2026-12-27', 'Rental list-price market median, 5 providers, checked 2026-12-27 02:25 UTC; not a hardware value', 0, 'bare'),
+  ('cited', 'gpucompare.com', 'https://gpucompare.com/cheapest-gpu-cloud', 'rental_median', 'A100', 'NVIDIA A100 40GB SXM4', 'n/a', 301, NULL, NULL, 'usd_per_gpu_hour', '2026-12-27', '2026-12-27', 'Rental list-price market median, 6 providers, checked 2026-12-27 02:25 UTC; not a hardware value', 0, 'bare'),
+  ('cited', 'gpucompare.com', 'https://gpucompare.com/cheapest-gpu-cloud', 'rental_median', 'H100', 'NVIDIA H100 NVL 94GB', 'n/a', 328, NULL, NULL, 'usd_per_gpu_hour', '2026-12-27', '2026-12-27', 'Rental list-price market median, 3 providers, checked 2026-12-27 02:25 UTC; not a hardware value', 0, 'bare'),
+  ('cited', 'American Compute', 'https://www.amcompute.com/appraisals', 'reference_value', 'L40', 'L40 PCIe bare card', 'used', NULL, 300000, 430000, 'usd_per_gpu', '2026-12-27', '2026-12-27', 'Latest appraisal/ballpark figure on source page accessed 2026-12-27; not a live quote', 0, 'bare'),
+  ('cited', 'American Compute', 'https://www.amcompute.com/appraisals', 'reference_value', 'A10', 'A10 PCIe bare card', 'used', NULL, 140000, 190000, 'usd_per_gpu', '2026-12-27', '2026-12-27', 'Latest appraisal/ballpark figure on source page accessed 2026-12-27; not a live quote', 0, 'bare'),
+  ('cited', 'American Compute', 'https://www.amcompute.com/appraisals', 'reference_value', 'A30', 'A30 PCIe bare card', 'used', NULL, 170000, 190000, 'usd_per_gpu', '2026-12-27', '2026-12-27', 'Latest appraisal/ballpark figure on source page accessed 2026-12-27; not a live quote', 0, 'bare'),
+  ('cited', 'American Compute', 'https://www.amcompute.com/appraisals', 'reference_value', 'MI100', 'AMD Instinct MI100 32GB bare card', 'used', NULL, 99000, 120000, 'usd_per_gpu', '2026-12-27', '2026-12-27', 'Latest appraisal/ballpark figure on source page accessed 2026-12-27; not a live quote', 0, 'bare'),
+  ('cited', 'American Compute', 'https://www.amcompute.com/appraisals', 'reference_value', 'A100', 'A100 SXM4 40GB bare card', 'used', NULL, 170000, 200000, 'usd_per_gpu', '2026-12-27', '2026-12-27', 'Latest appraisal/ballpark figure on source page accessed 2026-12-27; not a live quote', 0, 'bare'),
+  ('cited', 'American Compute', 'https://www.amcompute.com/appraisals', 'reference_value', 'T4', 'Tesla T4 bare card', 'used', NULL, 51000, 58000, 'usd_per_gpu', '2026-12-27', '2026-12-27', 'Latest appraisal/ballpark figure on source page accessed 2026-12-27; not a live quote', 0, 'bare'),
+  ('cited', 'American Compute', 'https://www.amcompute.com/appraisals', 'reference_value', 'V100', 'Tesla V100 PCIe 32GB bare card', 'used', NULL, 76000, 83000, 'usd_per_gpu', '2026-12-27', '2026-12-27', 'Latest appraisal/ballpark figure on source page accessed 2026-12-27; not a live quote', 0, 'bare'),
+  ('cited', 'FastGPU', 'https://fastgpu.co/blog/buy-vs-rent-gpu-cluster-2027', 'rental_low', 'B300', 'B300 in 8-GPU machine', 'n/a', 715, NULL, NULL, 'usd_per_gpu_hour', '2026-12-27', '2026-12-27', 'Lowest live rent per GPU-hour at a cloud renting eight in one machine, as of 2026-12-27; rental list price, not a hardware value', 0, 'bare'),
+  ('cited', 'FastGPU', 'https://fastgpu.co/blog/buy-vs-rent-gpu-cluster-2027', 'rental_low', 'B200', 'B200 in 8-GPU machine', 'n/a', 587, NULL, NULL, 'usd_per_gpu_hour', '2026-12-27', '2026-12-27', 'Lowest live rent per GPU-hour at a cloud renting eight in one machine, as of 2026-12-27; rental list price, not a hardware value', 0, 'bare'),
+  ('cited', 'FastGPU', 'https://fastgpu.co/blog/buy-vs-rent-gpu-cluster-2027', 'rental_low', 'H200', 'H200 in 8-GPU machine', 'n/a', 314, NULL, NULL, 'usd_per_gpu_hour', '2026-12-27', '2026-12-27', 'Lowest live rent per GPU-hour at a cloud renting eight in one machine, as of 2026-12-27; rental list price, not a hardware value', 0, 'bare'),
+  ('cited', 'FastGPU', 'https://fastgpu.co/blog/buy-vs-rent-gpu-cluster-2027', 'rental_low', 'H100', 'H100 SXM in 8-GPU machine', 'n/a', 245, NULL, NULL, 'usd_per_gpu_hour', '2026-12-27', '2026-12-27', 'Lowest live rent per GPU-hour at a cloud renting eight in one machine, as of 2026-12-27; rental list price, not a hardware value', 0, 'bare');
 
 -- Multi-format intake: messy submissions (phone notes, email, CSV/Excel
 -- exports, PDF/screenshot extracted text) scanned through PII redaction,
@@ -779,3 +1029,129 @@ INSERT OR IGNORE INTO policies (id, name, rule_json, version, status,
    '2026-12-26T00:00:00.000Z'),
   ('pol-mark-suppression-v1', 'mark_suppression',
    '{"min_n":3}', 1, 'active', 'system', '2026-12-26T00:00:00.000Z');
+
+-- Watchlists, RFQ templates, participant API keys, signed webhooks and
+-- the fleet register. Secrets (API keys, webhook secrets) are stored
+-- only as SHA-256 hashes and shown once at creation. Webhook delivery
+-- is an outbox: rows are signed (HMAC) and left pending; no external
+-- send happens in this service.
+CREATE TABLE IF NOT EXISTS watchlists (
+    id              TEXT PRIMARY KEY,
+    participant_id  TEXT NOT NULL REFERENCES participants(id),
+    name            TEXT NOT NULL DEFAULT '',
+    gpu             TEXT NOT NULL CHECK (gpu IN
+                    ('A100','H100','H200','B200','B300','MI300X',
+                     'MI325X','MI355X','GAUDI3')),
+    condition       TEXT NOT NULL CHECK (condition IN
+                    ('new','refurbished','used','as_is')),
+    grade           TEXT NOT NULL CHECK (grade IN ('A','B','C','D')),
+    side            TEXT NOT NULL DEFAULT 'any'
+                    CHECK (side IN ('any','buy','sell')),
+    asset_type      TEXT CHECK (asset_type IS NULL OR asset_type IN
+                    ('bare','node','rack')),
+    max_price_cents INTEGER NOT NULL CHECK (max_price_cents BETWEEN 1
+                    AND 1000000000000),
+    status          TEXT NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('active','paused')),
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_watchlists_participant
+  ON watchlists(participant_id, status);
+CREATE INDEX IF NOT EXISTS idx_watchlists_gpu
+  ON watchlists(gpu, status);
+
+CREATE TABLE IF NOT EXISTS rfq_templates (
+    id             TEXT PRIMARY KEY,
+    participant_id TEXT NOT NULL REFERENCES participants(id),
+    name           TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 80),
+    payload_json   TEXT NOT NULL DEFAULT '{}',
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    UNIQUE (participant_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_rfq_templates_participant
+  ON rfq_templates(participant_id, name);
+
+CREATE TABLE IF NOT EXISTS api_keys (
+    id             TEXT PRIMARY KEY,
+    participant_id TEXT NOT NULL REFERENCES participants(id),
+    name           TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 80),
+    key_prefix     TEXT NOT NULL,
+    key_hash       TEXT NOT NULL UNIQUE,
+    scopes_json    TEXT NOT NULL DEFAULT '["read"]',
+    status         TEXT NOT NULL DEFAULT 'active'
+                   CHECK (status IN ('active','revoked')),
+    created_at     TEXT NOT NULL,
+    last_used_at   TEXT,
+    expires_at     TEXT,
+    revoked_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_api_keys_participant
+  ON api_keys(participant_id, status);
+
+CREATE TABLE IF NOT EXISTS webhooks (
+    id               TEXT PRIMARY KEY,
+    participant_id   TEXT NOT NULL REFERENCES participants(id),
+    name             TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 80),
+    url              TEXT NOT NULL CHECK (length(url) BETWEEN 8 AND 500),
+    secret_hash      TEXT NOT NULL,
+    event_types_json TEXT NOT NULL DEFAULT '[]',
+    status           TEXT NOT NULL DEFAULT 'active'
+                     CHECK (status IN ('active','disabled')),
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    revoked_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_webhooks_participant
+  ON webhooks(participant_id, status);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    id              TEXT PRIMARY KEY,
+    webhook_id      TEXT NOT NULL REFERENCES webhooks(id),
+    participant_id  TEXT NOT NULL REFERENCES participants(id),
+    event_type      TEXT NOT NULL,
+    rfq_id          TEXT,
+    payload_json    TEXT NOT NULL DEFAULT '{}',
+    signature       TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending','sent','failed')),
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,
+    sent_at         TEXT,
+    last_error      TEXT,
+    created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_outbox
+  ON webhook_deliveries(status, next_attempt_at, created_at);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_participant
+  ON webhook_deliveries(participant_id, created_at);
+
+CREATE TABLE IF NOT EXISTS fleet_assets (
+    id               TEXT PRIMARY KEY,
+    participant_id   TEXT NOT NULL REFERENCES participants(id),
+    serial           TEXT NOT NULL CHECK (length(serial) BETWEEN 1 AND 80),
+    gpu              TEXT NOT NULL CHECK (gpu IN
+                     ('A100','H100','H200','B200','B300','MI300X',
+                      'MI325X','MI355X','GAUDI3')),
+    condition        TEXT NOT NULL CHECK (condition IN
+                     ('new','refurbished','used','as_is')),
+    grade            TEXT NOT NULL CHECK (grade IN ('A','B','C','D')),
+    asset_type       TEXT NOT NULL DEFAULT 'node'
+                     CHECK (asset_type IN ('bare','node','rack')),
+    catalog_sku      TEXT,
+    location_city    TEXT NOT NULL CHECK (length(location_city) <= 100),
+    location_state   TEXT,
+    location_country TEXT NOT NULL DEFAULT 'US'
+                     CHECK (length(location_country) = 2),
+    location_region  TEXT CHECK (location_region IS NULL OR
+                     length(location_region) <= 100),
+    status           TEXT NOT NULL DEFAULT 'in_service'
+                     CHECK (status IN ('in_service','storage','listed',
+                      'maintenance','retired','sold')),
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    UNIQUE (participant_id, serial)
+);
+CREATE INDEX IF NOT EXISTS idx_fleet_participant
+  ON fleet_assets(participant_id, status);

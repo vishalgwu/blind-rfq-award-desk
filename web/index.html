@@ -685,6 +685,46 @@
   .login-choice .btn{width:100%;text-align:center}
   .sample-more{font-size:13.5px}
   .sample-more td,.sample-more th{padding:8px}
+
+  /* ===== Final fit layer: 8 new features, simple + mobile ===== */
+  .shell{height:calc(100vh - 40px)}
+  aside.side{position:sticky;top:20px;height:calc(100vh - 40px);overflow:hidden}
+  .side .brand{padding:16px 8px 10px;flex:none}
+  .brand img{width:36px!important;height:36px!important}
+  nav.side-nav{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:4px 10px;scrollbar-width:thin}
+  nav.side-nav a{padding:6px 4px;margin:1px 0;font-size:11.5px;line-height:1.25;overflow-wrap:anywhere}
+  nav.side-nav a .ic{font-size:15px;line-height:1.1}
+  .side-foot{flex:none;padding:8px 10px 12px}
+  .main{min-width:0;overflow-y:auto}
+  .card,.metric,.kv,.queue-item{min-width:0;overflow-wrap:anywhere}
+  .grid,.metrics,.formgrid,.guard-grid,.how{grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr))}
+  .formgrid{grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr))}
+  #wsBody{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:18px;align-items:start}
+  #wsBody>.card{margin:0}
+  #wsBody>.card:first-child{grid-column:1/-1}
+  .trust-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:14px}
+  code{overflow-wrap:anywhere}
+  .badge{white-space:normal;text-align:center}
+  @media(max-width:860px){
+    .shell{height:auto;min-height:100vh}
+    aside.side{position:static;height:auto;overflow:visible}
+    .side .brand{flex-direction:row;justify-content:flex-start;text-align:left;padding:14px 16px 6px}
+    .brand img{margin:0!important}
+    nav.side-nav{display:flex;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;padding:6px 10px 10px;-webkit-overflow-scrolling:touch}
+    nav.side-nav a{flex:0 0 78px}
+    .side-foot{display:flex;justify-content:space-between;align-items:center}
+    .main{overflow:visible}
+    header.topbar{gap:8px}
+    .account{width:100%;justify-content:flex-start}
+    .account .btn{flex:1 1 auto;text-align:center}
+    .content{padding:6px 14px 44px}
+    .card,.metric,.how .stepcard,.queue-item{padding:18px 16px;border-radius:20px}
+    h1{font-size:25px}
+    .role-banner{padding:16px}
+    .mstrip .cell{min-width:min(220px,82vw)}
+    button.btn,a.btn{min-height:44px;display:inline-flex;align-items:center;justify-content:center}
+    input,select,textarea{font-size:16px}
+  }
 </style>
 </head>
 <body>
@@ -703,6 +743,7 @@
     <a href="#/research" data-route="research"><span class="ic">◈</span>Research<span class="fcode">RSCH</span></a>
     <a href="#/activity" data-route="activity"><span class="ic">≡</span>Activity<span class="fcode">TAPE</span></a>
     <div class="nav-section">Workspace</div>
+    <a href="#/workspace" data-route="workspace"><span class="ic">◉</span>Watch + fleet<span class="fcode">WS</span></a>
     <a href="#/participants" data-route="participants"><span class="ic">◎</span>People<span class="fcode">KYB</span></a>
     <a href="#/settings" data-route="settings"><span class="ic">⚙</span>Settings<span class="fcode">SET</span></a>
   </nav>
@@ -766,29 +807,29 @@
 
 /* ---- cited public reference data (verified 2026-12-26) ---- */
 var REAL_MARKS = [
-  {sku:"A100 80GB SXM4 — 8-GPU HGX node", condition:"Used", priceCents:9520000,
+  {sku:"A100 80GB SXM4 — 8-GPU HGX node", condition:"USED", priceCents:9520000,
    source:"American Compute, Oct 2026 Rack Report (data through Aug 2026)",
    url:"https://www.amcompute.com/appraisals/a100"},
-  {sku:"H100 SXM5 — 8-GPU HGX node", condition:"Used", priceCents:19500000,
+  {sku:"H100 SXM5 — 8-GPU HGX node", condition:"USED", priceCents:19500000,
    source:"American Compute, Oct 2026 Rack Report (data through Aug 2026)",
    url:"https://www.amcompute.com/appraisals/h100"},
-  {sku:"H200 SXM5 — 8-GPU HGX node", condition:"Used", priceCents:34850000,
+  {sku:"H200 SXM5 — 8-GPU HGX node", condition:"USED", priceCents:34850000,
    source:"American Compute, Oct 2026 Rack Report (data through Aug 2026), limited sample",
    url:"https://www.amcompute.com/appraisals/h200"}
 ];
 var REAL_RANGES = [
-  {sku:"B200 — 8-GPU HGX node", condition:"New", display:"$360,000–$470,000 (indicative \u2014 cited range)",
+  {sku:"B200 — 8-GPU HGX node", condition:"NEW", display:"$360,000–$470,000 (indicative \u2014 cited range)",
    source:"American Compute, Oct 2026 Rack Report (data through Aug 2026)",
    url:"https://www.amcompute.com/appraisals/b200"},
-  {sku:"B300 — 8-GPU HGX node", condition:"New", display:"$400,000–$450,000 volume / $490,000–$520,000 single-unit (indicative \u2014 cited)",
+  {sku:"B300 — 8-GPU HGX node", condition:"NEW", display:"$400,000–$450,000 volume / $490,000–$520,000 single-unit (indicative \u2014 cited)",
    source:"American Compute, Oct 2026 Rack Report (data through Aug 2026)",
    url:"https://www.amcompute.com/appraisals/b300"}
 ];
 var REAL_ASKS = [
-  {label:"H100 8-GPU server — median seller ask, new", display:"$215,000 (range $183,000–$299,000)",
+  {label:"H100 8-GPU server — median seller ask, NEW", display:"$215,000 (range $183,000–$299,000)",
    source:"FastGPU listings read 2026-12-25/26; asking prices, tax & shipping extra",
    url:"https://fastgpu.co/gpu-server-prices/h100-sxm"},
-  {label:"H100 8-GPU server — median seller ask, used", display:"$196,000 (range $163,000–$215,000)",
+  {label:"H100 8-GPU server — median seller ask, USED", display:"$196,000 (range $163,000–$215,000)",
    source:"FastGPU listings read 2026-12-25/26; asking prices, tax & shipping extra",
    url:"https://fastgpu.co/gpu-server-prices/h100-sxm"}
 ];
@@ -824,7 +865,7 @@ var LEGAL_NEXT = {
   delivered:["inspection_passed","inspection_failed","disputed"],
   inspection_passed:["settled","disputed"],
   inspection_failed:["disputed","cancelled"],
-  disputed:["cancelled","settled"],
+  disputed:["cancelled"],
   settled:[], cancelled:[]
 };
 var GPUS = ["A100","H100","H200","B200","B300"];
@@ -920,7 +961,8 @@ function api(path, opts){
       if (!res.ok){
         var msg = (data && data.error) ? data.error
           : ("Request failed (" + res.status + ")" + (text && !data ? ": " + text.slice(0,160) : ""));
-        var e = apiError(msg, data && data.code, false); e.status = res.status; throw e;
+        var e = apiError(msg, data && data.code, false); e.status = res.status;
+        e.data = data; throw e;
       }
       setApiOnline(true);
       return data;
@@ -942,15 +984,25 @@ function setApiOnline(on){
 function renderBanner(){
   var b = document.getElementById("banner");
   if (!b) return;
+  if (apiOnline !== false && tradingHalted) {
+    b.innerHTML = '<div class="banner" role="alert"><b>Trading is ' +
+      'halted</b> — ' + esc(tradingHalted) + '. New requests, quotes ' +
+      'and awards are paused; existing trades can still settle.</div>';
+    return;
+  }
   b.innerHTML = apiOnline === false
     ? '<div class="banner" role="alert"><b>Backend API not reachable</b> — deploy the Worker + D1 (see docs/FULLSTACK.md). ' +
       'This page does not fall back to local sample state; nothing shown below is live until the API answers.</div>'
     : "";
 }
+var tradingHalted = null;
 function checkHealth(){
   return api("/api/health").then(function(h){
     var stat = document.getElementById("apiStat");
     if (stat && h) stat.textContent = "API live" + (h.db ? " · DB connected" : "");
+    tradingHalted = h && h.trading_halted
+      ? (h.halt_reason || "paused by the owner") : null;
+    renderBanner();
     return h;
   }).catch(function(){ return null; });
 }
@@ -1007,7 +1059,23 @@ function newIdempotencyKey(prefix){
 /* ---- field accessors (contract snake_case, tolerant of aliases) ---- */
 function rfqGpu(r){ return pick(r, ["gpu","gpu_model","asset"], "GPU"); }
 function rfqQty(r){ return pick(r, ["quantity","qty"], "—"); }
-function rfqGradeMin(r){ return pick(r, ["grade_minimum","gradeMinimum","grade_min"], "—"); }
+/* Canonical condition terms NEW/REFURBISHED/USED/AS_IS; legacy
+   letter grades (A/B/C/D) and lowercase words map onto them so the
+   UI never displays a legacy grade. */
+var CONDITION_BY_LEGACY = {A:"NEW", B:"REFURBISHED", C:"USED", D:"AS_IS",
+  NEW:"NEW", REFURBISHED:"REFURBISHED", USED:"USED", AS_IS:"AS_IS",
+  "AS-IS":"AS_IS"};
+var CONDITION_DISPLAY = {NEW:"New", REFURBISHED:"Refurbished",
+  USED:"Used", AS_IS:"As-is"};
+function conditionLabel(v){
+  if (v === null || v === undefined || v === "") return "—";
+  var c = CONDITION_BY_LEGACY[String(v).trim().toUpperCase()];
+  return c ? CONDITION_DISPLAY[c] : String(v);
+}
+function rfqGradeMin(r){
+  return conditionLabel(pick(r,
+    ["condition_minimum","grade_minimum","gradeMinimum","grade_min"], "—"));
+}
 function rfqWarrantyMin(r){ return pick(r, ["warranty_min_months","warrantyMinMonths"], "—"); }
 function rfqMaxLead(r){ return pick(r, ["max_lead_days","maxLeadDays"], "—"); }
 function rfqDelivery(r){
@@ -1018,18 +1086,22 @@ function rfqDelivery(r){
   if (state) return state + " (city/street hidden until award)";
   return "—";
 }
-function tradeWinner(t){ return pick(t, ["dealer_name","dealerName","winner","dealer_id","dealerId"], "—"); }
+function tradeWinner(t){ return pick(t, ["winner_name","dealer_name","dealerName","winner","winner_id","dealer_id","dealerId"], "—"); }
+function quoteLabel(q, qi){ return (q && q.label) || ("Quote " + ((qi || 0) + 1)); }
+function quoteWho(q, qi){ var label = quoteLabel(q, qi);
+  if (q && q.dealer_name) return label + " — " + q.dealer_name;
+  if (q && q.is_own) return label + " (you)";
+  return label; }
 function tradeUnitCents(t){ return pick(t, ["landed_unit_cents","unit_cents","unitCents"], null); }
 function tradeTotalCents(t){ return pick(t, ["landed_total_cents","total_cents","totalCents"], null); }
 function auditWhen(a){ return pick(a, ["at","created_at","createdAt","timestamp"], ""); }
-function auditActor(a){ return pick(a, ["actor","actor_id","actorId"], "System"); }
+function auditActor(a){ return pick(a, ["actor_label","actor","actor_id","actorId"], "System"); }
 function auditEvent(a){
   var ev = pick(a, ["event","message","action"], "");
   var d = a && a.detail;
   if (d && typeof d === "object"){
     var bits = [];
     if (d.gpu) bits.push(d.quantity ? d.quantity + " × " + d.gpu : d.gpu);
-    if (d.dealer_name) bits.push(d.dealer_name);
     if (d.total_cents !== undefined) bits.push(fmt(d.total_cents) + " total");
     if (d.from && d.to) bits.push(d.from + " → " + d.to);
     else if (d.to) bits.push("→ " + d.to);
@@ -1039,8 +1111,52 @@ function auditEvent(a){
 }
 function unwrapRfqs(list){
   return (list || []).map(function(item){
-    return item && item.rfq ? item.rfq : item;
+    if (!item || !item.rfq) return item;
+    // Carry the caller's own post-award rank feedback into list rows.
+    if (item.my_result) item.rfq.my_result = item.my_result;
+    return item.rfq;
   }).filter(Boolean);
+}
+/* Own rank feedback (post-award only, from the API): rank, never a
+   rival price or identity. */
+function myResultText(r){
+  if (!r) return "";
+  if (r.outcome === "won")
+    return "You won" + (r.rank ? " — rank " + r.rank + " of " + r.of +
+      " compliant bids (" + r.label + ")" : "");
+  if (r.rank === null || r.rank === undefined)
+    return "Unranked" + (r.exclusion
+      ? " — " + String(r.exclusion).replace(/_/g, "-") : "") +
+      ((r.reasons || []).length ? ": " + r.reasons.join("; ") : "");
+  return "Rank " + r.rank + " of " + r.of + " compliant bids (" +
+    r.label + ")";
+}
+function myResultChip(r){
+  if (!r) return "";
+  var cls = r.outcome === "won" ? "b-good" : r.rank ? "b-warn" : "b-bad";
+  var text = r.outcome === "won" ? "You won"
+    : r.compliant && r.rank ? "Rank " + r.rank + " of " + r.of +
+        (r.rank === 2 ? " · cover" : "")
+    : "Unranked";
+  return '<div><span class="badge ' + cls + '">' + esc(text) + '</span></div>';
+}
+function myResultCard(r){
+  if (!r) return "";
+  var cls = r.outcome === "won" ? "b-good" : r.rank ? "b-warn" : "b-bad";
+  var head = r.outcome === "won" ? "You won this award"
+    : "Award result — your rank";
+  var totalNote = r.total_bidder_count &&
+      r.total_bidder_count !== r.ranked_bidder_count
+    ? '<p class="muted">' + esc(r.ranked_bidder_count) +
+      ' firm compliant bid(s) ranked out of ' + esc(r.total_bidder_count) +
+      ' quote(s) total; indicative, withdrawn and non-compliant bids are unranked.</p>' : "";
+  return '<div class="card"><h3 style="margin-top:0">' + esc(head) +
+    ' <span class="badge ' + cls + '">' +
+    esc(r.outcome === "won" ? "Won" : "Not awarded") + '</span></h3>' +
+    '<p class="lead" style="margin:0">' + esc(myResultText(r)) + '</p>' +
+    totalNote +
+    '<p class="muted">Rank only, by landed cost: rival prices, ' +
+    'identities and the winning bid stay hidden.</p></div>';
 }
 function markOf(market){
   var m = market && (market.settledMark || market.settled_mark);
@@ -1075,9 +1191,22 @@ function countdownText(r){
   return {text:(d ? d+"d " : "") + h + "h " + (m<10?"0":"") + m + "m left",
           cls: secs < 6*3600 ? "urgent" : ""};
 }
+function quoteTypeBadge(q){
+  var v = (q.version && q.version > 1) ? ' <span class="badge">v' + esc(q.version) + '</span>' : "";
+  if (q.quote_type === "indicative" || q.indicative)
+    return '<span class="badge b-ind">Indicative — not awardable</span>' + v;
+  return '<span class="badge b-firm">Firm</span>' + v;
+}
+function quoteRank(q){
+  if (q.awardable) return 0;
+  if (q.status === "withdrawn") return 3;
+  if ((q.quote_type === "indicative" || q.indicative) && q.compliant &&
+      q.status === "submitted") return 1;
+  return 2;
+}
 function laneBadge(lane){
-  if (lane === "firm") return '<span class="badge b-firm">FIRM</span>';
-  if (lane === "settled") return '<span class="badge b-settled">SETTLED</span>';
+  if (lane === "firm") return '<span class="badge b-firm">Firm</span>';
+  if (lane === "settled") return '<span class="badge b-settled">Settled</span>';
   return '<span class="badge b-ind">Indicative \u2014 cited reference</span>';
 }
 function loadMarketStrip(){
@@ -1110,6 +1239,7 @@ var PALETTE_COMMANDS = [
   {code:"MKT", label:"Prices", hash:"#/market"},
   {code:"RSCH", label:"Research", hash:"#/research"},
   {code:"TAPE", label:"Activity", hash:"#/activity"},
+  {code:"WS", label:"Watchlists & fleet", hash:"#/workspace"},
   {code:"KYB", label:"People", hash:"#/participants"},
   {code:"SET", label:"Settings", hash:"#/settings"}
 ];
@@ -1187,14 +1317,14 @@ function dashboardView(){
     tapeEvents.sort(function(x,y){ return String(auditWhen(y.a)).localeCompare(String(auditWhen(x.a))); });
     var rfqs = unwrapRfqs(boot.rfqs);
     var open = rfqs.filter(function(r){ return r.status === "open"; }).length;
-    var counts = (health && health.counts) || {};
-    var quoteCount = pick(counts, ["quotes","quote_count"], null);
+    var quoteCount = null; // set from visible quotes below
     var mark = markOf(boot.market || {});
     var recent = rfqs.slice(0, 5);
     var allQuotes = [];
     details.forEach(function(d){ (d.quotes || []).forEach(function(q){ allQuotes.push(q); }); });
+    quoteCount = allQuotes.length;
     var myQuotes = allQuotes.filter(function(q){
-      return (q.dealer_id || q.dealerId) === session.actor; });
+      return q.is_own || (q.dealer_id || q.dealerId) === session.actor; });
     var inbox = rfqs.filter(function(r){ return r.status === "open"; });
     var firstOpen = inbox[0];
     var rolePanel = session.role === "buyer"
@@ -1246,18 +1376,18 @@ function dashboardView(){
           histSpark + '</div>' +
       '</div>' +
       (session.role === "market" ? "" : '<div class="how" aria-label="How it works">' +
-        howCard(1, "Buyer posts one RFQ", "Configuration, quantity, grade, warranty, lead time and delivery terms — structured, not a forwarded spreadsheet.") +
-        howCard(2, "Dealers quote blind", "Firm quotes only. No dealer sees a rival\u2019s price, rank, or the buyer\u2019s street address.") +
+        howCard(1, "Buyer posts one RFQ", "Configuration, quantity, condition, warranty, lead time and delivery terms — structured, not a forwarded spreadsheet.") +
+        howCard(2, "Dealers quote blind", "Firm quotes only. No dealer sees a rival\u2019s price or the buyer\u2019s street address; after award, losers learn only their own rank.") +
         howCard(3, "Award exactly one", "Quotes ranked by landed cost, non-compliant flagged. Acceptance is binding and atomic — a second award is blocked.") +
         howCard(4, "Settle, then mark", "Payment, shipping, delivery, inspection, settlement. Only settled trades enter the price mark.") +
       '</div>') +
       (session.role === "market" ? "" : '<div class="card"><h3 style="margin-top:0">60-second walkthrough</h3>' +
       '<ol class="guide">' +
       '<li><b>Buyer:</b> open the sample RFQ — the cheapest quote ($205,000) is flagged non-compliant: 90-day lead, no warranty.</li>' +
-      '<li><b>Accept Dealer B</b> ($213,000, compliant) and tick the binding acknowledgement in the confirmation. Try a second award: the server blocks it.</li>' +
+      '<li><b>Accept Quote 2</b> ($213,000, compliant; identity hidden until award) and tick the binding acknowledgement in the confirmation. Try a second award: the server blocks it.</li>' +
       '<li><b>Advance settlement</b> step by step to Settled. Steps cannot be skipped.</li>' +
       '<li><b>Market:</b> the settled-trade mark appears (n=1, low confidence), kept separate from cited real data.</li>' +
-      '<li><b>Dealer:</b> log out, log in as a dealer, and confirm no rival price, rank, or buyer street address is visible.</li>' +
+      '<li><b>Dealer:</b> log out, log in as a dealer, and confirm no rival price or buyer street address is visible — after award, only your own rank (cover = second).</li>' +
       '</ol>' +
       '<div class="row"><button class="btn" id="guideBtn" type="button">Start walkthrough as Buyer</button>' +
       '<a class="btn secondary" href="#/rfqs">Browse RFQs</a>' +
@@ -1347,11 +1477,11 @@ function rfqTable(rfqs){
       '<td>' + sideBadge(r.side) + '</td>' +
       '<td><b>' + esc(rfqGpu(r)) + '</b> ' + esc(r.asset_type || "node") + '</td>' +
       '<td class="num">' + esc(rfqQty(r)) + '</td>' +
-      '<td>Grade ' + esc(rfqGradeMin(r)) + ' min · ' + esc(rfqWarrantyMin(r)) + ' mo · ≤' +
+      '<td>Condition ' + esc(rfqGradeMin(r)) + ' min · ' + esc(rfqWarrantyMin(r)) + ' mo · ≤' +
         esc(rfqMaxLead(r)) + 'd</td>' +
       '<td>' + esc(rfqDelivery(r)) + '</td>' +
       '<td><span class="countdown ' + cd.cls + '">' + esc(cd.text) + '</span></td>' +
-      '<td>' + statusBadge(r.status) + '</td></tr>';
+      '<td>' + statusBadge(r.status) + myResultChip(r.my_result) + '</td></tr>';
   }).join("");
   return '<div style="overflow-x:auto"><table class="blotter"><thead><tr><th>RFQ / posted UTC</th><th>Side</th>' +
     '<th>Asset</th><th class="num">Qty</th><th>Terms</th><th>Delivery</th><th>Quote deadline</th><th>Status</th></tr></thead><tbody>' + rows +
@@ -1475,9 +1605,11 @@ function createRfqView(){
         '<option value="sell">Sell — I want to sell / liquidate</option></select>') +
       field("GPU", '<select id="f-gpu">' + gpuOpts + '</select>') +
       field("Quantity (nodes)", '<input id="f-qty" type="number" min="1" max="1000" step="1" value="4">', "qty") +
-      field("Grade minimum", '<select id="f-grade"><option value="A">A — new / sealed</option>' +
-        '<option value="B">B — refurbished / like-new</option>' +
-        '<option value="C" selected>C — used / tested</option></select>') +
+      field("Condition minimum", '<select id="f-grade">' +
+        '<option value="NEW">New — sealed</option>' +
+        '<option value="REFURBISHED">Refurbished — like-new</option>' +
+        '<option value="USED" selected>Used — tested</option>' +
+        '<option value="AS_IS">As-is — untested</option></select>') +
       field("Warranty floor (months)", '<input id="f-warranty" type="number" min="0" max="120" step="1" value="12">', "warranty") +
       field("Max lead time (days)", '<input id="f-lead" type="number" min="1" max="365" step="1" value="45">', "lead") +
       field("Delivery city", '<input id="f-city" type="text" placeholder="Dallas" autocomplete="address-level2">', "city") +
@@ -1558,16 +1690,33 @@ function rfqDetailView(id){
     return Promise.resolve();
   }
   setView(loadingHtml());
-  return api("/api/rfqs/" + encodeURIComponent(id)).then(function(data){
-    renderRfqDetail(id, data || {});
-  }).catch(function(err){ setView(errorHtml(err)); });
+  return Promise.all([
+    api("/api/rfqs/" + encodeURIComponent(id)),
+    api("/api/award-approvals").catch(function(){ return {approvals:[]}; })
+  ]).then(function(res){
+    var approvals = (res[1].approvals || []).filter(function(a){
+      return a.rfq_id === id; });
+    renderRfqDetail(id, res[0] || {}, approvals);
+  }).catch(function(err){
+    // A designated approver may not see the RFQ itself (blindness);
+    // they still get their approval card.
+    return api("/api/award-approvals").then(function(res){
+      var approvals = (res.approvals || []).filter(function(a){
+        return a.rfq_id === id; });
+      if (!approvals.length) throw err;
+      setView('<h1>Large-award approval</h1>' +
+        approvalsCard(id, approvals));
+      bindApprovalButtons(id);
+    }).catch(function(){ setView(errorHtml(err)); });
+  });
 }
 function rfqTermsCard(r){
   return '<div class="card"><div class="row"><h3 style="margin:0">RFQ ' + esc(r.id) + '</h3>' +
     '<span class="badge b-sample">Sample scenario</span>' + statusBadge(r.status) + '</div>' +
     '<div class="grid" style="margin-top:12px">' +
     kv("Asset", rfqQty(r) + " × " + rfqGpu(r) + " 8-GPU node") +
-    kv("Grade minimum", rfqGradeMin(r) + " (A new · B refurbished · C used)") +
+    kv("Condition minimum", rfqGradeMin(r) +
+      " (NEW > REFURBISHED > USED > AS_IS)") +
     kv("Warranty floor", rfqWarrantyMin(r) + " months") +
     kv("Max lead time", rfqMaxLead(r) + " days") +
     kv("Delivery", rfqDelivery(r)) +
@@ -1579,86 +1728,140 @@ function rfqTermsCard(r){
       : "") +
     '</div></div>';
 }
+function collarBadge(q){
+  var c = q.price_collar;
+  if (!c || !c.flagged) return "";
+  return '<div><span class="badge b-warn">Price collar: ' +
+    esc(c.status) + ' (' + esc(c.ratio) + 'x cited median ' +
+    fmt(c.reference_cents) + ')</span></div>';
+}
 function quoteCompliance(q){
   if (q.compliant)
-    return '<span class="badge b-good">Compliant</span>';
+    return '<span class="badge b-good">Compliant</span>' + collarBadge(q);
   var reasons = (q.reasons || []).join("; ");
-  return '<span class="badge b-bad">Non-compliant</span>' +
+  return '<span class="badge b-bad">Non-compliant</span>' + collarBadge(q) +
     (reasons ? '<div class="muted">' + esc(reasons) + '</div>' : "");
 }
 function buyerQuotesCard(rfq, quotes){
   var sorted = quotes.slice().sort(function(a, b){
-    if (!!a.compliant !== !!b.compliant) return a.compliant ? -1 : 1;
-    return (a.landed_unit_cents || 0) - (b.landed_unit_cents || 0);
+    return quoteRank(a) - quoteRank(b) ||
+      (a.landed_unit_cents || 0) - (b.landed_unit_cents || 0);
   });
   if (!sorted.length)
     return '<div class="card"><h3 style="margin-top:0">Blind quotes</h3>' +
       emptyHtml("No quotes yet. Dealers quote blind — switch to a Dealer role above to submit one, then come back as Buyer.") + '</div>';
   var canAward = rfq.status === "open";
-  var best = (sorted.filter(function(q){ return q.compliant; })[0] || {}).landed_unit_cents || null;
+  var best = (sorted.filter(function(q){ return q.awardable; })[0] || {}).landed_unit_cents || null;
   var rows = sorted.map(function(q, qi){
     var status = q.status && q.status !== "submitted"
       ? ' <span class="badge b-warn">' + esc(q.status) + '</span>' : "";
-    var acceptBtn = canAward
+    var ownBtns = (canAward && q.is_own &&
+        q.status === "submitted")
+      ? '<button class="btn secondary small" type="button" data-withdraw="' +
+        esc(q.id) + '">Withdraw</button>' +
+        (q.quote_type === "indicative"
+          ? ' <button class="btn small" type="button" data-convert="' +
+            esc(q.id) + '">Convert to firm</button>' : "")
+      : "";
+    var acceptBtn = ownBtns || (canAward
       ? '<button class="btn small" type="button" data-accept="' + esc(q.id) + '"' +
-        (q.compliant ? "" : " disabled title=\"Non-compliant quotes cannot win\"") + '>Accept</button>'
-      : '<span class="muted">—</span>';
+        (q.awardable ? "" : " disabled title=\"" +
+          (q.status === "withdrawn" ? "Withdrawn quotes cannot win"
+            : q.quote_type === "indicative"
+              ? "Indicative quotes cannot be awarded — the dealer must convert to firm first"
+              : "Non-compliant quotes cannot win") + "\"") + '>Accept</button>'
+      : '<span class="muted">—</span>');
     var vsBest = best && q.landed_unit_cents
       ? ((q.landed_unit_cents - best) / best * 100) : null;
     var barW = best && q.landed_unit_cents ? Math.min(100, Math.round(best / q.landed_unit_cents * 100)) : 0;
-    return '<tr><td class="num">' + (qi + 1) + '</td><td><b>' + esc(q.dealer_name || q.dealer_id || "Dealer") + '</b>' + status +
-      '<div>' + laneBadge("firm") + '</div></td>' +
+    return '<tr><td class="num">' + (qi + 1) + '</td><td><b>' + esc(quoteWho(q, qi)) + '</b>' + status +
+      (q.dealer_name ? "" : '<div class="muted">identity hidden until award</div>') +
+      '<div>' + quoteTypeBadge(q) + '</div></td>' +
       '<td class="num">' + fmt(q.unit_cents) + '</td>' +
       '<td class="num">' + fmt(q.shipping_cents) + '</td>' +
       '<td class="num"><b>' + fmt(q.landed_unit_cents) + '</b>' +
       '<div class="ladder-bar"><div class="' + (q.compliant ? "" : "noncomp") + '" style="width:' + barW + '%"></div></div>' +
-      '<div class="muted">' + (vsBest === null ? "" : vsBest <= 0.01 ? "best compliant" : "+" + vsBest.toFixed(1) + "% vs best") + '</div></td>' +
+      '<div class="muted">' + (vsBest === null ? "" : vsBest <= 0.01 ? "best firm" : "+" + vsBest.toFixed(1) + "% vs best firm") + '</div></td>' +
       '<td class="num"><b>' + fmt(q.landed_total_cents) + '</b><div class="muted">' + fmtCents(q.landed_total_cents) + '</div></td>' +
-      '<td>Grade ' + esc(q.grade) + ' · ' + esc(q.lead_days) + 'd lead · ' + esc(q.warranty_months) + ' mo warranty</td>' +
+      '<td>Condition ' + esc(conditionLabel(q.condition || q.grade)) + ' · ' + esc(q.lead_days) + 'd lead · ' + esc(q.warranty_months) + ' mo warranty</td>' +
       '<td>' + quoteCompliance(q) + '</td>' +
       '<td>' + acceptBtn + '</td></tr>';
   }).join("");
-  return '<div class="card"><h3 style="margin-top:0">Quote ladder — blind firm quotes ranked by landed cost ' +
+  return '<div class="card"><h3 style="margin-top:0">Quote ladder — blind quotes ranked by landed cost ' +
     '<span class="badge b-sample">Sample quotes</span></h3>' +
-    '<p class="muted">Cheapest headline does not win if it breaks the RFQ terms. ' +
+    '<p class="muted">Firm quotes rank first and are the only ones that can be awarded. ' +
+    'Indicative quotes are labelled price indications — never awardable until the dealer converts ' +
+    'one to firm. Withdrawn quotes cannot win. Cheapest headline does not win if it breaks the RFQ terms. ' +
+    'Quotes are anonymised (Quote 1, Quote 2, …) until award; only the winner is named, to the trade parties. ' +
     'Accepting opens a binding confirmation and can happen exactly once — the server rejects a second award.</p>' +
-    '<div style="overflow-x:auto"><table class="blotter"><thead><tr><th class="num">#</th><th>Dealer</th><th class="num">Unit price</th><th class="num">Shipping</th>' +
+    '<div style="overflow-x:auto"><table class="blotter"><thead><tr><th class="num">#</th><th>Quote</th><th class="num">Unit price</th><th class="num">Shipping</th>' +
     '<th class="num">Landed / node</th><th class="num">Landed total</th><th>Terms</th><th>Compliance</th><th></th></tr></thead>' +
     '<tbody>' + rows + '</tbody></table></div></div>';
 }
 function dealerQuoteCard(rfq, quotes){
   var mine = quotes.filter(function(q){
-    return (q.dealer_id || q.dealerId) === session.actor;
+    return q.is_own || (q.dealer_id || q.dealerId) === session.actor;
   })[0] || quotes[0];
   var blindNote = '<p class="muted">Blind market: you cannot see any other dealer\u2019s price, ' +
-    'identity in the ranking, or your rank. The buyer\u2019s city and street stay hidden until award. ' +
-    'One firm quote per dealer per RFQ.</p>';
-  if (mine){
-    return '<div class="card"><h3 style="margin-top:0">Your quote <span class="badge b-sample">Sample</span></h3>' +
+    'identity, or your rank before award. After award you see only your own rank — never a rival\u2019s price or who won. The buyer\u2019s city and street stay hidden until award. ' +
+    'One live quote per dealer per RFQ. A firm quote can be awarded; an indicative quote is a ' +
+    'labelled price indication only and cannot be awarded until you convert it to firm. ' +
+    'You may withdraw your quote any time before an award, then resubmit (the version number goes up).</p>';
+  if (mine && mine.status !== "withdrawn"){
+    var actions = "";
+    if (rfq.status === "open" && mine.status === "submitted"){
+      actions = '<div class="row" style="margin-top:12px">' +
+        (mine.quote_type === "indicative"
+          ? '<button class="btn small" type="button" data-convert="' +
+            esc(mine.id) + '">Convert to firm</button>' : "") +
+        '<button class="btn secondary small" type="button" data-withdraw="' +
+        esc(mine.id) + '">Withdraw quote</button></div>' +
+        (mine.quote_type === "indicative"
+          ? '<p class="muted">Indicative: the buyer can see this price but cannot award it. ' +
+            'Convert to firm to make it awardable.</p>' : "");
+    }
+    return '<div class="card"><h3 style="margin-top:0">Your quote ' + quoteTypeBadge(mine) + '</h3>' +
       '<div class="grid">' +
       kv("Your unit price", fmt(mine.unit_cents) + " / node") +
       kv("Your shipping", fmt(mine.shipping_cents)) +
       kv("Your landed price", fmt(mine.landed_unit_cents) + " / node") +
       kv("Your landed total", fmt(mine.landed_total_cents)) +
-      kv("Your terms", "Grade " + mine.grade + " · " + mine.lead_days + "d · " + mine.warranty_months + " mo") +
+      kv("Your terms", "Condition " + conditionLabel(mine.condition || mine.grade) + " · " + mine.lead_days + "d · " + mine.warranty_months + " mo") +
       kv("Quote status", mine.status || "submitted") +
-      '</div>' + '<p style="margin:12px 0 0">' + quoteCompliance(mine) + '</p>' + blindNote + '</div>';
+      kv("Quote type", mine.quote_type === "indicative" ? "Indicative — not awardable" : "Firm — awardable") +
+      kv("Version", "v" + (mine.version || 1)) +
+      '</div>' + '<p style="margin:12px 0 0">' + quoteCompliance(mine) + '</p>' +
+      actions + blindNote + '</div>';
   }
+  var withdrawnNote = mine
+    ? '<p class="muted">Your previous quote (v' + esc(mine.version || 1) +
+      ') is <b>withdrawn</b> and cannot be awarded. Resubmitting below ' +
+      'creates version v' + esc((mine.version || 1) + 1) + '.</p>'
+    : "";
   if (rfq.status !== "open"){
     return '<div class="card"><h3 style="margin-top:0">Your quote</h3>' +
       emptyHtml("This RFQ is " + rfq.status + " — quoting is closed, and you did not quote on it.") +
       blindNote + '</div>';
   }
-  return '<div class="card"><h3 style="margin-top:0">Submit a blind firm quote</h3>' + blindNote +
+  return '<div class="card"><h3 style="margin-top:0">' +
+    (mine ? "Resubmit a blind quote" : "Submit a blind quote") + '</h3>' +
+    withdrawnNote + blindNote +
     '<form id="quoteForm" novalidate><div class="formgrid">' +
+    field("Quote type", '<select id="q-type">' +
+      '<option value="firm" selected>Firm — can be awarded, binding if accepted</option>' +
+      '<option value="indicative">Indicative — price indication only, cannot be awarded</option></select>') +
     field("Unit price per node (USD)", '<input id="q-price" type="number" min="1" step="any" placeholder="213000">', "qprice") +
     field("Shipping total (USD)", '<input id="q-shipping" type="number" min="0" step="any" value="0">', "qship") +
-    field("Grade offered", '<select id="q-grade"><option value="A">A — new</option>' +
-      '<option value="B">B — refurbished</option><option value="C" selected>C — used</option></select>') +
+    field("Condition offered", '<select id="q-grade">' +
+      '<option value="NEW">NEW — new</option>' +
+      '<option value="REFURBISHED">Refurbished</option>' +
+      '<option value="USED" selected>USED — used</option>' +
+      '<option value="AS_IS">As-is</option></select>') +
     field("Lead time (days)", '<input id="q-lead" type="number" min="1" step="1" value="30">', "qlead") +
     field("Warranty (months)", '<input id="q-warranty" type="number" min="0" step="1" value="12">', "qwarranty") +
-    '</div><button class="btn" id="quoteSubmit" type="submit">Submit blind firm quote</button>' +
-    '<p class="muted">Firm means firm: if the buyer accepts, the landed total becomes a binding trade.</p>' +
+    '</div><button class="btn" id="quoteSubmit" type="submit">Submit blind quote</button>' +
+    '<p class="muted">Firm means firm: if the buyer accepts, the landed total becomes a binding trade. ' +
+    'Indicative quotes are labelled as such and can never be awarded until you convert them to firm.</p>' +
     '</form></div>';
 }
 function tradeCard(trade){
@@ -1668,7 +1871,8 @@ function tradeCard(trade){
     var cls = trade.status === s ? "now" : (cur > idx && cur !== -1 ? "done" : "");
     return '<span class="step ' + cls + '">' + esc(SETTLEMENT_LABELS[s] || s) + '</span>';
   }).join("");
-  var next = (trade.legal_next || LEGAL_NEXT[trade.status] || []).map(function(n){
+  var next = (trade.dispute_frozen ? []
+    : (trade.legal_next || LEGAL_NEXT[trade.status] || [])).map(function(n){
     return '<button class="btn secondary small" type="button" data-transition="' + esc(n) + '">' +
       'Advance: ' + esc(SETTLEMENT_LABELS[n] || n) + '</button>';
   }).join(" ");
@@ -1681,7 +1885,16 @@ function tradeCard(trade){
     kv("Quantity", pick(trade, ["quantity","qty"], "—") + " nodes") +
     kv("Total", fmt(total) + "  (" + fmtCents(total) + ")") +
     kv("Settlement status", SETTLEMENT_LABELS[trade.status] || trade.status || "—") +
+    kv("Carrier / tracking", ((trade.logistics || {}).carrier || "—") +
+      " · " + ((trade.logistics || {}).tracking_number || "—")) +
+    kv("ETA", (trade.logistics || {}).eta_at || "—") +
+    kv("Insurance", ((trade.insurance || {}).provider || "—") + " · " +
+      ((trade.insurance || {}).policy_ref || "—")) +
     '</div>' +
+    (trade.dispute_frozen
+      ? '<p class="muted"><b>Dispute-frozen.</b> Settlement is blocked ' +
+        'until an operator resolves it. Reason: ' +
+        esc(trade.dispute_reason || "—") + '</p>' : '') +
     '<div class="steps" aria-label="Settlement progress">' + steps + '</div>' +
     (next
       ? '<div class="row">' + next + '</div>' +
@@ -1689,7 +1902,138 @@ function tradeCard(trade){
         'Inspection must pass before settlement; only a settled trade enters the price mark.</p>'
       : '<p class="muted">Trade is ' + esc(trade.status) + ' — no further transitions.' +
         (trade.status === "settled" ? ' Its price is now one anonymised observation in the Market mark.' : '') + '</p>') +
+    trustCard(trade) +
     '</div>';
+}
+/* Document vault stub + logistics/insurance + dispute freeze.
+   Parties only (server-enforced). No file bytes are stored; e-sign
+   records an intent acknowledgement hash and is not a legal signature. */
+function trustCard(trade){
+  if (!trade || ["settled","cancelled"].indexOf(trade.status) !== -1 &&
+      !trade.dispute_frozen) return "";
+  var lg = trade.logistics || {}, ins = trade.insurance || {};
+  return '<hr><h4 style="margin:8px 0">Documents, logistics &amp; insurance</h4>' +
+    '<p class="muted">Document vault stub: metadata + SHA-256 hash only, ' +
+    'parties only; no file bytes are stored here. E-sign is an audit stub ' +
+    'recording intent — not a legal signature. Insurance is ' +
+    'party-recorded and not verified with any insurer.</p>' +
+    '<div id="trustDocs"><p class="muted">Loading documents…</p></div>' +
+    '<div id="trustSerials"></div>' +
+    '<div class="formgrid">' +
+    field("Document type", '<select id="td-type">' +
+      '<option value="contract">Contract</option>' +
+      '<option value="insurance">Insurance</option>' +
+      '<option value="logistics">Logistics</option>' +
+      '<option value="other">Other</option></select>') +
+    field("Document title", '<input id="td-title" maxlength="200" ' +
+      'placeholder="Master sale agreement">') +
+    field("SHA-256 hash (64 hex)", '<input id="td-hash" maxlength="64" ' +
+      'placeholder="aabbcc…">') +
+    '</div><div class="row"><button class="btn secondary small" ' +
+    'type="button" id="td-add">Add document hash</button></div>' +
+    '<div class="formgrid">' +
+    field("Carrier", '<input id="tl-carrier" maxlength="200" value="' +
+      esc(lg.carrier || "") + '">') +
+    field("Tracking number", '<input id="tl-tracking" maxlength="100" value="' +
+      esc(lg.tracking_number || "") + '">') +
+    field("ETA (ISO date)", '<input id="tl-eta" placeholder="2027-01-10" value="' +
+      esc((lg.eta_at || "").slice(0, 10)) + '">') +
+    field("Insurance provider", '<input id="tl-ins-provider" maxlength="200" value="' +
+      esc(ins.provider || "") + '">') +
+    field("Insurance policy ref", '<input id="tl-ins-policy" maxlength="200" value="' +
+      esc(ins.policy_ref || "") + '">') +
+    field("Insurance evidence document id", '<input id="tl-ins-doc" value="' +
+      esc(ins.evidence_document_id || "") + '">') +
+    '</div><div class="row"><button class="btn secondary small" ' +
+    'type="button" id="tl-save">Save logistics / insurance</button></div>' +
+    (trade.dispute_frozen ? "" :
+      '<div class="formgrid">' +
+      field("Dispute reason (freezes settlement)",
+        '<input id="td-dispute" maxlength="500" ' +
+        'placeholder="Why should settlement freeze?">') +
+      '</div><div class="row"><button class="btn secondary small" ' +
+      'type="button" id="td-freeze">Freeze trade (dispute)</button></div>');
+}
+function bindTrustEvents(id, trade){
+  if (!trade || !document.getElementById("trustDocs")) return;
+  var base = "/api/trades/" + encodeURIComponent(trade.id);
+  function loadDocs(){
+    return api(base + "/documents").then(function(d){
+      var el = document.getElementById("trustDocs");
+      if (!el) return;
+      el.innerHTML = (d.documents || []).length
+        ? '<ul class="timeline">' + d.documents.map(function(doc){
+            return '<li><b>' + esc(doc.doc_type) + '</b> · ' +
+              esc(doc.title) + ' · <code>' +
+              esc(String(doc.content_hash).slice(0, 12)) + '…</code> · ' +
+              esc(doc.esign_status) +
+              (doc.doc_type === "contract"
+                ? ' <button class="btn secondary small" type="button" ' +
+                  'data-sign="' + esc(doc.id) + '">E-sign stub (intent)</button>'
+                : '') + '</li>';
+          }).join("") + '</ul>'
+        : emptyHtml("No documents in the vault yet.");
+      Array.prototype.forEach.call(el.querySelectorAll("[data-sign]"),
+        function(btn){
+          btn.addEventListener("click", function(){
+            if (!window.confirm("Record an e-sign audit stub? This " +
+                "records intent only and is not a legal signature."))
+              return;
+            btn.disabled = true;
+            api(base + "/documents/" +
+                encodeURIComponent(btn.getAttribute("data-sign")) + "/sign",
+                {method:"POST", body:{intent_ack:true}})
+              .then(function(){ toast("E-sign stub recorded."); return loadDocs(); })
+              .catch(function(err){ btn.disabled = false; toast(err.message, true); });
+          });
+        });
+    }).catch(function(err){
+      var el = document.getElementById("trustDocs");
+      if (el) el.innerHTML = emptyHtml(err.message);
+    });
+  }
+  loadDocs();
+  api(base + "/serials").then(function(d){
+    var el = document.getElementById("trustSerials");
+    if (el && (d.serials || []).length)
+      el.innerHTML = '<p class="muted">Registered serials: ' +
+        d.serials.map(function(s){ return esc(s.serial); }).join(", ") + '</p>';
+  }).catch(function(){});
+  var add = document.getElementById("td-add");
+  if (add) add.addEventListener("click", function(){
+    add.disabled = true;
+    api(base + "/documents", {method:"POST", body:{
+      doc_type: document.getElementById("td-type").value,
+      title: document.getElementById("td-title").value,
+      content_hash: document.getElementById("td-hash").value.trim()
+    }}).then(function(){ toast("Document hash added to vault.");
+      add.disabled = false; return loadDocs(); })
+      .catch(function(err){ add.disabled = false; toast(err.message, true); });
+  });
+  var save = document.getElementById("tl-save");
+  if (save) save.addEventListener("click", function(){
+    save.disabled = true;
+    api(base + "/logistics", {method:"POST", body:{
+      carrier: document.getElementById("tl-carrier").value,
+      tracking_number: document.getElementById("tl-tracking").value,
+      eta_at: document.getElementById("tl-eta").value || null,
+      insurance_provider: document.getElementById("tl-ins-provider").value,
+      insurance_policy_ref: document.getElementById("tl-ins-policy").value,
+      insurance_evidence_document_id:
+        document.getElementById("tl-ins-doc").value || null
+    }}).then(function(){ toast("Logistics / insurance saved.");
+      return rfqDetailView(id).then(scrollToTrade); })
+      .catch(function(err){ save.disabled = false; toast(err.message, true); });
+  });
+  var freeze = document.getElementById("td-freeze");
+  if (freeze) freeze.addEventListener("click", function(){
+    freeze.disabled = true;
+    api(base + "/dispute/freeze", {method:"POST", body:{
+      reason: document.getElementById("td-dispute").value}})
+      .then(function(){ toast("Trade dispute-frozen. Settlement is blocked.");
+        return rfqDetailView(id).then(scrollToTrade); })
+      .catch(function(err){ freeze.disabled = false; toast(err.message, true); });
+  });
 }
 function auditCard(audit, title){
   var items = (audit || []).map(function(a){
@@ -1701,7 +2045,47 @@ function auditCard(audit, title){
     (items ? '<ul class="timeline">' + items + '</ul>'
            : emptyHtml("No audit events yet.")) + '</div>';
 }
-function renderRfqDetail(id, data){
+function approvalsCard(id, approvals){
+  if (!approvals || !approvals.length) return "";
+  var rows = approvals.map(function(a){
+    var mine = session.actor && a.approver_id === session.actor &&
+      a.status === "pending";
+    return '<div class="row"><div class="grow"><b>' + esc(a.id) +
+      '</b> · total ' + fmt(a.total_cents) + ' · requested by ' +
+      esc(a.requested_by) + ' · approver ' +
+      esc(a.approver_id || "company owner") + ' · ' +
+      '<span class="badge b-warn">' + esc(a.status) + '</span></div>' +
+      (mine
+        ? '<button class="btn small" type="button" data-approval-decision="approve" data-approval-id="' + esc(a.id) + '">Approve</button>' +
+          '<button class="btn secondary small" type="button" data-approval-decision="reject" data-approval-id="' + esc(a.id) + '">Reject</button>'
+        : "") + '</div>';
+  }).join("");
+  return '<div class="card"><h3 style="margin-top:0">Four-eyes ' +
+    'large-award approval</h3><p class="muted">Awards above the ' +
+    'threshold bind only after a second approver confirms.</p>' +
+    rows + '</div>';
+}
+function bindApprovalButtons(id){
+  Array.prototype.forEach.call(
+    document.querySelectorAll("[data-approval-decision]"),
+    function(btn){
+      btn.addEventListener("click", function(){
+        btn.disabled = true;
+        api("/api/award-approvals/" +
+          encodeURIComponent(btn.getAttribute("data-approval-id")) +
+          "/" + btn.getAttribute("data-approval-decision"),
+          {method:"POST", body:{}})
+          .then(function(){
+            toast("Approval " + btn.getAttribute("data-approval-decision") +
+              "d. The creator can now award.");
+            return rfqDetailView(id);
+          })
+          .catch(function(err){ btn.disabled = false;
+            toast(err.message, true); });
+      });
+    });
+}
+function renderRfqDetail(id, data, approvals){
   var rfq = data.rfq || {};
   var quotes = data.quotes || [];
   var trade = data.trade || null;
@@ -1717,15 +2101,45 @@ function renderRfqDetail(id, data){
   else if (session.role === "dealer") body += dealerQuoteCard(rfq, quotes);
   else body += '<div class="card"><h3 style="margin-top:0">Quotes</h3>' +
     emptyHtml("Private while the RFQ is live. The Market view shows the settled-trade mark, never individual quotes.") + '</div>';
-  body += tradeCard(trade) + auditCard(audit);
+  body += myResultCard(data.my_result) + approvalsCard(id, approvals) +
+    tradeCard(trade) + auditCard(audit);
   setView(body);
   bindDetailEvents(id, rfq, quotes, trade);
+  bindApprovalButtons(id);
 }
 function bindDetailEvents(id, rfq, quotes, trade){
   Array.prototype.forEach.call(document.querySelectorAll("[data-accept]"), function(btn){
     btn.addEventListener("click", function(){
       var q = quotes.filter(function(x){ return String(x.id) === btn.getAttribute("data-accept"); })[0];
       if (q) openAwardModal(id, rfq, q);
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-withdraw]"), function(btn){
+    btn.addEventListener("click", function(){
+      if (!window.confirm("Withdraw your quote? It can no longer be awarded. You may resubmit afterwards.")) return;
+      btn.disabled = true;
+      api("/api/rfqs/" + encodeURIComponent(id) + "/quotes/" +
+          encodeURIComponent(btn.getAttribute("data-withdraw")) + "/withdraw",
+          {method:"POST", body:{}})
+        .then(function(){
+          toast("Quote withdrawn. It cannot be awarded; you may resubmit a new version.");
+          return rfqDetailView(id);
+        })
+        .catch(function(err){ btn.disabled = false; toast(err.message, true); });
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-convert]"), function(btn){
+    btn.addEventListener("click", function(){
+      if (!window.confirm("Convert this indicative quote to firm? It becomes awardable and binding if accepted.")) return;
+      btn.disabled = true;
+      api("/api/rfqs/" + encodeURIComponent(id) + "/quotes/" +
+          encodeURIComponent(btn.getAttribute("data-convert")) + "/convert-to-firm",
+          {method:"POST", body:{}})
+        .then(function(){
+          toast("Quote converted to firm — now awardable.");
+          return rfqDetailView(id);
+        })
+        .catch(function(err){ btn.disabled = false; toast(err.message, true); });
     });
   });
   Array.prototype.forEach.call(document.querySelectorAll("[data-transition]"), function(btn){
@@ -1742,6 +2156,7 @@ function bindDetailEvents(id, rfq, quotes, trade){
         .catch(function(err){ btn.disabled = false; toast(err.message, true); });
     });
   });
+  bindTrustEvents(id, trade);
   var form = document.getElementById("quoteForm");
   if (form) form.addEventListener("submit", function(ev){
     ev.preventDefault();
@@ -1757,17 +2172,34 @@ function bindDetailEvents(id, rfq, quotes, trade){
     if (!valid) { toast("Fix the highlighted fields and try again.", true); return; }
     var btn = document.getElementById("quoteSubmit");
     btn.disabled = true; btn.textContent = "Submitting…";
-    api("/api/rfqs/" + encodeURIComponent(id) + "/quotes", {method:"POST", body:{
+    var qtype = document.getElementById("q-type").value;
+    var quoteBody = {
       unit_cents: Math.round(price * 100),
       shipping_cents: Math.round(shipping * 100),
       grade: document.getElementById("q-grade").value,
       lead_days: lead,
-      warranty_months: warranty
-    }}).then(function(){
-      toast("Blind firm quote submitted and stored. Other dealers still cannot see it.");
+      warranty_months: warranty,
+      quote_type: qtype
+    };
+    var submitQuote = function(){
+      return api("/api/rfqs/" + encodeURIComponent(id) + "/quotes",
+        {method:"POST", body:quoteBody});
+    };
+    submitQuote().catch(function(err){
+      // Fat-finger guard: confirm the flagged price explicitly.
+      if (err.code === "price_collar_confirmation_required" &&
+          window.confirm(err.message + "\n\nSubmit at this price anyway?")) {
+        quoteBody.price_collar_ack = true;
+        return submitQuote();
+      }
+      throw err;
+    }).then(function(){
+      toast(qtype === "indicative"
+        ? "Blind indicative quote submitted — labelled not awardable. Other dealers still cannot see it."
+        : "Blind firm quote submitted and stored. Other dealers still cannot see it.");
       return rfqDetailView(id);
     }).catch(function(err){
-      btn.disabled = false; btn.textContent = "Submit blind firm quote";
+      btn.disabled = false; btn.textContent = "Submit blind quote";
       toast(err.message, true);
     });
   });
@@ -1788,30 +2220,51 @@ function openAwardModal(rfqId, rfq, quote){
     '<p class="muted">Accepting this quote creates a <b>binding trade</b> immediately. ' +
     'Every other quote on this RFQ is rejected, and a second award is blocked by the server.</p>' +
     '<div class="grid">' +
-    kv("Winner", quote.dealer_name || quote.dealer_id || "Dealer") +
+    kv("Winner", quoteWho(quote) +
+      (quote.dealer_name ? "" : " (identity revealed after award)")) +
     kv("Asset", rfqQty(rfq) + " × " + rfqGpu(rfq) + " nodes") +
     kv("Landed / node", fmt(quote.landed_unit_cents)) +
     kv("Landed total", fmt(quote.landed_total_cents) + " (" + fmtCents(quote.landed_total_cents) + ")") +
-    kv("Terms", "Grade " + quote.grade + " · " + quote.lead_days + "d lead · " + quote.warranty_months + " mo warranty") +
+    kv("Terms", "Condition " + conditionLabel(quote.condition || quote.grade) + " · " + quote.lead_days + "d lead · " + quote.warranty_months + " mo warranty") +
     kv("Delivery", rfqDelivery(rfq)) +
     '</div>' +
+    (quote.price_collar && quote.price_collar.flagged
+      ? '<label class="check" for="collarAck"><input type="checkbox" id="collarAck">' +
+        '<span><b>Price collar:</b> this price is ' +
+        esc(quote.price_collar.ratio) + 'x the cited median (' +
+        fmt(quote.price_collar.reference_cents) + '). I confirm the ' +
+        'price is intended, not a typing error.</span></label>' : "") +
     '<label class="check" for="bindingAck"><input type="checkbox" id="bindingAck">' +
     '<span>I understand acceptance creates a <b>binding trade</b> at the landed total above.</span></label>' +
+    '<p class="muted">Large awards need a second approver. Optional: ' +
+    'participant id of the approver (blank = company owner).</p>' +
+    '<input id="approverId" type="text" placeholder="e.g. buyer-2" ' +
+    'style="width:100%;margin-bottom:12px">' +
     '<div class="row" style="justify-content:flex-end">' +
     '<button class="btn secondary" type="button" id="modalCancel">Cancel</button>' +
     '<button class="btn" type="button" id="modalConfirm" disabled>Accept — create binding trade</button>' +
     '</div>';
   document.getElementById("modalBack").className = "modal-back open";
   var ack = document.getElementById("bindingAck");
+  var collarAck = document.getElementById("collarAck");
   var confirm = document.getElementById("modalConfirm");
-  ack.addEventListener("change", function(){ confirm.disabled = !ack.checked; });
+  var syncConfirm = function(){
+    confirm.disabled = !ack.checked || (collarAck && !collarAck.checked);
+  };
+  ack.addEventListener("change", syncConfirm);
+  if (collarAck) collarAck.addEventListener("change", syncConfirm);
   document.getElementById("modalCancel").addEventListener("click", closeAwardModal);
   confirm.addEventListener("click", function(){
     if (!ack.checked || !modalState) return;
     confirm.disabled = true; confirm.textContent = "Awarding…";
+    var awardBody = {quote_id:modalState.quote.id, binding_ack:true};
+    if (collarAck && collarAck.checked) awardBody.price_collar_ack = true;
+    var approverEl = document.getElementById("approverId");
+    if (approverEl && approverEl.value.trim())
+      awardBody.approver_id = approverEl.value.trim();
     api("/api/rfqs/" + encodeURIComponent(modalState.rfqId) + "/award", {
       method:"POST",
-      body:{quote_id:modalState.quote.id, binding_ack:true},
+      body:awardBody,
       idempotencyKey:modalState.idempotencyKey
     }).then(function(data){
       var trade = data && (data.trade || data);
@@ -1820,9 +2273,28 @@ function openAwardModal(rfqId, rfq, quote){
       toast("Binding trade created: " + fmt(total) + " total. All other quotes rejected.");
       return rfqDetailView(rfqId).then(scrollToTrade);
     }).catch(function(err){
-      confirm.disabled = !ack.checked;
+      confirm.disabled = false;
       confirm.textContent = "Accept — create binding trade";
+      if (err.code === "price_collar_confirmation_required" &&
+          window.confirm(err.message + "\n\nAward at this price anyway?")) {
+        awardBody.price_collar_ack = true;
+        api("/api/rfqs/" + encodeURIComponent(modalState.rfqId) + "/award", {
+          method:"POST", body:awardBody,
+          idempotencyKey:modalState.idempotencyKey
+        }).then(function(){
+          closeAwardModal();
+          toast("Binding trade created at the confirmed price.");
+          return rfqDetailView(rfqId).then(scrollToTrade);
+        }).catch(function(e2){ toast(e2.message, true); });
+        return;
+      }
+      // four_eyes_approval_required / exposure_limit_exceeded /
+      // trading_halted: message already explains the next step.
       toast(err.message, true);
+      if (err.code === "four_eyes_approval_required") {
+        closeAwardModal();
+        rfqDetailView(rfqId);
+      }
     });
   });
   ack.focus();
@@ -1855,10 +2327,9 @@ function marketView(){
       rentalCard() +
       hardwareCard() +
       '<div class="card"><h3 style="margin-top:0">Methodology</h3>' +
-      '<p class="muted">The settled-trade mark is the median landed unit price of trades that reached ' +
+      '<p class="muted">The settled-trade mark is the quantity-weighted median landed unit price of settlement receipts from trades that reached ' +
       '<b>Settled</b> on this desk — inspection passed, payment secured, hardware delivered. ' +
-      'Firm quotes, however competitive, never enter the mark. Each settled trade contributes one ' +
-      'anonymised observation; counterparties are never shown. The observation count (n) and confidence ' +
+      'Firm and indicative quotes never enter the mark. Each settled trade creates one immutable receipt over a rolling 90-day window, with units and spread (IQR) shown; counterparties are never shown. The observation count (n) and confidence ' +
       'travel with the mark so a thin sample cannot masquerade as a deep market. Cited public values are ' +
       'appraisals, asking prices and rental list medians from the named sources — useful context, ' +
       'not executed-trade evidence.</p></div>'
@@ -1896,14 +2367,19 @@ function settledMarkCard(mark){
     return '<tr><td><b>' + esc(l.lane) + '</b>' +
       (l.sample ? ' <span class="badge b-sample">Sample</span>' : '') + '</td>' +
       '<td class="num"><b>' + (l.mark_cents ? fmt(l.mark_cents) : "suppressed") +
-      '</b></td><td>n=' + l.n + '</td><td>' + esc(l.confidence) + '</td></tr>';
+      '</b></td><td>n=' + l.n + (l.total_quantity ?
+        ' · ' + l.total_quantity + ' units' : '') + '</td><td>' +
+      (l.iqr_cents !== null && l.iqr_cents !== undefined ?
+        'IQR ' + fmt(l.iqr_cents) : '—') + '</td><td>' +
+      esc(l.confidence) + '</td></tr>';
   }).join("");
   return '<div class="card"><h3 style="margin-top:0">Settled-trade price marks — by lane</h3>' +
     '<p class="muted">One mark per GPU + asset type + condition; never averaged across lanes. ' +
     'Sample trades stay in Sample lanes and never enter the real mark. ' +
-    'Value hidden below n=3 per lane; counterparties never shown.</p>' +
+    'Quantity-weighted median of settlement receipts over a rolling 90-day window, ' +
+    'with IQR dispersion. Value hidden below n=3 per lane; counterparties never shown.</p>' +
     (rows ? '<div style="overflow-x:auto"><table class="blotter"><thead><tr><th>Lane</th>' +
-      '<th class="num">Mark (median settled)</th><th>Observations</th><th>Confidence</th>' +
+      '<th class="num">Mark (weighted median settled)</th><th>Receipts</th><th>Dispersion</th><th>Confidence</th>' +
       '</tr></thead><tbody>' + rows + '</tbody></table></div>'
       : '<p class="muted">No settled trade yet. Award a quote as Buyer and step settlement ' +
         'to “Settled” — only then does a mark appear. Quotes never enter the mark.</p>') +
@@ -1911,7 +2387,7 @@ function settledMarkCard(mark){
 }
 function observationsCard(observations){
   if (!observations.length)
-    return '<div class="card"><h3 style="margin-top:0">Market observations from the API</h3>' +
+    return '<div class="card"><h3 style="margin-top:0">Cited prices</h3>' +
       emptyHtml("The API returned no stored observations yet. Cited public reference data is shown below.") + '</div>';
   var rows = observations.map(function(o){
     var cents = pick(o, ["price_cents","value_cents","mark_cents","cents"], null);
@@ -1921,12 +2397,12 @@ function observationsCard(observations){
     return '<tr><td>' + esc([o.gpu, o.configuration, o.metric].filter(Boolean).join(" · ") ||
       pick(o, ["sku","asset","label"], "—")) +
       (o.note ? '<div class="muted">' + esc(o.note) + '</div>' : "") + '</td>' +
-      '<td>' + esc(pick(o, ["condition","grade"], "—")) + '</td>' +
+      '<td>' + esc(conditionLabel(pick(o, ["condition","grade"], "—"))) + '</td>' +
       '<td><b>' + fmt(cents) + '</b></td>' +
       '<td class="muted">' + esc(source) + (when ? " · " + esc(String(when).slice(0,10)) : "") +
       (url ? ' · <a href="' + esc(url) + '" target="_blank" rel="noopener">source</a>' : "") + '</td></tr>';
   }).join("");
-  return '<div class="card"><h3 style="margin-top:0">Market observations from the API ' +
+  return '<div class="card"><h3 style="margin-top:0">Cited prices (' + observations.length + ') ' +
     '<span class="badge b-real">Real public data</span></h3>' +
     '<p class="muted">Stored in the backend database by the data pipeline; every row carries its source and date.</p>' +
     '<div style="overflow-x:auto"><table><thead><tr><th>Configuration</th><th>Condition</th>' +
@@ -1979,7 +2455,7 @@ var RESEARCH_FACTS = [
    note:"Reported total; pricing follows the customer contract more than the chip, because chip residual value has no observable market price.",
    source:"Wing VC, How the GPU Became Collateral, accessed 2026-12-26",
    url:"https://www.wing.vc/content/how-the-gpu-became-collateral", tag:"Reported"},
-  {k:"$195k vs $196k", label:"Used H100 8-GPU node: appraisal vs median ask",
+  {k:"$195k vs $196k", label:"USED H100 8-GPU node: appraisal vs median ask",
    note:"Two public numbers for a similar node from different lanes — appraisal and asking price are not an executed price. Live rows below come from the API.",
    source:"American Compute Oct 2026 Rack Report; FastGPU listings read 2026-12-25/26",
    url:"https://www.amcompute.com/appraisals/h100", tag:"Real public data"}
@@ -2003,7 +2479,7 @@ function researchView(){
     }).join("");
     var boardRows = nodeObs.map(function(o){
       return '<tr><td>' + esc(o.gpu) + '</td><td>' + esc(o.configuration || "") + '</td><td>' +
-        esc(o.condition || "—") + '</td><td><b>' + fmt(o.value_cents) + '</b></td><td class="muted">' +
+        esc(conditionLabel(o.condition)) + '</td><td><b>' + fmt(o.value_cents) + '</b></td><td class="muted">' +
         esc(o.metric || "") + '</td><td class="muted">' + esc(o.source || "") + ' · ' +
         esc(String(o.observed_date || o.accessed_date || "").slice(0,10)) +
         (o.source_url ? ' · <a href="' + esc(o.source_url) + '" target="_blank" rel="noopener">source</a>' : "") +
@@ -2027,7 +2503,7 @@ function researchView(){
         esc(r[2]) + '</td><td><a href="' + r[3] + '">Open</a></td></tr>';
     }).join("");
     var fleetOptions = nodeObs.map(function(o){
-      return '<option value="' + o.value_cents + '">' + esc(o.gpu + " " + (o.condition || "") +
+      return '<option value="' + o.value_cents + '">' + esc(o.gpu + " " + conditionLabel(o.condition) +
         " node — " + fmt(o.value_cents)) + '</option>';
     }).join("");
     setView(
@@ -2303,6 +2779,215 @@ function logout(){
     });
 }
 
+
+/* ---------- Workspace: watchlists, templates, keys, webhooks, fleet ---------- */
+function workspaceView(){
+  if (!session.user){
+    setView('<h1>Watchlists &amp; fleet</h1><div class="card">' +
+      '<p class="muted">Log in as your company to manage watchlists, ' +
+      'templates, API keys, webhooks and your fleet register.</p>' +
+      '<a class="btn" href="#/login/buyer">Log in as Buyer</a> ' +
+      '<a class="btn secondary" href="#/login/dealer">Log in as Dealer</a></div>');
+    return Promise.resolve();
+  }
+  setView('<h1>Watchlists &amp; fleet</h1>' +
+    '<p class="lead">Price alerts, reusable request templates, API keys, ' +
+    'signed webhooks and your hardware register. Alerts only ever cover ' +
+    'requests you are invited to and quotes on your own requests.</p>' +
+    '<div id="wsBody">' + loadingHtml() + '</div>');
+  function rows(items, fn, empty){
+    return items && items.length ? items.map(fn).join("") :
+      '<p class="muted">' + esc(empty) + '</p>';
+  }
+  function load(){
+    return Promise.all([
+      api("/api/watchlists"), api("/api/rfq-templates"),
+      api("/api/api-keys"), api("/api/webhooks"),
+      api("/api/webhooks/deliveries?limit=10"), api("/api/fleet"),
+      api("/api/notifications?limit=20")
+    ]).then(function(r){
+      var watches = r[0].watchlists, templates = r[1].templates,
+        keys = r[2].api_keys, hooks = r[3].webhooks,
+        deliveries = r[4].deliveries, fleet = r[5],
+        notes = r[6].notifications.filter(function(n){
+          return n.event_type === "watchlist_alert" ||
+            n.event_type === "price_alert"; });
+      document.getElementById("wsBody").innerHTML =
+        '<div class="card"><h3>Alerts</h3>' + rows(notes, function(n){
+          return '<p><span class="badge b-info">' + esc(n.event_type) +
+            '</span> ' + esc(n.detail.gpu || "") + ' ' +
+            esc(conditionLabel(n.detail.condition || "")) +
+            (n.detail.unit_cents ? ' quote ' + fmt(n.detail.unit_cents) : '') +
+            (n.detail.cited_median_cents ?
+              ' cited median ' + fmt(n.detail.cited_median_cents) : '') +
+            ' <span class="muted">max ' + fmt(n.detail.max_price_cents) +
+            '</span></p>'; }, "No alerts yet.") + '</div>' +
+        '<div class="card"><h3>Watchlists</h3>' + rows(watches, function(w){
+          return '<p><b>' + esc(w.gpu) + '</b> ' +
+            esc(w.condition_display || conditionLabel(w.condition)) +
+            ' · max ' + fmt(w.max_price_cents) + ' · ' + esc(w.side) +
+            ' · ' + esc(w.status) + ' <button class="btn secondary small" ' +
+            'data-ws-watch="' + esc(w.id) + '" data-act="' +
+            (w.status === "active" ? "pause" : "resume") + '">' +
+            (w.status === "active" ? "Pause" : "Resume") + '</button></p>';
+        }, "No watchlists yet.") +
+        '<form id="wsWatchForm"><div class="formgrid">' +
+        field("GPU", '<select id="ws-gpu">' + GPUS.map(function(g){
+          return '<option>' + g + '</option>'; }).join("") + '</select>') +
+        field("Condition", '<select id="ws-cond"><option>new</option>' +
+          '<option>refurbished</option><option selected>used</option>' +
+          '<option value="as_is">as_is (AS_IS)</option></select>') +
+        field("Max price (USD)", '<input id="ws-max" type="number" min="1" value="200000">') +
+        '</div><button class="btn" type="submit">Add watchlist</button> ' +
+        '<button class="btn secondary" type="button" id="wsEval">' +
+        'Check cited prices now</button></form></div>' +
+        '<div class="card"><h3>Request templates</h3>' +
+        rows(templates, function(t){
+          return '<p><b>' + esc(t.name) + '</b> <span class="muted">' +
+            esc(t.payload.gpu || "") + ' x' + esc(t.payload.quantity || "") +
+            '</span> <button class="btn secondary small" data-ws-tpl="' +
+            esc(t.id) + '">Use template</button></p>';
+        }, "No templates yet — save one via the API (POST /api/rfq-templates).") +
+        '</div>' +
+        '<div class="card"><h3>API keys</h3>' + rows(keys, function(k){
+          return '<p><b>' + esc(k.name) + '</b> <code>' + esc(k.key_prefix) +
+            '…</code> ' + esc(k.effective_scopes.join("+")) + ' · ' +
+            esc(k.status) + (k.status === "active" ?
+              ' <button class="btn secondary small" data-ws-key="' +
+              esc(k.id) + '">Revoke</button>' : '') + '</p>';
+        }, "No API keys yet.") +
+        '<form id="wsKeyForm"><div class="formgrid">' +
+        field("Key name", '<input id="ws-keyname" type="text" value="integration">') +
+        field("Scope", '<select id="ws-keyscope"><option value="read">read</option>' +
+          '<option value="write">write (includes read)</option></select>') +
+        '</div><button class="btn" type="submit">Create API key</button>' +
+        '<p class="muted" id="wsKeySecret"></p></form></div>' +
+        '<div class="card"><h3>Webhooks</h3>' + rows(hooks, function(h){
+          return '<p><b>' + esc(h.name) + '</b> <span class="muted">' +
+            esc(h.url) + '</span> · ' + esc(h.event_types.join(", ")) +
+            ' · ' + esc(h.status) + '</p>';
+        }, "No webhooks yet.") +
+        '<form id="wsHookForm"><div class="formgrid">' +
+        field("Name", '<input id="ws-hookname" type="text" value="alerts">') +
+        field("HTTPS URL", '<input id="ws-hookurl" type="url" placeholder="https://example.com/hook">') +
+        '</div><button class="btn" type="submit">Add webhook</button>' +
+        '<p class="muted" id="wsHookSecret"></p></form>' +
+        '<h4>Recent signed deliveries (queued, not sent)</h4>' +
+        rows(deliveries, function(d){
+          return '<p><span class="badge b-info">' + esc(d.event_type) +
+            '</span> ' + esc(d.status) + ' <code>' +
+            esc(String(d.signature).slice(0, 23)) + '…</code></p>';
+        }, "No deliveries queued.") + '</div>' +
+        '<div class="card"><h3>Fleet register</h3>' +
+        '<p class="muted">' + esc(fleet.summary.label) + ' · total ' +
+        fmt(fleet.summary.total_valuation_cents) + ' across ' +
+        fleet.summary.valued_count + ' valued assets.</p>' +
+        rows(fleet.assets, function(a){
+          return '<p><b>' + esc(a.serial) + '</b> ' + esc(a.gpu) + ' ' +
+            esc(a.condition_display || conditionLabel(a.condition)) + ' ' +
+            esc(a.asset_type) + ' · ' +
+            esc(a.location.city) + ', ' + esc(a.location.country) +
+            ' · ' + esc(a.status) + ' · <b>' +
+            (a.valuation.value_cents === null ? "no cited lane" :
+              fmt(a.valuation.value_cents)) + '</b> ' +
+            '<span class="muted">' + esc(a.valuation.label) + '</span></p>';
+        }, "No fleet assets yet.") +
+        '<form id="wsFleetForm"><div class="formgrid">' +
+        field("Serial", '<input id="ws-serial" type="text" placeholder="SN-001">') +
+        field("GPU", '<select id="ws-fgpu">' + GPUS.map(function(g){
+          return '<option>' + g + '</option>'; }).join("") + '</select>') +
+        field("Condition", '<select id="ws-fcond"><option>new</option>' +
+          '<option>refurbished</option><option selected>used</option>' +
+          '<option value="as_is">as_is (AS_IS)</option></select>') +
+        field("City", '<input id="ws-fcity" type="text" placeholder="Austin">') +
+        '</div><button class="btn" type="submit">Register asset</button></form></div>';
+      wire();
+    }).catch(function(err){
+      document.getElementById("wsBody").innerHTML = errorHtml(err);
+    });
+  }
+  function wire(){
+    function on(id, ev, fn){
+      var el = document.getElementById(id);
+      if (el) el.addEventListener(ev, fn);
+    }
+    on("wsWatchForm", "submit", function(e){
+      e.preventDefault();
+      api("/api/watchlists", {method:"POST", body:{
+        gpu: document.getElementById("ws-gpu").value,
+        condition: document.getElementById("ws-cond").value,
+        max_price_cents: Math.round(
+          Number(document.getElementById("ws-max").value) * 100)
+      }}).then(function(){ toast("Watchlist added."); load(); })
+        .catch(function(err){ toast(err.message, true); });
+    });
+    on("wsEval", "click", function(){
+      api("/api/watchlists/evaluate", {method:"POST", body:{}})
+        .then(function(){ toast("Cited prices checked."); load(); })
+        .catch(function(err){ toast(err.message, true); });
+    });
+    on("wsKeyForm", "submit", function(e){
+      e.preventDefault();
+      api("/api/api-keys", {method:"POST", body:{
+        name: document.getElementById("ws-keyname").value,
+        scopes: [document.getElementById("ws-keyscope").value]
+      }}).then(function(r){
+        document.getElementById("wsKeySecret").textContent =
+          "Copy now (shown once): " + r.secret;
+      }).catch(function(err){ toast(err.message, true); });
+    });
+    on("wsHookForm", "submit", function(e){
+      e.preventDefault();
+      api("/api/webhooks", {method:"POST", body:{
+        name: document.getElementById("ws-hookname").value,
+        url: document.getElementById("ws-hookurl").value,
+        event_types: ["watchlist_alert", "price_alert"]
+      }}).then(function(r){
+        document.getElementById("wsHookSecret").textContent =
+          "Copy secret now (shown once): " + r.secret;
+      }).catch(function(err){ toast(err.message, true); });
+    });
+    on("wsFleetForm", "submit", function(e){
+      e.preventDefault();
+      api("/api/fleet", {method:"POST", body:{
+        serial: document.getElementById("ws-serial").value,
+        gpu: document.getElementById("ws-fgpu").value,
+        condition: document.getElementById("ws-fcond").value,
+        location_city: document.getElementById("ws-fcity").value
+      }}).then(function(){ toast("Asset registered."); load(); })
+        .catch(function(err){ toast(err.message, true); });
+    });
+    Array.prototype.forEach.call(
+      document.querySelectorAll("[data-ws-watch]"), function(b){
+        b.addEventListener("click", function(){
+          api("/api/watchlists/" + b.getAttribute("data-ws-watch") + "/" +
+            b.getAttribute("data-act"), {method:"POST", body:{}})
+            .then(load).catch(function(err){ toast(err.message, true); });
+        });
+      });
+    Array.prototype.forEach.call(
+      document.querySelectorAll("[data-ws-key]"), function(b){
+        b.addEventListener("click", function(){
+          api("/api/api-keys/" + b.getAttribute("data-ws-key") + "/revoke",
+            {method:"POST", body:{}}).then(load)
+            .catch(function(err){ toast(err.message, true); });
+        });
+      });
+    Array.prototype.forEach.call(
+      document.querySelectorAll("[data-ws-tpl]"), function(b){
+        b.addEventListener("click", function(){
+          api("/api/rfq-templates/" + b.getAttribute("data-ws-tpl") +
+            "/instantiate", {method:"POST", body:{}})
+            .then(function(r){
+              toast("Request created from template.");
+              location.hash = "#/rfqs/" + r.rfq.id;
+            }).catch(function(err){ toast(err.message, true); });
+        });
+      });
+  }
+  return load();
+}
+
 /* ---------- Settings ---------- */
 function settingsView(){
   setView('<h1>Settings</h1>' +
@@ -2318,6 +3003,9 @@ function settingsView(){
       ? '<button class="btn secondary" type="button" id="settingsLogout">Log out</button>'
       : '<a class="btn" href="#/login/buyer">Log in as Buyer</a> ' +
         '<a class="btn secondary" href="#/login/dealer">Log in as Dealer</a>') + '</div>' +
+    '<div class="card"><h3>Trading safety</h3><div id="settingsRisk">' +
+    '<p class="muted">Loading price collar, exposure limit and trading status…</p></div>' +
+    '<p><a class="btn secondary" href="#/workspace">Watchlists, alerts, templates, API keys &amp; fleet</a></p></div>' +
     '<div class="card"><h3>Sample data</h3>' +
     '<p class="muted">Reset restores the seeded sample scenario in the database ' +
     '(one open H100 RFQ, three blind quotes) and clears trades, audit and sample observations. ' +
@@ -2333,6 +3021,20 @@ function settingsView(){
   document.getElementById("settingsReset").addEventListener("click", function(){
     document.getElementById("resetBtn").click();
   });
+  if (session.user) api("/api/risk/me").then(function(r){
+    var el = document.getElementById("settingsRisk"); if (!el) return;
+    var c = r.config || {}, e = r.exposure || {};
+    el.innerHTML = '<div class="grid">' +
+      kv("Trading", r.trading_halted ? "Paused by owner (kill switch)" : "Open") +
+      kv("Price collar", c.collar_low_multiplier + "–" + c.collar_high_multiplier + "× cited median") +
+      kv("Your open exposure", fmt(e.open_exposure_cents)) +
+      kv("Exposure limit", fmt(e.limit_cents)) +
+      kv("Headroom", fmt(e.headroom_cents)) +
+      kv("Second approval above", fmt(c.four_eyes_threshold_cents)) + '</div>' +
+      '<p class="muted">Large awards need a second approver (four-eyes). ' +
+      'Quotes far from cited prices need explicit confirmation.</p>';
+  }).catch(function(){ var el = document.getElementById("settingsRisk");
+    if (el) el.innerHTML = '<p class="muted">Risk status unavailable.</p>'; });
   return Promise.resolve();
 }
 
@@ -2348,18 +3050,20 @@ var intakeReview = null;    /* last intake response being reviewed */
 var intakeSeq = 0;
 var INTAKE_SAMPLES = [
   {label:"Phone note", source_type:"phone_note", intent:"rfq",
-   text:"Phone note 12/26 - spoke w/ ops lead at a neocloud (call back 415-555-0132, ops@example.com). They need 4x H100 8-GPU nodes, used OK grade C or better, 12 months warranty min, delivered Austin TX within 45 days. Budget around $210k/node landed. Street address to follow after award."},
+   text:"Phone note 12/26 - spoke w/ ops lead at a neocloud (call back 415-555-0132, ops@example.com). They need 4x H100 8-GPU nodes, USED or better, 12 months warranty min, delivered Austin TX within 45 days. Budget around $210k/node landed. Street address to follow after award."},
   {label:"Dealer email", source_type:"email", intent:"quote",
-   text:"From: sales@dealer-example.com\nSubject: H100 quote\n\nHi, firm quote: 4 units H100 SXM5 8-GPU node, grade C tested, $213,000 per node, shipping included, 30 day lead, 12 month warranty. Quote firm for 7 days. Call me at (212) 555-0147 to confirm."},
+   text:"From: sales@dealer-example.com\nSubject: H100 quote\n\nHi, firm quote: 4 units H100 SXM5 8-GPU node, USED, tested, $213,000 per node, shipping included, 30 day lead, 12 month warranty. Quote firm for 7 days. Call me at (212) 555-0147 to confirm."},
   {label:"CSV inventory", source_type:"csv", intent:"inventory",
-   text:"gpu,quantity,grade,unit_price_usd,location_state,warranty_months\nH100,6,C,208000,TX,12\nA100,8,B,92000,VA,6\nH200,2,B,305000,OR,12"}
+   text:"gpu,quantity,condition,unit_price_usd,location_state,warranty_months\nH100,6,USED,208000,TX,12\nA100,8,REFURBISHED,92000,VA,6\nH200,2,AS_IS,260000,OR,0"}
 ];
 var INTAKE_FIELD_DEFS = {
   side:{label:"Side", type:"select", options:["buy","sell"]},
   gpu:{label:"GPU", type:"select", options:GPUS},
   quantity:{label:"Quantity (nodes)", type:"number"},
-  grade_minimum:{label:"Grade minimum", type:"select", options:["A","B","C"]},
-  grade:{label:"Grade", type:"select", options:["A","B","C"]},
+  grade_minimum:{label:"Condition minimum", type:"select",
+    options:["NEW","REFURBISHED","USED","AS_IS"]},
+  grade:{label:"Condition", type:"select",
+    options:["NEW","REFURBISHED","USED","AS_IS"]},
   warranty_min_months:{label:"Warranty floor (months)", type:"number"},
   warranty_months:{label:"Warranty (months)", type:"number"},
   max_lead_days:{label:"Max lead time (days)", type:"number"},
@@ -3071,6 +3775,7 @@ function currentRoute(){
   if (parts[0] === "market") return {name:"market"};
   if (parts[0] === "research") return {name:"research"};
   if (parts[0] === "audit" || parts[0] === "activity") return {name:"activity"};
+  if (parts[0] === "workspace") return {name:"workspace"};
   if (parts[0] === "participants") return {name:"participants"};
   if (parts[0] === "settings") return {name:"settings"};
   if (parts[0] === "login") return {name:"login", mode:parts[1] || ""};
@@ -3079,7 +3784,7 @@ function currentRoute(){
 var CRUMBS = {dashboard:["Trading Desk"], rfqs:["Trading","RFQ Blotter"], "rfq-new":["Trading","RFQs","Create RFQ"],
   "rfq-detail":["Trading","RFQs","Detail"], market:["Intelligence","Market Board"], research:["Intelligence","Research"],
   intake:["Trading","Intake"], "intake-detail":["Trading","Intake","Review"], activity:["Intelligence","Activity Tape"], participants:["Workspace","Participants"],
-  settings:["Workspace","Settings"], login:["Account","Log in"]};
+  workspace:["Workspace","Watchlists & fleet"], settings:["Workspace","Settings"], login:["Account","Log in"]};
 function renderRoute(){
   var route = currentRoute();
   var crumbs = document.getElementById("crumbs");
@@ -3100,7 +3805,7 @@ function renderRoute(){
   });
   if (route.name === "login") return loginView(route.mode);
   if (!session.user && ["rfqs","rfq-new","rfq-detail","intake",
-      "intake-detail"].includes(route.name)) return loginView();
+      "intake-detail","workspace"].includes(route.name)) return loginView();
   if (route.name === "dashboard") return dashboardView();
   if (route.name === "rfqs") return rfqListView();
   if (route.name === "rfq-new") return createRfqView();
@@ -3110,6 +3815,7 @@ function renderRoute(){
   if (route.name === "market") return marketView();
   if (route.name === "research") return researchView();
   if (route.name === "activity") return activityView();
+  if (route.name === "workspace") return workspaceView();
   if (route.name === "participants") return participantsView();
   if (route.name === "settings") return settingsView();
   return dashboardView();
@@ -3118,7 +3824,7 @@ function renderRoute(){
 /* ---- Bloomberg-style command line, status bar, function shortcuts ---- */
 var ROUTE_CODES = {dashboard:"DESK", rfqs:"RFQ", "rfq-new":"NEW", "rfq-detail":"RFQ",
   intake:"INTK", "intake-detail":"INTK", market:"MKT", research:"RSCH",
-  activity:"TAPE", participants:"KYB", settings:"SET"};
+  activity:"TAPE", workspace:"WS", participants:"KYB", settings:"SET"};
 function updateStatusBar(){
   var r = document.getElementById("sbRoute"), a = document.getElementById("sbApi"),
       ro = document.getElementById("sbRole"), c = document.getElementById("sbClock");

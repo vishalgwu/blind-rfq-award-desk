@@ -88,6 +88,30 @@
     main{padding:4px 12px 28px}
     .card{padding:20px 16px;border-radius:22px}
   }
+
+  /* Final fit: all 15 sections reachable, simple, mobile */
+  .rail{position:sticky;top:0;height:100vh;overflow:hidden}
+  .nav{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding-right:2px;scrollbar-width:thin}
+  .nav button{padding:8px 12px;line-height:1.3}
+  .who,.rail .btn{flex:none}
+  .card{min-width:0;overflow-wrap:anywhere}
+  code{overflow-wrap:anywhere}
+  .group{font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--c-8);margin:22px 0 2px}
+  .attention{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0 2px}
+  .attention .pill{padding:7px 14px;font-size:13px}
+  .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:0 28px}
+  .kpis{grid-template-columns:repeat(auto-fit,minmax(min(168px,100%),1fr))}
+  @media (max-width:760px){
+    .rail{position:static;height:auto;overflow:visible;padding:14px 12px 8px}
+    .nav{display:flex;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;width:100%;padding-bottom:6px;-webkit-overflow-scrolling:touch}
+    .nav button{flex:0 0 auto;white-space:nowrap}
+    .rail .sp{display:none}
+    .who{width:100%}
+    main{padding:6px 12px 28px}
+    .kpi .n{font-size:22px}
+    .btn{min-height:44px}
+    input{font-size:16px}
+  }
 </style>
 </head>
 <body>
@@ -95,6 +119,16 @@
 <script>
 "use strict";
 const $ = (s, el) => (el || document).querySelector(s);
+// Canonical condition terms; legacy grades A/B/C/D map onto them.
+const CONDITION_BY_LEGACY = {A:"NEW", B:"REFURBISHED", C:"USED",
+  D:"AS_IS", NEW:"NEW", REFURBISHED:"REFURBISHED", USED:"USED",
+  AS_IS:"AS_IS", "AS-IS":"AS_IS"};
+const CONDITION_DISPLAY = {NEW:"New", REFURBISHED:"Refurbished",
+  USED:"Used", AS_IS:"As-is"};
+const conditionLabel = (v) => {
+  const c = CONDITION_BY_LEGACY[String(v ?? "").trim().toUpperCase()];
+  return c ? CONDITION_DISPLAY[c] : String(v ?? "—");
+};
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g,
   (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const money = (cents) => cents === null || cents === undefined ? "—" :
@@ -107,10 +141,12 @@ const pill = (text, kind) =>
   `<span class="pill ${kind || ""}">● ${esc(text)}</span>`;
 function statusPill(s) {
   const good = ["verified","settled","accepted","confirmed","sent","active",
-    "inspection_passed","open"];
+    "inspection_passed","open","approved","firm"];
   const warn = ["pending","needs_review","submitted","draft","confirming",
-    "payment_secured","shipped","delivered","disputed"];
-  const bad = ["rejected","cancelled","failed","inspection_failed","expired"];
+    "payment_secured","shipped","delivered","disputed","indicative",
+    "withdrawn"];
+  const bad = ["rejected","cancelled","failed","inspection_failed","expired",
+    "revoked","halted"];
   return pill(s, good.includes(s) ? "good" :
     warn.includes(s) ? "warn" : bad.includes(s) ? "bad" : "");
 }
@@ -140,11 +176,12 @@ function table(cols, rows, emptyText) {
 const state = { user: null, section: "overview", cache: {}, error: "" };
 const SECTIONS = [
   ["overview", "Overview"], ["rfqs", "Requests"], ["quotes", "Quotes"],
-  ["trades", "Trades"], ["people", "People & KYB"],
-  ["market", "Prices"], ["ledger", "Ledger & fees"],
-  ["activity", "Activity"], ["notifications", "Notifications"],
-  ["intake", "Intake review"], ["policies", "Policies"],
-  ["system", "System"],
+  ["trades", "Trades"], ["trust", "Trust & disputes"],
+  ["risk", "Risk controls"], ["market", "Prices & receipts"],
+  ["people", "People & KYB"], ["ledger", "Ledger & fees"],
+  ["intake", "Intake review"], ["activity", "Audit"],
+  ["notifications", "Notifications"], ["workspace", "Workspace"],
+  ["policies", "Policies"], ["system", "System"],
 ];
 const ENDPOINTS = {
   overview: "/api/owner/overview", rfqs: "/api/owner/rfqs?limit=200",
@@ -153,8 +190,10 @@ const ENDPOINTS = {
   ledger: "/api/owner/ledger?limit=100",
   activity: "/api/owner/audit?limit=150",
   notifications: "/api/owner/notifications?limit=150",
-  intake: "/api/owner/intake?limit=150",
+  workspace: "/api/owner/workspace?limit=150",
+  intake: "/api/owner/intake?limit=150", trust: "/api/owner/trust",
   policies: "/api/owner/policies", system: "/api/owner/health",
+  risk: "/api/owner/risk",
 };
 
 function renderLogin(error) {
@@ -265,6 +304,85 @@ function wire() {
       } catch (e) { alert(e.message); b.disabled = false; }
     };
   });
+  document.querySelectorAll("[data-resolve]").forEach((b) => {
+    b.onclick = async () => {
+      const note = prompt("Resolution note (clears freeze, moves no money):");
+      if (note === null) return;
+      b.disabled = true;
+      try {
+        await api(`/api/owner/trades/${encodeURIComponent(b.dataset.resolve)}` +
+          "/dispute/resolve", { method: "POST",
+            body: { resolution_note: note } });
+        delete state.cache.trust; delete state.cache.trades;
+        delete state.cache.overview;
+        loadSection("trust", true);
+      } catch (e) { alert(e.message); b.disabled = false; }
+    };
+  });
+  document.querySelectorAll("[data-release]").forEach((b) => {
+    b.onclick = async () => {
+      const reason = prompt("Release reason for serial " + b.dataset.release + ":");
+      if (!reason) return;
+      b.disabled = true;
+      try {
+        await api(`/api/owner/serials/${encodeURIComponent(b.dataset.release)}` +
+          "/release", { method: "POST", body: { reason } });
+        delete state.cache.trust;
+        loadSection("trust", true);
+      } catch (e) { alert(e.message); b.disabled = false; }
+    };
+  });
+  document.querySelectorAll("[data-halt]").forEach((b) => {
+    b.onclick = async () => {
+      const halt = b.dataset.halt === "1";
+      let reason = "";
+      if (halt) {
+        reason = prompt("Reason for halting trading (shown to " +
+          "participants):", "") || "";
+        if (!confirm("Halt trading? New requests, quotes and awards " +
+          "will be paused. Existing trades can still settle.")) return;
+      } else if (!confirm("Resume trading?")) return;
+      b.disabled = true;
+      try {
+        await api("/api/owner/risk/halt",
+          { method: "POST", body: { halted: halt, reason } });
+        state.cache = {}; loadSection("risk", true);
+      } catch (e) { alert(e.message); b.disabled = false; }
+    };
+  });
+  document.querySelectorAll("[data-approval]").forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await api(`/api/owner/award-approvals/${
+          encodeURIComponent(b.dataset.id)}/${b.dataset.approval}`,
+          { method: "POST", body: {} });
+        delete state.cache.risk; loadSection("risk", true);
+      } catch (e) { alert(e.message); b.disabled = false; }
+    };
+  });
+  document.querySelectorAll("[data-exposure]").forEach((b) => {
+    b.onclick = async () => {
+      const raw = prompt("Exposure limit for " + b.dataset.exposure +
+        " in USD (blank = env/default limit):", "");
+      if (raw === null) return;
+      const cents = raw.trim() === "" ? null
+        : Math.round(parseFloat(raw) * 100);
+      if (cents !== null && !(cents > 0)) {
+        alert("Enter a positive dollar amount, or blank."); return;
+      }
+      b.disabled = true;
+      try {
+        await api(`/api/owner/participants/${
+          encodeURIComponent(b.dataset.exposure)}/exposure-limit`,
+          { method: "POST", body: { exposure_limit_cents: cents } });
+        delete state.cache.risk; loadSection("risk", true);
+      } catch (e) { alert(e.message); b.disabled = false; }
+    };
+  });
+  document.querySelectorAll("[data-goto]").forEach((b) => {
+    b.onclick = () => loadSection(b.dataset.goto);
+  });
   const refresh = $("#refresh");
   if (refresh) refresh.onclick = () => loadSection(state.section, true);
 }
@@ -274,11 +392,33 @@ const head = (title, sub) => `<div class="row"><div class="grow">
 
 const VIEWS = {
   overview(d) {
-    const k = d.kpis;
-    const cards = [
-      ["Open requests", num(k.rfqs_open), "of " + num(k.rfqs) + " total", 1],
-      ["Blind quotes", num(k.quotes), "firm quotes received", 0],
+    const k = d.kpis, risk = d.risk || {};
+    const attention = [];
+    if (risk.trading_halted) attention.push(["Trading HALTED", "bad"]);
+    if (k.kyb_pending) attention.push([k.kyb_pending + " KYB to decide", "warn"]);
+    if (k.trades_dispute_frozen)
+      attention.push([k.trades_dispute_frozen + " dispute-frozen", "bad"]);
+    if (risk.pending_approvals)
+      attention.push([risk.pending_approvals + " large award(s) need approval", "warn"]);
+    if (k.rfqs_deadline_passed)
+      attention.push([k.rfqs_deadline_passed + " deadline(s) passed", "warn"]);
+    if (!d.reconciliation.ok) attention.push(["Ledger does not reconcile", "bad"]);
+    const card = ([l, n, sub, hot]) =>
+      `<div class="kpi ${hot ? "hot" : ""}"><div class="n">${esc(n)}</div>
+       <div class="l"><b>${esc(l)}</b><br>${esc(sub)}</div></div>`;
+    const trading = [
+      ["Trading", risk.trading_halted ? "HALTED" : "Open",
+        risk.trading_halted ? (risk.halt_reason || "kill switch on")
+          : "kill switch off", risk.trading_halted ? 1 : 0],
+      ["Open requests", num(k.rfqs_open), "of " + num(k.rfqs) + " total", 0],
+      ["Blind quotes", num(k.quotes), "all identities in Quotes", 0],
       ["Trades", num(k.trades), "awarded, binding", 0],
+      ["Companies", num(k.participants),
+        num(k.buyers) + " buyers · " + num(k.dealers) + " dealers", 0],
+      ["KYB waiting", num(k.kyb_pending), "applications to decide",
+        k.kyb_pending ? 1 : 0],
+    ];
+    const moneyCards = [
       ["GMV (awarded)", money(k.gmv_cents), "excludes cancelled", 0],
       ["Settled GMV", money(k.settled_gmv_cents), "inspected & settled", 0],
       ["Platform fees", money(k.fees_cents),
@@ -286,22 +426,32 @@ const VIEWS = {
       ["Escrow held", money(d.reconciliation.escrow_cents),
         d.reconciliation.ok ? "ledger reconciles" : "RECONCILIATION FAIL",
         d.reconciliation.ok ? 0 : 1],
-      ["Companies", num(k.participants),
-        num(k.buyers) + " buyers · " + num(k.dealers) + " dealers", 0],
-      ["KYB waiting", num(k.kyb_pending), "applications to decide",
-        k.kyb_pending ? 1 : 0],
-      ["Deadlines passed", num(k.rfqs_deadline_passed),
-        "open requests past quote deadline", k.rfqs_deadline_passed ? 1 : 0],
       ["Cited prices", num(k.cited_observations),
         "real public data, source + date", 0],
+    ];
+    const safety = [
+      ["Dispute-frozen", num(k.trades_dispute_frozen || 0),
+        "settlement blocked", k.trades_dispute_frozen ? 1 : 0],
+      ["Four-eyes pending", num(risk.pending_approvals || 0),
+        "large awards awaiting approval", risk.pending_approvals ? 1 : 0],
+      ["Trade documents", num(k.trade_documents || 0),
+        "vault hashes (stub)", 0],
+      ["Active serials", num(k.serials_active || 0),
+        "global registry", 0],
+      ["Deadlines passed", num(k.rfqs_deadline_passed),
+        "open, past quote deadline", k.rfqs_deadline_passed ? 1 : 0],
       ["Audit events", num(k.audit_events), "append-only record", 0],
     ];
     return head("Overview", "The whole company at a glance. " +
       "Sample requests are labelled Sample in the tables.") +
-      `<div class="kpis">${cards.map(([l, n, s, hot]) =>
-        `<div class="kpi ${hot ? "hot" : ""}"><div class="n">${esc(n)}</div>
-         <div class="l"><b>${esc(l)}</b><br>${esc(s)}</div></div>`).join("")}
-      </div>
+      (attention.length
+        ? `<div class="attention">${attention.map(([t, kind]) =>
+            pill(t, kind)).join("")}</div>`
+        : `<div class="attention">${pill("Nothing needs attention", "good")}</div>`) +
+      `<p class="group">Trading</p><div class="kpis">${trading.map(card).join("")}</div>
+      <p class="group">Money &amp; prices</p><div class="kpis">${moneyCards.map(card).join("")}</div>
+      <p class="group">Safety &amp; trust</p><div class="kpis">${safety.map(card).join("")}</div>
+      <div class="grid2"><div>
       <h2>Settlement pipeline</h2>
       ${table([["Stage", (r) => statusPill(r.status)],
         ["Trades", (r) => num(r.n)],
@@ -309,15 +459,23 @@ const VIEWS = {
         ["Fees", (r) => money(r.fees_cents)]],
         d.settlement_pipeline, "No trades yet. Award a quote on the " +
         "buyer site and it appears here.")}
+      </div><div>
+      <h2>Quotes by status</h2>
+      ${table([["Status", (r) => statusPill(r.status)],
+        ["Count", (r) => num(r.n)]], d.quotes_by_status,
+        "No quotes yet.")}
+      </div><div>
       <h2>Requests by side &amp; status</h2>
       ${table([["Side", (r) => esc(r.side)],
         ["Status", (r) => statusPill(r.status)],
         ["Count", (r) => num(r.n)]], d.rfqs_by_side_status)}
+      </div><div>
       <h2>Intake queue</h2>
       ${table([["Status", (r) => statusPill(r.status)],
         ["Count", (r) => num(r.n)]], d.intake_by_status,
         "No messy-file submissions yet.")}
-      <h2>Recent activity</h2>
+      </div></div>
+      <h2>Recent audit activity</h2>
       ${table([["When", (r) => when(r.created_at)],
         ["Event", (r) => esc(r.event)],
         ["Actor", (r) => esc(r.actor_id || "—")],
@@ -335,7 +493,7 @@ const VIEWS = {
           <span class="muted">${esc(r.creator_id)}</span>`],
         ["Invited", (r) => esc((r.invited_dealers || []).join(", "))],
         ["Quotes", (r) => num(r.quote_count)],
-        ["Terms", (r) => `Grade ${esc(r.grade_minimum)}+ ·
+        ["Terms", (r) => `Condition ${esc(conditionLabel(r.condition_minimum || r.grade_minimum))}+ ·
           ${num(r.warranty_min_months)}mo warranty ·
           ≤${num(r.max_lead_days)}d lead`],
         ["Delivery", (r) => `${esc(r.delivery_city || "")}
@@ -349,18 +507,67 @@ const VIEWS = {
         d.rfqs);
   },
   quotes(d) {
-    return head("Quotes", "All blind quotes. Dealers cannot see each " +
-      "other; the owner can, to police collusion and stale pricing.") +
-      table([["Dealer", (r) => `${esc(r.dealer_name)}<br>
+    // Owner-only rank: firm, compliant, live quotes on the same
+    // request, cheapest landed total first. Indicative / withdrawn /
+    // non-compliant never rank. Participants never see this table.
+    const pool = {};
+    for (const q of d.quotes) {
+      if (q.quote_type !== "indicative" && q.compliant &&
+          ["submitted", "accepted", "rejected"].includes(q.status))
+        (pool[q.rfq_id] = pool[q.rfq_id] || []).push(q);
+    }
+    const rankOf = (q) => {
+      if (q.quote_type === "indicative") return "unranked — indicative";
+      if (q.status === "withdrawn") return "unranked — withdrawn";
+      if (!q.compliant) return "unranked — non-compliant";
+      const rows = pool[q.rfq_id] || [];
+      if (!rows.includes(q)) return "unranked";
+      const rank = 1 + rows.filter((r) =>
+        r.landed_total_cents < q.landed_total_cents).length;
+      const label = rank === 1 ? "best" : rank === 2 ? "cover (2nd)"
+        : rank === 3 ? "3rd" : rank + "th";
+      return label + " of " + rows.length;
+    };
+    const n = (f) => d.quotes.filter(f).length;
+    const summary = [
+      ["Firm", n((q) => q.quote_type !== "indicative"), "awardable type"],
+      ["Indicative", n((q) => q.quote_type === "indicative"),
+        "never awardable"],
+      ["Withdrawn", n((q) => q.status === "withdrawn"), "by bidder"],
+      ["Collar-flagged",
+        n((q) => q.price_collar && q.price_collar.flagged),
+        "outside price collar"],
+    ];
+    return head("Quotes", "All blind quotes with identity — owner " +
+      "only, to police collusion and stale pricing. Buyers see " +
+      "Quote 1 / Quote 2 until award; dealers see only their own.") +
+      `<div class="kpis">${summary.map(([l, v, sub]) =>
+        `<div class="kpi"><div class="n">${num(v)}</div>
+         <div class="l"><b>${esc(l)}</b><br>${esc(sub)}</div></div>`).join("")}
+      </div>` +
+      table([["Dealer (owner view)", (r) => `${esc(r.dealer_name)}<br>
           <span class="muted">${esc(r.dealer_id)}</span>`],
-        ["Request", (r) => `${esc(r.gpu)} · ${esc(r.rfq_id)}`],
+        ["Request", (r) => `${esc(r.gpu)} · ${esc(r.rfq_id)}` +
+          (r.sample ? "<br>" + pill("Sample") : "")],
+        ["Rank", (r) => esc(rankOf(r))],
         ["Landed total", (r) => `<b>${money(r.landed_total_cents)}</b><br>
           <span class="muted">${money(r.landed_unit_cents)}/unit</span>`],
-        ["Terms", (r) => `Grade ${esc(r.grade)} · ${num(r.lead_days)}d ·
+        ["Terms", (r) => `${esc(conditionLabel(r.condition || r.grade))} · ${num(r.lead_days)}d ·
           ${num(r.warranty_months)}mo`],
+        ["Type", (r) => (r.quote_type === "indicative"
+            ? pill("Indicative", "warn") + `<br><span class="muted">not awardable</span>`
+            : pill("Firm", "good")) +
+          (r.version > 1 ? `<br><span class="muted">v${num(r.version)}</span>` : "")],
         ["Compliant", (r) => r.compliant ? pill("yes", "good")
           : pill("no", "bad") + `<br><span class="muted">${
             esc(r.reasons.join("; "))}</span>`],
+        ["Price collar", (r) => {
+          const c = r.price_collar || {};
+          return c.flagged
+            ? pill(c.status + (c.ratio ? " · " + c.ratio + "x" : ""), "warn") +
+              `<br><span class="muted">${c.confirmed ? "confirmed" : "not confirmed"}</span>`
+            : `<span class="muted">${esc(c.status || "—")}</span>`;
+        }],
         ["Status", (r) => statusPill(r.status)],
         ["When", (r) => when(r.created_at)]], d.quotes);
   },
@@ -374,10 +581,79 @@ const VIEWS = {
         ["Payee", (r) => esc(r.dealer_name)],
         ["Total", (r) => `<b>${money(r.total_cents)}</b>`],
         ["Fee", (r) => money(r.platform_fee_cents)],
-        ["Stage", (r) => statusPill(r.status)],
+        ["Stage", (r) => statusPill(r.status) +
+          (r.dispute_frozen ? "<br>" + pill("dispute-frozen", "bad") : "")],
+        ["Winner", (r) => esc(r.winner_name || r.dealer_name || "—")],
+        ["Logistics", (r) => esc(((r.logistics || {}).carrier || "—") +
+          " · " + ((r.logistics || {}).tracking_number || "—") +
+          ((r.logistics || {}).eta_at
+            ? " · ETA " + when(r.logistics.eta_at) : ""))],
+        ["Insurance", (r) => {
+          const i = r.insurance || {};
+          return i.provider
+            ? esc(i.provider) + "<br><span class=\"muted\">" +
+              esc(i.policy_ref || "") +
+              (i.coverage_cents ? " · " + money(i.coverage_cents) : "") +
+              "</span>"
+            : `<span class="muted">none recorded</span>`;
+        }],
         ["Created", (r) => when(r.created_at)],
         ["Settled", (r) => when(r.settled_at)]], d.trades,
-        "No trades yet.");
+        "No trades yet.") +
+      `<p class="muted">Documents, dispute freeze and serials for
+        these trades are under
+        <button class="btn ghost small" data-goto="trust">
+          Trust &amp; disputes</button></p>`;
+  },
+  trust(d) {
+    const c = d.counts || {};
+    return head("Trust & disputes",
+      "Dispute-frozen trades (settlement blocked until you resolve — " +
+      "resolving moves no money), document vault hashes (stub: no file " +
+      "bytes stored; e-sign is an intent audit stub, not a legal " +
+      "signature), and the global serial registry.") +
+      `<div class="kpis">
+        <div class="kpi ${c.trades_dispute_frozen ? "hot" : ""}">
+          <div class="n">${num(c.trades_dispute_frozen)}</div>
+          <div class="l"><b>Dispute-frozen</b><br>settlement blocked</div></div>
+        <div class="kpi"><div class="n">${num(c.trade_documents)}</div>
+          <div class="l"><b>Documents</b><br>vault hashes (stub)</div></div>
+        <div class="kpi"><div class="n">${num(c.esign_stub_signatures)}</div>
+          <div class="l"><b>E-sign stubs</b><br>intent audit only</div></div>
+        <div class="kpi"><div class="n">${num(c.serials_active)}</div>
+          <div class="l"><b>Active serials</b><br>${num(c.serials_released)} released</div></div>
+      </div>
+      <h2>Frozen trades</h2>` +
+      table([["Trade", (r) => `<span class="muted">${esc(r.id)}</span>`],
+        ["Stage", (r) => statusPill(r.status)],
+        ["Reason", (r) => esc(r.dispute_reason || "—")],
+        ["Frozen by", (r) => esc(r.dispute_frozen_by || "—")],
+        ["Logistics / insurance", (r) =>
+          esc(((r.logistics || {}).carrier || "no carrier") + " · " +
+            ((r.insurance || {}).provider || "no insurance"))],
+        ["When", (r) => when(r.dispute_frozen_at)],
+        ["Decision", (r) =>
+          `<button class="btn small" data-resolve="${esc(r.id)}">
+            Resolve freeze</button>`]], d.frozen_trades,
+        "No dispute-frozen trades.") +
+      `<h2>Documents (parties-only vault, owner view)</h2>` +
+      table([["Type", (r) => esc(r.doc_type)],
+        ["Title", (r) => esc(r.title)],
+        ["Hash", (r) => `<code>${esc(String(r.content_hash).slice(0, 12))}…</code>`],
+        ["Uploaded by", (r) => esc(r.uploaded_by || "—")],
+        ["E-sign stub", (r) => esc(r.esign_status)],
+        ["Trade", (r) => `<span class="muted">${esc(r.trade_id)}</span>`],
+        ["When", (r) => when(r.created_at)]], d.documents,
+        "No documents yet.") +
+      `<h2>Serial registry</h2>` +
+      table([["Serial", (r) => esc(r.serial)],
+        ["Status", (r) => statusPill(r.status)],
+        ["Trade", (r) => `<span class="muted">${esc(r.trade_id)}</span>`],
+        ["Registered by", (r) => esc(r.registered_by)],
+        ["Action", (r) => r.status === "active"
+          ? `<button class="btn ghost small" data-release="${esc(r.serial)}">
+              Release</button>` : `<span class="muted">—</span>`]],
+        d.serials, "No serials registered yet.");
   },
   people(d) {
     return head("People & KYB", "Every company on the venue. Approve " +
@@ -392,6 +668,10 @@ const VIEWS = {
         ["Requests", (r) => num(r.rfq_count)],
         ["Quotes", (r) => num(r.quote_count)],
         ["Trades", (r) => num(r.trade_count)],
+        ["Open exposure", (r) => money(r.open_exposure_cents) +
+          (r.exposure_limit_cents
+            ? `<br><span class="muted">limit ${money(r.exposure_limit_cents)}</span>`
+            : `<br><span class="muted">default limit</span>`)],
         ["Last login", (r) => when(r.last_login_at)],
         ["Decision", (r) => r.kyb_status === "pending"
           ? `<button class="btn small" data-kyb="approve"
@@ -403,21 +683,41 @@ const VIEWS = {
   market(d) {
     const lanes = [...(d.settledMark.lanes || []),
       ...(d.sampleSettledMark.lanes || [])];
-    return head("Prices", "Settled-trade marks per lane (suppressed " +
-      "below n=3) plus every cited public observation. Quotes never " +
+    const receipts = lanes.reduce((a, r) => a + (r.n || 0), 0);
+    const published = lanes.filter((r) => r.mark_cents !== null).length;
+    return head("Prices & receipts", "Settled receipt marks per lane — quantity-weighted " +
+      "median, 90-day window, hidden below 3 receipts — plus cited prices. Quotes never " +
       "enter the mark; Sample never enters the real mark.") +
-      `<h2>Settled marks by lane</h2>` +
-      table([["Lane", (r) => esc(r.lane)],
-        ["Mark", (r) => r.mark_cents === null
-          ? pill("suppressed n=" + r.n, "warn") : money(r.mark_cents)],
-        ["Trades", (r) => num(r.n)],
+      `<div class="kpis">
+        <div class="kpi"><div class="n">${num(d.cited_count)}</div>
+          <div class="l"><b>Cited prices</b><br>real public data</div></div>
+        <div class="kpi"><div class="n">${num(receipts)}</div>
+          <div class="l"><b>Receipts in window</b><br>settled trades only</div></div>
+        <div class="kpi"><div class="n">${num(published)}</div>
+          <div class="l"><b>Published lanes</b><br>3+ receipts each</div></div>
+      </div>
+      <h2>Settled marks by lane</h2>` +
+      table([["Lane", (r) => esc(r.gpu) + " " + esc(r.asset_type) +
+          " · " + esc(conditionLabel(r.condition))],
+        ["Settled mark", (r) => r.mark_cents === null
+          ? pill("Hidden — only " + r.n + " receipt(s)", "warn")
+          : "<b>" + money(r.mark_cents) + "</b>"],
+        ["Receipts", (r) => num(r.n) +
+          (r.total_quantity ? "<br><span class=\"muted\">" +
+            num(r.total_quantity) + " units</span>" : "")],
+        ["Spread", (r) => r.iqr_cents === null || r.iqr_cents === undefined
+          ? "—" : "IQR " + money(r.iqr_cents) +
+            (r.range_cents ? "<br><span class=\"muted\">range " +
+              money(r.range_cents) + "</span>" : "")],
+        ["Method", (r) => "Weighted median<br><span class=\"muted\">" +
+          num(r.window_days || 90) + "-day receipts</span>"],
         ["Kind", (r) => r.sample ? pill("Sample") : pill("Real", "good")]],
         lanes, "No settled trades yet, so no mark is published.") +
       `<h2>Cited public data (${num(d.cited_count)})</h2>` +
       table([["GPU", (r) => esc(r.gpu)],
         ["Configuration", (r) => esc(r.configuration)],
         ["Metric", (r) => esc(r.metric)],
-        ["Condition", (r) => esc(r.condition)],
+        ["Condition", (r) => esc(conditionLabel(r.condition))],
         ["Value", (r) => r.unit === "usd_per_gpu_hour"
           ? money(r.value_cents) + "/GPU-hr" : money(r.value_cents)],
         ["Source", (r) => r.source_url
@@ -482,6 +782,55 @@ const VIEWS = {
         ["Status", (r) => statusPill(r.status)],
         ["Attempts", (r) => num(r.attempts)]], d.notifications)}`;
   },
+  workspace(d) {
+    const c = d.counts;
+    return head("Watchlists & fleet",
+      "Participant watchlists, templates, API keys, signed webhook " +
+      "outbox and fleet register. " + d.fleet_label + ". " +
+      d.webhook_note + ".") +
+      `<div class="kpis">
+        <div class="kpi"><div class="n">${num(c.watchlists_active)}</div>
+          <div class="l"><b>Active watchlists</b><br>${num(c.alerts)} alerts</div></div>
+        <div class="kpi"><div class="n">${num(c.fleet_assets)}</div>
+          <div class="l"><b>Fleet assets</b><br>registered serials</div></div>
+        <div class="kpi"><div class="n">${num(c.api_keys_active)}</div>
+          <div class="l"><b>Active API keys</b><br>${num(c.api_keys_revoked)} revoked</div></div>
+        <div class="kpi"><div class="n">${num(c.webhook_deliveries_pending)}</div>
+          <div class="l"><b>Webhook deliveries pending</b><br>signed, queued only</div></div>
+      </div>
+      <h2>Fleet register</h2>
+      ${table([["Serial", (r) => esc(r.serial)],
+        ["Owner", (r) => esc(r.participant_name)],
+        ["GPU", (r) => esc(r.gpu) + " " +
+          esc(conditionLabel(r.condition))],
+        ["Location", (r) => esc(r.location.city) + ", " +
+          esc(r.location.country)],
+        ["Status", (r) => statusPill(r.status)],
+        ["Cited-median value", (r) => r.valuation.value_cents === null
+          ? "no cited lane" : money(r.valuation.value_cents)]],
+        d.fleet, "No fleet assets registered yet.")}
+      <h2>Watchlists</h2>
+      ${table([["Participant", (r) => esc(r.participant_name)],
+        ["GPU", (r) => esc(r.gpu) + " " +
+          esc(conditionLabel(r.condition))],
+        ["Max price", (r) => money(r.max_price_cents)],
+        ["Status", (r) => statusPill(r.status)]], d.watchlists,
+        "No watchlists yet.")}
+      <h2>API keys (metadata only)</h2>
+      ${table([["Participant", (r) => esc(r.participant_name)],
+        ["Name", (r) => esc(r.name)],
+        ["Prefix", (r) => esc(r.key_prefix) + "…"],
+        ["Scopes", (r) => esc((r.scopes || []).join("+"))],
+        ["Status", (r) => statusPill(r.status)]], d.api_keys,
+        "No API keys yet.")}
+      <h2>Webhook deliveries</h2>
+      ${table([["When", (r) => when(r.created_at)],
+        ["Participant", (r) => esc(r.participant_name)],
+        ["Event", (r) => esc(r.event_type)],
+        ["Status", (r) => statusPill(r.status)],
+        ["Signature", (r) => esc(String(r.signature).slice(0, 23)) + "…"]],
+        d.webhook_deliveries, "No deliveries queued.")}`;
+  },
   intake(d) {
     return head("Intake review", "Messy-file submissions (Excel, PDF, " +
       "email, phone notes) after PII redaction and guardrails. " +
@@ -513,6 +862,72 @@ const VIEWS = {
         ["Created by", (r) => esc(r.created_by)],
         ["When", (r) => when(r.created_at)]], d.policies);
   },
+  risk(d) {
+    const cfg = d.config;
+    return head("Risk controls", "Price collar, exposure limits, " +
+      "kill switch and four-eyes approval for large awards. " +
+      "Every change here is written to the audit log.") +
+      `<div class="kpis">
+        <div class="kpi ${d.trading_halted ? "hot" : ""}"><div class="n">
+          ${d.trading_halted ? "HALTED" : "Open"}</div>
+          <div class="l"><b>Trading</b><br>${d.trading_halted
+            ? esc(d.halt_reason || "halted by owner")
+            : "new requests, quotes and awards accepted"}</div></div>
+        <div class="kpi"><div class="n">${cfg.collar_low_multiplier}–${
+          cfg.collar_high_multiplier}x</div>
+          <div class="l"><b>Price collar</b><br>vs cited median</div></div>
+        <div class="kpi"><div class="n">${money(
+          cfg.exposure_limit_cents)}</div>
+          <div class="l"><b>Exposure limit</b><br>per participant, ` +
+          `open unsettled</div></div>
+        <div class="kpi"><div class="n">${money(
+          cfg.four_eyes_threshold_cents)}</div>
+          <div class="l"><b>Four-eyes above</b><br>second approver ` +
+          `required</div></div>
+      </div>
+      <p>${d.trading_halted
+        ? `<button class="btn" data-halt="0">Resume trading</button>`
+        : `<button class="btn" data-halt="1">Halt trading ` +
+          `(kill switch)</button>`}
+        <span class="muted"> Halting pauses new requests, quotes and
+        awards only; reads and settlement continue.</span></p>
+      <h2>Pending large-award approvals</h2>` +
+      table([["Approval", (r) => esc(r.id)],
+        ["Request", (r) => esc(r.rfq_id)],
+        ["Total", (r) => money(r.total_cents)],
+        ["Requested by", (r) => esc(r.requested_by)],
+        ["Approver", (r) => esc(r.approver_id || "owner")],
+        ["Status", (r) => statusPill(r.status)],
+        ["Expires", (r) => when(r.expires_at)],
+        ["Decision", (r) => r.status === "pending"
+          ? `<button class="btn small" data-approval="approve"
+               data-id="${esc(r.id)}">Approve</button>
+             <button class="btn ghost small" data-approval="reject"
+               data-id="${esc(r.id)}">Reject</button>`
+          : `<span class="muted">—</span>`]],
+        d.pending_approvals, "No large award is waiting for approval.") +
+      `<h2>Exposure by participant</h2>` +
+      table([["Company", (r) => `<b>${esc(r.name)}</b><br>` +
+          `<span class="muted">${esc(r.id)} · ${esc(r.role)}</span>`],
+        ["Open exposure", (r) => money(r.open_exposure_cents)],
+        ["Limit", (r) => money(r.effective_limit_cents) +
+          (r.exposure_limit_cents ? " (override)" : " (default)")],
+        ["Headroom", (r) => money(r.headroom_cents)],
+        ["", (r) => `<button class="btn ghost small"
+          data-exposure="${esc(r.id)}">Set limit</button>`]],
+        d.participants) +
+      `<h2>Price-collar flagged quotes</h2>` +
+      table([["Quote", (r) => esc(r.id)],
+        ["GPU", (r) => esc(r.gpu)],
+        ["Dealer", (r) => esc(r.dealer_id)],
+        ["Flag", (r) => pill(r.collar_status, "warn")],
+        ["vs cited median", (r) => r.collar_ratio === null ? "—"
+          : r.collar_ratio + "x"],
+        ["Cited median", (r) => money(r.collar_reference_cents)],
+        ["Confirmed", (r) => r.collar_confirmed ? "yes" : "no"],
+        ["Status", (r) => statusPill(r.status)]],
+        d.flagged_quotes, "No quote has tripped the price collar.");
+  },
   system(d) {
     const c = d.counts, cfg = d.config;
     return head("System", "Health, table counts, and safety config. " +
@@ -535,6 +950,14 @@ const VIEWS = {
       <h2>Safety config</h2>
       ${table([["Setting", (r) => esc(r[0])], ["Value", (r) => esc(r[1])]], [
         ["Platform fee", (cfg.platform_fee_bps / 100) + "%"],
+        ["Trading", cfg.trading_halted ? "HALTED (kill switch)" : "open"],
+        ["Price collar", cfg.risk
+          ? cfg.risk.collar_low_multiplier + "–" +
+            cfg.risk.collar_high_multiplier + "x cited median" : "—"],
+        ["Exposure limit (default)", cfg.risk
+          ? money(cfg.risk.exposure_limit_cents) : "—"],
+        ["Four-eyes above", cfg.risk
+          ? money(cfg.risk.four_eyes_threshold_cents) : "—"],
         ["Header impersonation allowed",
           cfg.header_actors_allowed ? "YES — turn off" : "no"],
         ["Intake LLM key configured",

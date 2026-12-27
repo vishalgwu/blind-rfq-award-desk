@@ -18,7 +18,7 @@
   Two live websites, one database: buyers and dealers trade on the first;
   the company owner controls everything from the second.
   <br>
-  <strong>3 buyers · 5 dealers · 26 requests · 88 blind quotes · 38 cited real prices</strong>
+  <strong>3 buyers · 5 dealers · 26 requests · 88 blind quotes · 56 cited real prices</strong>
 </p>
 
 <p align="center">
@@ -52,14 +52,20 @@ That creates three problems:
    (for example Dealer A and Dealer B only). Only invited dealers see
    the request at all — uninvited dealers get no list entry, no inbox
    item, and no notification. Invited dealers send firm prices within
-   48 hours, and no dealer can see another dealer's price. This is the
-   "blind" in the name, and it keeps every quote honest.
+   48 hours, and no dealer can see another dealer's price. Even the
+   buyer cannot see who sent which quote: quotes arrive anonymised
+   as "Quote 1", "Quote 2", … and only the winner is named, after
+   the award, to the two trade parties. This is the "blind" in the
+   name, and it keeps every quote honest.
 3. **Compare fair prices.** Every quote is converted to one clear number:
    the full landed cost, shipping included. Quotes that break the buyer's
    terms — too slow, no warranty — are marked and cannot win.
 4. **Award one winner.** The buyer picks the best compliant quote and
    confirms it is binding. Only one winner is possible, even if two
-   awards are clicked at the same moment.
+   awards are clicked at the same moment. Losing dealers then learn
+   only their own rank (second place is the "cover" bid) — never who
+   won or at what price; indicative, withdrawn and non-compliant
+   bids are unranked.
 5. **Settle with proof.** Payment is secured, hardware ships, delivery is
    inspected, and only then is the trade settled. That settled price —
    never a quote — becomes the trusted market price everyone can see.
@@ -77,6 +83,7 @@ That creates three problems:
 | **Prices** | Real public prices with sources, plus the settled-trade price |
 | **Research** | Why this market is broken, the evidence, and a fleet-value calculator |
 | **Activity** | A permanent record of who did what, and when |
+| **Watchlists & fleet** | Price alerts, request templates, API keys, signed webhooks, and your hardware register with cited-median values |
 | **People** | Verified buyers and dealers; new companies apply here |
 | **Settings** | Your login session and system status |
 | **Log in** | Sign in as your company (buyer or dealer); Market prices need no login |
@@ -88,8 +95,8 @@ the browser — decides what each role may see.
 
 | View | Sees | Can do |
 |---|---|---|
-| **Buyer 1–3** | Own requests, every quote on them, full delivery address | Invite dealers, award the winning quote |
-| **Dealer A–E** | Only requests they are invited to, only their own quote, delivery state only | Send blind quotes |
+| **Buyer 1–3** | Own requests, every quote on them anonymised as Quote 1, Quote 2, … (winner named after award), full delivery address | Invite dealers, award the winning quote |
+| **Dealer A–E** | Only requests they are invited to, only their own quote, delivery state only; own rank after award | Send blind quotes |
 | **Market** | Public prices and the settled price only | Read — nothing private |
 
 Buyers and dealers **log in with email and password** — each company
@@ -97,7 +104,10 @@ sees only its own requests, quotes, notifications, and activity, and
 gives its own quotes from its own account. There is no view switcher:
 to act as Dealer A you log in as Dealer A. Market prices stay public
 without a login. A dealer can never see a rival's price, the buyer's
-address before an award, or a request they were not invited to. That
+address before an award, or a request they were not invited to; a
+buyer can never see which dealer sent which quote before awarding,
+and losing dealers stay anonymous even after the award (the owner
+dashboard is the one view that sees every identity). That
 privacy is enforced by the backend (session + SQL), not the browser,
 and covered by tests.
 
@@ -124,18 +134,23 @@ The company owner gets a **separate control-room website** — not
 attached to the buyer/dealer site — showing the whole company:
 requests, quotes, trades, GMV, fees, escrow, settlement pipeline,
 people & KYB approvals, price marks, ledger, audit, notifications,
-intake review, policies, and system health. The owner can approve
-or reject new companies, but cannot bid, award, or move settlement.
+watchlists & fleet, intake review, trust & disputes, policies,
+risk controls, and system health. The owner can approve or reject
+new companies, decide four-eyes approvals, halt trading, set
+exposure limits and freeze/resolve disputes, but cannot bid,
+award, or move settlement.
 Live at [blind-rfq-owner.vishalfulsundar2024.workers.dev](https://blind-rfq-owner.vishalfulsundar2024.workers.dev/)
 — **Log in as Owner** with the Sample account in the table above
 (credentials are also printed and prefilled on its login page, same as
 **Log in as Buyer** / **Log in as Dealer** on the trading site).
 Sections: Overview, Requests, Quotes, Trades, People & KYB, Prices,
-Ledger & fees, Activity, Notifications, Intake review, Policies, System.
+Ledger & fees, Activity, Notifications, Watchlists & fleet
+(Workspace), Intake review, Trust & disputes, Policies,
+Risk controls, System.
 
 ## Real data, clearly labelled
 
-Prices on the site are not invented. The database holds **38 cited public
+Prices on the site are not invented. The database holds **56 cited public
 observations** — server prices, bare-card appraisals, and rental medians
 for NVIDIA, AMD, and Intel hardware — each stored with its source and
 date. Sources include American Compute, FastGPU, and gpucompare.com;
@@ -146,7 +161,15 @@ never mixed with real data. The Sample board holds 26 requests and
 88 blind quotes spread across the three buyers and five dealers,
 with prices anchored near the cited observations above. The settled price is published per lane (GPU + asset type + condition),
 never averaged across lanes, stays hidden until at least three trades
-exist in that lane, and Sample trades never enter the real mark.
+exist in that lane, and Sample trades never enter the real mark. Each
+settled trade issues one immutable receipt (SHA-256 over its canonical
+payload; corrections supersede, never edit), and the mark is the
+quantity-weighted median of receipts in a rolling 90-day window, with
+n, unit, and IQR/range dispersion published alongside it.
+Conditions use canonical terms — **NEW**, **REFURBISHED**, **USED**,
+**AS_IS** — in the UI and API; legacy grades A/B/C/D are still
+accepted on input and mapped (A=NEW, B=REFURBISHED, C=USED, D=AS_IS).
+AS_IS is its own lane, with a labelled Sample request on the board.
 
 ## Messy files, handled safely
 
@@ -169,17 +192,18 @@ emails. The **Upload file** page accepts all of them and:
 | Database | Cloudflare D1 (SQLite); tables and seed data create themselves on first use |
 | Money | Integer cents everywhere; totals are always computed by the server |
 | Safety | Blind-quote privacy, atomic single-winner award, append-only audit log, double-entry ledger |
-| Extra core | A Python/SQL model of the same rules in `src/`, with its own tests |
+| Extra core | A Python/SQL reference model of a subset of the rules in `src/` (not deployed; see below), with its own tests |
 
 Everything runs on free tiers. No credit card, no paid services.
 
 ## Run it yourself
 
 ```bash
-# Tests — backend, login, owner, security red-team, and catalog (101 tests)
-node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs
+# Tests — backend, login, owner, security red-team, catalog, receipts,
+# quote types, trust, risk controls, and workspace (157 tests)
+node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs tests/test_receipts.mjs tests/test_quote_types.mjs tests/test_trust.mjs tests/test_risk.mjs tests/test_workspace.mjs
 
-# Python core tests (21 tests)
+# Python core tests (22 tests)
 python3 -m unittest discover -s tests -p 'test_*.py'
 
 # File-reading quality checks (52 cases)
@@ -223,9 +247,13 @@ had to be true), **Action** (what was built), and **Result** (proof).
   quote firm prices without ever seeing a rival's price. *Action:*
   built pinned-spec RFQs with a 48-hour firm-quote window and
   landed-cost comparison, with blindness enforced in SQL — a dealer
-  physically cannot receive a rival's quote rows. *Result:* 26 sample
-  requests and 88 blind quotes live across 3 buyers and 5 dealers,
-  with blindness covered by tests.
+  physically cannot receive a rival's quote rows, quotes are
+  anonymised to the buyer pre-award (Quote 1, Quote 2, …; only the
+  winner is named post-award, to the trade parties), and losers get
+  rank-only feedback (cover = second; indicative/withdrawn/
+  non-compliant unranked). *Result:* 26 sample requests and 88 blind
+  quotes live across 3 buyers and 5 dealers, with blindness,
+  anonymisation and rank feedback covered by tests.
 - **Atomic award and exact money.** *Situation:* two clicks at the
   same moment could award two winners on a near-million-dollar trade.
   *Task:* exactly one binding winner, and money that always balances.
@@ -243,7 +271,7 @@ had to be true), **Action** (what was built), and **Result** (proof).
   until real settled evidence exists in that lane.
 - **Real cited market data.** *Situation:* invented demo prices would
   destroy trust in a pricing product. *Task:* every real price must
-  be checkable. *Action:* stored 38 public observations (server
+  be checkable. *Action:* stored 56 public observations (server
   asks, bare-card appraisals, rental medians) with source and date,
   kept separate from clearly labelled Sample data. *Result:* Prices
   page shows source + date for every real figure.
@@ -274,7 +302,8 @@ had to be true), **Action** (what was built), and **Result** (proof).
   platform, but the company owner cannot see the whole business.
   *Task:* full oversight without trading power. *Action:* built a
   separate owner website (overview, money/fees, KYB approvals,
-  ledger, audit, policies, system health) that cannot bid, award,
+  ledger, audit, workspace, trust & disputes, policies, risk
+  controls, system health) that cannot bid, award,
   or move settlement. *Result:* owner dashboard live as a second
   site; buyer/dealer sessions are rejected from owner endpoints.
 - **Latency engineered, not hoped for.** *Situation:* the first
@@ -291,8 +320,9 @@ had to be true), **Action** (what was built), and **Result** (proof).
   hop; queries-per-request is the figure that transfers to production.
 - **Verified and deployed live.** *Situation:* a marketplace selling
   correctness cannot ship untested. *Task:* prove the rules, then
-  put it in front of people at zero cost. *Action:* 101 Node tests
-  (backend, auth, owner, security red-team, catalog), 21 Python
+  put it in front of people at zero cost. *Action:* 157 Node tests
+  (backend, auth, owner, security red-team, catalog, receipts,
+  quote types, trust, risk controls, workspace), 22 Python
   tests, and 52/52 evals; deployed two Cloudflare Workers sharing
   one self-bootstrapping D1 database on free tiers. *Result:* both
   websites live, no paid services, no manual database setup.
@@ -313,9 +343,14 @@ Short map for an AI agent (or a new engineer) reading this repo:
 - **Frontends:** `web/index.html` (buyer/dealer, one file, no build)
   and `owner/index.html` (owner dashboard). Both call `/api/*`;
   identity comes from the login session cookie.
-- **Python core:** `src/` also holds a Python/SQL model of the same
-  rules (`rfq_desk.py`, `pipeline.py`, CLI) with its own tests.
-- **Run tests:** `node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs`,
+- **Python core (honest scope):** `src/` also holds a Python/SQL
+  reference model (`rfq_desk.py`, `pipeline.py`, CLI) of a subset —
+  RFQ/quote/award/settlement/ledger/mark, catalog validation,
+  cited-data pipeline, draft CLI. It is not deployed and does not
+  implement login/auth, invited-only visibility, rank feedback,
+  intake, agents, owner, trust, risk controls or workspace; the
+  Worker is the authoritative product surface.
+- **Run tests (all files, 157 Node tests):** `node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs tests/test_receipts.mjs tests/test_quote_types.mjs tests/test_trust.mjs tests/test_risk.mjs tests/test_workspace.mjs`,
   then `python3 -m unittest discover -s tests -p 'test_*.py'` and
   `node evals/run_evals.mjs`. All must pass before shipping.
 - **Deploy:** `npx wrangler deploy` (buyer/dealer site,
@@ -323,7 +358,10 @@ Short map for an AI agent (or a new engineer) reading this repo:
   (owner site). Free tier only; never commit secrets — use Worker
   secrets for keys/tokens.
 - **Rules that must not break:** dealers never see rival quotes or
-  uninvited requests; money stays integer cents with server-derived
+  uninvited requests; quote identity stays hidden from the creator
+  pre-award and losers stay anonymous post-award (owner exempt);
+  rank feedback is own-rank only, firm compliant bids only; money
+  stays integer cents with server-derived
   totals; only settled trades move the price mark; Sample data stays
   labelled and out of real marks; agents never bind or release.
 
@@ -335,6 +373,7 @@ Short map for an AI agent (or a new engineer) reading this repo:
 - [`docs/SECURITY.md`](docs/SECURITY.md) — threats, fixes, and open risks
 - [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — how the live site is deployed
 - [`docs/OWNER.md`](docs/OWNER.md) — owner dashboard: what it shows and how to deploy the second site
+- [`docs/RISK_CONTROLS.md`](docs/RISK_CONTROLS.md) — price collar, exposure limits, kill switch, four-eyes large awards
 
 ## License
 

@@ -80,6 +80,32 @@ Production databases bootstrapped before this top-up receive the same
 rows via an idempotent INSERT OR IGNORE on worker cold start
 (`CITED_TOPUP_SQL` in `src/worker.js`); no reset is required.
 
+### Cited top-up — accessed 2026-12-27 (18 more observations, 56 total)
+
+**gpucompare.com rental market medians** (USD/GPU-hour, checked
+2026-12-27 02:25 UTC; rental list prices, not hardware values):
+https://gpucompare.com/cheapest-gpu-cloud — RTX A6000 48GB $0.57
+(5 providers), RTX 4000 Ada 20GB $0.76 (3), RTX 6000 Ada 48GB $0.81
+(5), L40 48GB $0.95 (5), A10 24GB $1.42 (5), A100 40GB SXM4 $3.01
+(6), H100 NVL 94GB $3.28 (3).
+
+**American Compute latest appraisal figures** (accessed 2026-12-27;
+used bare cards, ballpark/reference, not live quotes):
+https://www.amcompute.com/appraisals — L40 PCIe $3,000–$4,300,
+A10 PCIe $1,400–$1,900, A30 PCIe $1,700–$1,900, AMD MI100 32GB
+$990–$1,200, A100 SXM4 40GB $1,700–$2,000, Tesla T4 $510–$580,
+Tesla V100 PCIe 32GB $760–$830.
+
+**FastGPU lowest live rents** (USD/GPU-hour at the cheapest cloud
+renting eight in one machine, as of 2026-12-27; rental list prices,
+not hardware values):
+https://fastgpu.co/blog/buy-vs-rent-gpu-cluster-2027 — B300 $7.15,
+B200 $5.87, H200 $3.14, H100 SXM $2.45.
+
+Production databases bootstrapped before this top-up receive the same
+rows via an idempotent INSERT OR IGNORE on worker cold start
+(`CITED_TOPUP2_SQL` in `src/worker.js`); no reset is required.
+
 ## Hardware specifications — vendor pages
 
 Accessed 2026-12-26. Used in the asset catalog validation
@@ -106,10 +132,10 @@ Everything in the Buyer/Dealer flow is a seeded scenario, labelled "Sample"
 in the UI:
 
 - Buyer "Northwind AI (Sample buyer)", RFQ for 4 × H100 SXM5 8-GPU nodes,
-  grade C minimum, 12-month warranty floor, max 45-day lead, delivery TX.
+  USED minimum, 12-month warranty floor, max 45-day lead, delivery TX.
 - Dealer A $205,000/node (90-day lead, no warranty — non-compliant),
   Dealer B $213,000/node (30-day, 12-month warranty — best compliant),
-  Dealer C $218,000/node (grade B, 20-day, 12-month warranty).
+  Dealer C $218,000/node (REFURBISHED, 20-day, 12-month warranty).
 - Award total $852,000 = 85,200,000 cents; settlement walkthrough; the
   resulting settled observation ($213,000, n=1) is a Sample
   observation; the published mark value is suppressed below n=3.
