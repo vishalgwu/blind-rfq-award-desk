@@ -15,6 +15,11 @@
   // the owner site needs none to run. ADMIN_TOKEN / OPENAI_API_KEY
   // only matter on the main site.
   "vars": {
+    // Host separation: this is the owner dashboard site. Only
+    // /api/owner/* (+ health/market/auth) exists here; trading and
+    // workspace APIs are 404 and buyer/dealer accounts cannot sign
+    // in here. The marketplace is wrangler.jsonc.
+    "SITE": "owner",
     "OPENAI_MODEL": "gpt-4o-mini",
     "INTAKE_MAX_CHARS": "200000",
     "INTAKE_LLM_TIMEOUT_MS": "8000",

@@ -58,6 +58,13 @@ const CATALOG_SKUS = {
   "gb200-nvl72-rack": ["rack", "B200"],
   "gb300-nvl72-rack": ["rack", "B300"],
 };
+// Own-property lookup only: CATALOG_SKUS["__proto__"] / ["constructor"]
+// would otherwise return inherited objects (truthy, non-iterable) and
+// crash destructuring with a 500 instead of a clean 422.
+function catalogSkuEntry(sku) {
+  return typeof sku === "string" && Object.hasOwn(CATALOG_SKUS, sku)
+    ? CATALOG_SKUS[sku] : null;
+}
 const ASSET_TYPES = ["bare", "node", "rack"];
 const COOLING_TYPES = ["air", "liquid_direct", "liquid_rear_door", "hybrid"];
 const NIC_GBPS = [25, 50, 100, 200, 400, 800, 1600];
@@ -311,21 +318,18 @@ function approvalView(row, revealQuoteId = false) {
 // not a distributed quota — platform rate-limit rules are the hard
 // ceiling). Intake/PDF parsing is the expensive path, so it gets the
 // tighter cap. Caps are env-tunable; defaults suit free-tier CPU.
+// Login stays 120/min per IP so rapid Sample-account demo cycling
+// (logout -> login as another portal) never trips it; credential
+// stuffing is throttled per account on FAILURES only (see
+// loginFailure* below), so successful demo logins are unaffected.
 const _rateBuckets = new Map();
-function rateLimit(request, env, path, method) {
-  if (method !== "POST") return null;
-  const intake = path === "/api/intake" || path === "/api/intake/pdf";
-  const login = path === "/api/auth/login";
-  const capEnv = parseInt(env && (intake
-    ? env.RATE_LIMIT_INTAKE_PER_MIN : login
-    ? env.RATE_LIMIT_LOGIN_PER_MIN : env.RATE_LIMIT_WRITE_PER_MIN), 10);
-  const cap = Number.isInteger(capEnv) && capEnv > 0
-    ? capEnv : (intake ? 120 : login ? 120 : 300);
-  const ip = request.headers.get("cf-connecting-ip") ||
+function clientIp(request) {
+  return request.headers.get("cf-connecting-ip") ||
     (request.headers.get("x-forwarded-for") || "").split(",")[0].trim() ||
     "unknown";
-  const now = Date.now(), windowMs = 60000;
-  const key = (intake ? "intake:" : login ? "login:" : "write:") + ip;
+}
+function rateBucket(key, windowMs = 60000) {
+  const now = Date.now();
   let b = _rateBuckets.get(key);
   if (!b || now - b.start >= windowMs) {
     b = { start: now, count: 0 };
@@ -334,11 +338,63 @@ function rateLimit(request, env, path, method) {
       for (const [k, v] of _rateBuckets)
         if (now - v.start >= windowMs) _rateBuckets.delete(k);
   }
-  b.count += 1;
-  if (b.count <= cap) return null;
+  return b;
+}
+function rateLimitedFail(bucket, windowMs = 60000) {
   return fail(429, "rate limit exceeded; retry shortly", "rate_limited",
-    { retry_after_seconds:
-      Math.max(1, Math.ceil((b.start + windowMs - now) / 1000)) });
+    { retry_after_seconds: Math.max(1,
+      Math.ceil((bucket.start + windowMs - Date.now()) / 1000)) });
+}
+function rateLimit(request, env, path, method) {
+  const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
+  // Expensive GETs: audit/verify re-hashes the whole agent-action
+  // chain; feedback stats/eval-export scan all of the caller's rows.
+  const expensiveGet = method === "GET" &&
+    (path === "/api/audit/verify" || path === "/api/feedback/stats" ||
+     path === "/api/feedback/eval-export");
+  if (!mutating && !expensiveGet) return null;
+  const intake = path === "/api/intake" || path === "/api/intake/pdf";
+  const login = path === "/api/auth/login";
+  const capEnv = parseInt(env && (expensiveGet
+    ? env.RATE_LIMIT_EXPENSIVE_GET_PER_MIN : intake
+    ? env.RATE_LIMIT_INTAKE_PER_MIN : login
+    ? env.RATE_LIMIT_LOGIN_PER_MIN : env.RATE_LIMIT_WRITE_PER_MIN), 10);
+  const cap = Number.isInteger(capEnv) && capEnv > 0
+    ? capEnv : (expensiveGet
+      ? (path === "/api/audit/verify" ? 30 : 60)
+      : intake ? 120 : login ? 120 : 300);
+  const key = (expensiveGet ? "expensive-get:" + path + ":"
+    : intake ? "intake:" : login ? "login:" : "write:") +
+    clientIp(request);
+  const b = rateBucket(key);
+  b.count += 1;
+  return b.count <= cap ? null : rateLimitedFail(b);
+}
+// Per-account login throttle: failed attempts only. 20 failures/min
+// for one email from one IP, 60/min for one email from anywhere
+// (distributed stuffing), then 429 until the window rolls. Keyed by
+// the PRESENTED email whether or not the account exists, so the 429
+// is not an account-existence oracle. A successful login clears the
+// email+IP bucket; demo cycling (all successes) never accumulates.
+const LOGIN_FAIL_PER_IP_CAP = 20;
+const LOGIN_FAIL_PER_ACCOUNT_CAP = 60;
+function loginFailureGate(request, email) {
+  const perIp = rateBucket("login-fail-ip:" + email + ":" +
+    clientIp(request));
+  if (perIp.count >= LOGIN_FAIL_PER_IP_CAP)
+    return rateLimitedFail(perIp);
+  const perAccount = rateBucket("login-fail-acct:" + email);
+  if (perAccount.count >= LOGIN_FAIL_PER_ACCOUNT_CAP)
+    return rateLimitedFail(perAccount);
+  return null;
+}
+function loginFailureRecord(request, email) {
+  rateBucket("login-fail-ip:" + email + ":" + clientIp(request)).count++;
+  rateBucket("login-fail-acct:" + email).count++;
+}
+function loginFailureClear(request, email) {
+  _rateBuckets.delete("login-fail-ip:" + email + ":" +
+    clientIp(request));
 }
 // Lazy column migration for D1 databases created before core-gap columns
 // existed; fresh databases get them from db/schema.sql. Once per isolate
@@ -680,12 +736,15 @@ async function ensureCoreSchemaInner(db) {
       "SELECT key, value FROM system_secrets WHERE key IN " +
       "('core_schema_version','quote_alias')").all()).results;
     const marker = rows.find((r) => r.key === "core_schema_version");
+    // Cache an existing alias secret even when the marker is stale:
+    // finish() then skips its loadAliasSecret D1 batch entirely.
+    const alias = rows.find((r) => r.key === "quote_alias");
+    if (alias && alias.value) {
+      _aliasSecret = alias.value;
+      _aliasSecretByDb.set(db, alias.value);
+    }
     if (marker && marker.value === CORE_SCHEMA_VERSION) {
-      const alias = rows.find((r) => r.key === "quote_alias");
-      if (alias && alias.value) {
-        _aliasSecret = alias.value;
-        _aliasSecretByDb.set(db, alias.value);
-      } else await loadAliasSecret(db);
+      if (!alias || !alias.value) await loadAliasSecret(db);
       _coreSchemaReady.add(db);
       return;
     }
@@ -784,22 +843,11 @@ async function ensureCoreSchemaInner(db) {
     await finish();
     return;
   }
-  if (have.has("table.system_secrets")) {
-    // Steady state: marker + alias secret in one query, then serve.
-    const rows = (await db.prepare(
-      "SELECT key, value FROM system_secrets WHERE key IN " +
-      "('core_schema_version','quote_alias')").all()).results;
-    const marker = rows.find((r) => r.key === "core_schema_version");
-    if (marker && marker.value === CORE_SCHEMA_VERSION) {
-      const alias = rows.find((r) => r.key === "quote_alias");
-      if (alias && alias.value) {
-        _aliasSecret = alias.value;
-        _aliasSecretByDb.set(db, alias.value);
-      } else await loadAliasSecret(db);
-      _coreSchemaReady.add(db);
-      return;
-    }
-  }
+  // No second system_secrets probe here: the fast path above already
+  // read marker + alias in one query (repeating it cost a D1 call on
+  // every migration and pushed old-DB upgrades to the 25-call budget
+  // once system_secrets joined the schema). If that read failed
+  // transiently, the idempotent migration below simply re-runs.
   const alters = [];
   for (const [table, cols] of Object.entries(want))
     for (const [col, decl] of Object.entries(cols))
@@ -908,6 +956,13 @@ async function ensureCoreSchemaInner(db) {
     "CHECK (status IN ('pending','sent','failed')), " +
     "attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT, " +
     "sent_at TEXT, last_error TEXT)",
+    // Notification indexes ride this batch (and the rebuild batch
+    // below) instead of their own group: one less D1 call per
+    // migration, same IF NOT EXISTS idempotence.
+    "CREATE INDEX IF NOT EXISTS idx_notifications_recipient " +
+    "ON notifications(recipient_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_notifications_outbox " +
+    "ON notifications(status, next_attempt_at, id)",
     ...TRUST_TABLES_SQL,
   ]));
   await group("ddl-risk", () => batchSqlFallback([
@@ -984,13 +1039,12 @@ async function ensureCoreSchemaInner(db) {
         "created_at, read_at, channel, status, attempts, " +
         "next_attempt_at, sent_at, last_error FROM notifications_old",
       "DROP TABLE notifications_old",
+      // Recreate the indexes dropped above, in this same batch.
+      "CREATE INDEX IF NOT EXISTS idx_notifications_recipient " +
+      "ON notifications(recipient_id, id)",
+      "CREATE INDEX IF NOT EXISTS idx_notifications_outbox " +
+      "ON notifications(status, next_attempt_at, id)",
     ]));
-  await group("notification-indexes", () => batchSqlFallback([
-    "CREATE INDEX IF NOT EXISTS idx_notifications_recipient " +
-    "ON notifications(recipient_id, id)",
-    "CREATE INDEX IF NOT EXISTS idx_notifications_outbox " +
-    "ON notifications(status, next_attempt_at, id)",
-  ]));
   // Backfills + seeds, three batches. All idempotent.
   await group("backfill-1", () => batchSqlFallback([
     // Global serial registry from pre-registry inspections (first
@@ -1124,6 +1178,19 @@ const SAMPLE = {
 };
 
 // ---------------------------------------------------------------- helpers
+// Security headers for every API (JSON) response. Static HTML assets
+// carry their own set via web/_headers + owner/_headers; API JSON is
+// never a document, so CSP denies everything and framing is denied
+// outright. HSTS matches the asset headers (no preload: workers.dev
+// subdomain; browsers ignore it over plain http).
+const API_SECURITY_HEADERS = {
+  "content-security-policy": "default-src 'none'; sandbox",
+  "strict-transport-security": "max-age=31536000; includeSubDomains",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+  "cross-origin-resource-policy": "same-origin",
+};
 function json(body, status = 200) {
   // Default: private, never shared-cached. The session decides what a
   // response contains, so Vary on it and no-store by default;
@@ -1132,7 +1199,8 @@ function json(body, status = 200) {
     status,
     headers: { "content-type": "application/json; charset=utf-8",
       "cache-control": "private, no-store",
-      vary: "authorization, cookie, x-role, x-actor, x-agent-uid" },
+      vary: "authorization, cookie, x-role, x-actor, x-agent-uid",
+      ...API_SECURITY_HEADERS },
   });
 }
 // Public, actor-independent GETs (market, history, participants):
@@ -1145,7 +1213,7 @@ async function jsonCached(request, body) {
   const headers = { "content-type": "application/json; charset=utf-8",
     "cache-control": "public, max-age=60, s-maxage=300, " +
       "stale-while-revalidate=600",
-    etag };
+    etag, ...API_SECURITY_HEADERS };
   const inm = request.headers.get("if-none-match") || "";
   if (inm.split(",").map((t) => t.trim()).includes(etag) || inm.trim() === "*")
     return new Response(null, { status: 304, headers });
@@ -1197,10 +1265,6 @@ function hashOf(text) { // FNV-1a; only used to detect idempotency-key reuse
   return h.toString(16);
 }
 
-async function readBody(request) {
-  try { return await request.json(); } catch { return null; }
-}
-
 // ------------------------------------------------------------ login auth
 // Email + password per participant company. Passwords verified with
 // PBKDF2-HMAC-SHA256 (WebCrypto) against salted hashes; sessions are
@@ -1239,6 +1303,27 @@ function timingSafeEqualHex(a, b) {
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
 }
+// Constant-time compare for arbitrary-length secrets (admin token):
+// hash both sides first so length/content never short-circuit.
+async function timingSafeEqualStr(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || !a || !b)
+    return false;
+  const [ha, hb] = await Promise.all(
+    [sha256HexEarly(a), sha256HexEarly(b)]);
+  return timingSafeEqualHex(ha, hb);
+}
+async function isAdminToken(request, env) {
+  return !!(env && env.ADMIN_TOKEN) &&
+    await timingSafeEqualStr(
+      request.headers.get("x-admin-token") || "", env.ADMIN_TOKEN);
+}
+// Host separation: SITE=main (buyer/dealer site) or SITE=owner
+// (owner dashboard site), set in the two wrangler configs. Unset /
+// anything else = both surfaces (local dev + the test suites).
+function siteOf(env) {
+  const s = env && env.SITE;
+  return s === "main" || s === "owner" ? s : null;
+}
 function sessionTokenFrom(request) {
   const authz = request.headers.get("authorization") || "";
   const m = authz.match(/^Bearer\s+(.+)$/i);
@@ -1263,6 +1348,29 @@ function clearSessionCookie(request) {
   const secure = new URL(request.url).protocol === "https:";
   return SESSION_COOKIE + "=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0" +
     (secure ? "; Secure" : "");
+}
+// True when the session credential arrived as a cookie (not Bearer):
+// only then is clearing the cookie on a 401 correct — a bad Bearer
+// token must not log the browser out.
+function hasSessionCookie(request) {
+  if (/^Bearer\s+/i.test(request.headers.get("authorization") || ""))
+    return false;
+  return new RegExp("(^|;)\\s*" + SESSION_COOKIE + "=")
+    .test(request.headers.get("cookie") || "");
+}
+function withDeadCookieCleared(request, res) {
+  if (res && res.status === 401 && hasSessionCookie(request))
+    res.headers.set("set-cookie", clearSessionCookie(request));
+  return res;
+}
+// A browser fetch POST always carries Origin and/or Sec-Fetch-*;
+// non-browser API clients (curl, tests, agents) carry neither.
+// Browser logins are cookie-only: the token is never echoed into
+// JSON where page JS (or an XSS) could read it past HttpOnly.
+function isBrowserRequest(request) {
+  return !!(request.headers.get("origin") ||
+    request.headers.get("sec-fetch-site") ||
+    request.headers.get("sec-fetch-mode"));
 }
 function userView(row) {
   return { id: row.user_id, email: row.email,
@@ -1348,6 +1456,8 @@ async function handleLogin(db, env, request, body) {
   const password = String((body && body.password) || "");
   if (!email || !password || email.length > 254 || password.length > 512)
     return fail(401, "invalid email or password", "invalid_credentials");
+  const throttled = loginFailureGate(request, email);
+  if (throttled) return throttled;
   let row = await db.prepare(
     "SELECT u.id AS user_id, u.email, u.participant_id, u.is_sample, " +
     "u.password_hash, u.password_salt, u.iterations, p.name, p.role, " +
@@ -1367,10 +1477,23 @@ async function handleLogin(db, env, request, body) {
   const presented = await pbkdf2Hex(password,
     row ? row.password_salt : "00000000000000000000000000000000",
     row ? row.iterations : 100000);
-  if (!row || !timingSafeEqualHex(presented, row.password_hash))
+  if (!row || !timingSafeEqualHex(presented, row.password_hash)) {
+    loginFailureRecord(request, email);
     return fail(401, "invalid email or password", "invalid_credentials");
+  }
+  loginFailureClear(request, email);
   if (!isOwner && row.kyb_status !== "verified")
     return fail(403, "participant is not KYB-verified", "not_verified");
+  // Host separation: the owner account only signs in on the owner
+  // site, buyer/dealer accounts only on the main site (when SITE is
+  // set; unset = both, for local dev/tests).
+  const site = siteOf(env);
+  if (site === "main" && isOwner)
+    return fail(403, "owner account signs in on the owner dashboard " +
+      "site, not the marketplace site", "wrong_site");
+  if (site === "owner" && !isOwner)
+    return fail(403, "buyer/dealer accounts sign in on the " +
+      "marketplace site, not the owner dashboard site", "wrong_site");
   const token = "ses_" + crypto.randomUUID().replace(/-/g, "") +
     crypto.randomUUID().replace(/-/g, "");
   const when = nowIso();
@@ -1380,6 +1503,13 @@ async function handleLogin(db, env, request, body) {
   await db.batch([
     db.prepare("DELETE FROM " + sessTable + " WHERE expires_at <= ?")
       .bind(when),
+    // One live session per user: a new login revokes every prior
+    // session for the same account (other devices/tokens die here).
+    // Sample-account switching is logout-first and different users,
+    // so demo cycling is unaffected.
+    db.prepare("UPDATE " + sessTable +
+      " SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL")
+      .bind(when, row.user_id),
     db.prepare("INSERT INTO " + sessTable +
       " (token_hash, user_id, created_at, expires_at, last_seen_at) " +
       "VALUES (?,?,?,?,?)")
@@ -1387,10 +1517,19 @@ async function handleLogin(db, env, request, body) {
     db.prepare("UPDATE " + userTable +
       " SET last_login_at = ? WHERE id = ?").bind(when, row.user_id),
   ]);
-  const res = json({ user: userView(row), session_token: token,
-    expires_at: expires,
-    note: "Browser sessions use the HttpOnly cookie; API clients may " +
-      "send session_token as a Bearer token." });
+  // Browser cookie logins never see the token in JSON (HttpOnly
+  // would be pointless otherwise). Non-browser API clients get it
+  // for Authorization-header use; x-return-session-token: 1 is the
+  // explicit opt-in spelling, ignored for browser requests.
+  const browser = isBrowserRequest(request);
+  const payload = { user: userView(row), expires_at: expires,
+    note: browser
+      ? "Signed in via the HttpOnly session cookie."
+      : "API clients may send session_token in the Authorization " +
+        "header; browser sessions use the HttpOnly cookie and " +
+        "never receive the token in JSON." };
+  if (!browser) payload.session_token = token;
+  const res = json(payload);
   res.headers.set("set-cookie", sessionCookie(token, env, request));
   return res;
 }
@@ -1414,9 +1553,65 @@ async function handleLogout(db, request) {
 async function handleMe(db, request) {
   const auth = await sessionAuth(request, db);
   if (!auth)
-    return fail(401, "login required", "unauthorized");
-  if (auth instanceof Response) return auth;
+    return withDeadCookieCleared(request,
+      fail(401, "login required", "unauthorized"));
+  if (auth instanceof Response)
+    return withDeadCookieCleared(request, auth);
   return json({ user: auth.user, expires_at: auth.session_expires_at });
+}
+// Change password (makes a KYB temporary password actually
+// temporary). Session required; Sample accounts are locked so the
+// public prefilled demo logins keep working. Other sessions for
+// the account are revoked; the current session stays signed in.
+async function handleChangePassword(db, env, request, body) {
+  const auth = await sessionAuth(request, db);
+  if (!auth) return withDeadCookieCleared(request,
+    fail(401, "login required", "unauthorized"));
+  if (auth instanceof Response)
+    return withDeadCookieCleared(request, auth);
+  const site = siteOf(env);
+  if ((site === "main" && auth.role === "owner") ||
+      (site === "owner" && auth.role !== "owner"))
+    return fail(403, "this account signs in on the other site",
+      "wrong_site");
+  if (auth.user.sample_account)
+    return fail(403, "Sample account passwords are public demo " +
+      "credentials and cannot be changed", "sample_account_locked");
+  const current = String((body && body.current_password) || "");
+  const next = String((body && body.new_password) || "");
+  if (next.length < 12 || next.length > 512)
+    return fail(422, "new_password must be 12-512 chars",
+      "invalid_password");
+  if (next === current)
+    return fail(422, "new_password must differ from current_password",
+      "invalid_password");
+  const isOwner = auth.role === "owner";
+  const userTable = isOwner ? "owner_users" : "users";
+  const sessTable = isOwner ? "owner_sessions" : "sessions";
+  const row = await db.prepare(
+    "SELECT password_hash, password_salt, iterations FROM " +
+    userTable + " WHERE id = ?").bind(auth.user.id).first();
+  if (!row) return fail(401, "login required", "unauthorized");
+  const presented = await pbkdf2Hex(current, row.password_salt,
+    row.iterations);
+  if (!timingSafeEqualHex(presented, row.password_hash))
+    return fail(401, "current password is incorrect",
+      "invalid_credentials");
+  const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+  const hash = await pbkdf2Hex(next, salt, 100000);
+  const currentHash = await sha256HexEarly(sessionTokenFrom(request));
+  await db.batch([
+    db.prepare("UPDATE " + userTable +
+      " SET password_hash = ?, password_salt = ?, iterations = ? " +
+      "WHERE id = ?").bind(hash, salt, 100000, auth.user.id),
+    db.prepare("UPDATE " + sessTable +
+      " SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL " +
+      "AND token_hash != ?")
+      .bind(nowIso(), auth.user.id, currentHash),
+  ]);
+  return json({ ok: true,
+    note: "Password changed; other sessions for this account " +
+      "were revoked." });
 }
 
 // ------------------------------------------------------- agent identity
@@ -1506,7 +1701,7 @@ async function authenticateAgent(request, db) {
     .bind(agentUid).first();
   if (!row) return fail(401, "unknown agent uid", "unauthorized");
   const presented = await sha256HexEarly(token);
-  if (presented !== row.token_hash)
+  if (!timingSafeEqualHex(presented, row.token_hash))
     return fail(401, "invalid agent token", "unauthorized");
   if (row.status !== "active")
     return fail(403, "agent is revoked", "agent_revoked");
@@ -2463,9 +2658,10 @@ function parseCondition(raw) {
   // AS-IS / as is / AS_IS / as_is / D all canonicalise to as_is.
   const v = String(raw || "").trim().toLowerCase()
     .replace(/[\s-]+/g, "_");
-  if (CONDITION_GRADE[v]) return v;
+  if (Object.hasOwn(CONDITION_GRADE, v)) return v;
   if (v === "refurb") return "refurbished";
-  if (GRADE_CONDITION[v.toUpperCase()] && v.length === 1)
+  if (v.length === 1 &&
+      Object.hasOwn(GRADE_CONDITION, v.toUpperCase()))
     return GRADE_CONDITION[v.toUpperCase()];
   return null;
 }
@@ -2942,6 +3138,59 @@ function webhookView(h) {
     status: h.status, created_at: h.created_at,
     updated_at: h.updated_at, revoked_at: h.revoked_at };
 }
+// SSRF guard for webhook URLs. Deliveries are queued in the outbox
+// today (nothing fetches the URL yet); this validation is the gate
+// a future drainer inherits, and it must re-validate the RESOLVED
+// address at send time (DNS rebinding cannot be checked here).
+// https only — no localhost exception — and no private, loopback,
+// link-local, CGNAT, documentation, multicast or reserved IP
+// literals (v4, v6, and v4-mapped v6), no *.localhost/*.local/
+// *.internal names, and no single-label hosts (e.g. "metadata").
+function isPrivateIpv4(host) {
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return null; // not an IPv4 literal
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  if ([m[1], m[2], m[3], m[4]].some((p) => Number(p) > 255))
+    return true;
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && (b === 168 || b === 0 || b === 2)) ||
+    (a === 198 && (b === 18 || b === 19 || b === 51)) ||
+    (a === 203 && b === 0) || (a === 100 && b >= 64 && b <= 127);
+}
+function isNonPublicWebhookHost(hostname) {
+  let host = String(hostname || "").toLowerCase()
+    .replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (!host || host === "localhost" ||
+      host.endsWith(".localhost") || host.endsWith(".local") ||
+      host.endsWith(".internal"))
+    return true;
+  const v4 = isPrivateIpv4(host);
+  if (v4 !== null) return v4;
+  if (host.includes(":")) { // IPv6 literal
+    if (host === "::1" || host === "::") return true;
+    const mapped = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (mapped) return isPrivateIpv4(mapped[1]) !== false;
+    if (/^::ffff:[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(host)) {
+      const parts = host.split(":").slice(3)
+        .map((h) => parseInt(h, 16));
+      return isPrivateIpv4(
+        [parts[0] >> 8, parts[0] & 255, parts[1] >> 8,
+          parts[1] & 255].join(".")) !== false;
+    }
+    const first = parseInt(host.split(":")[0] || "0", 16);
+    return (first >= 0xfe80 && first <= 0xfebf) || // link-local
+      (first >= 0xfc00 && first <= 0xfdff) || // unique-local
+      first >= 0xff00 || // multicast
+      host.startsWith("2001:db8:") || host === "2001:db8::";
+  }
+  // DNS name: must be a dotted FQDN with sane labels.
+  if (!host.includes(".") ||
+      !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/
+        .test(host))
+    return true;
+  return false;
+}
 async function handleCreateWebhook(db, auth, body) {
   const bad = requireParticipant(auth); if (bad) return bad;
   if (!body || typeof body !== "object")
@@ -2949,17 +3198,17 @@ async function handleCreateWebhook(db, auth, body) {
   const name = cleanName(body.name);
   if (!name) return fail(422, "name is required (<=80 chars)",
     "invalid_name");
-  let url;
-  try { url = new URL(String(body.url || "")); } catch {
-    return fail(422, "url must be a valid URL", "invalid_url"); }
-  const local = ["localhost", "127.0.0.1"].includes(url.hostname);
-  if (url.protocol !== "https:" && !(local && url.protocol === "http:"))
-    return fail(422, "url must be https (http only for localhost)",
+  if (typeof body.url !== "string" || body.url.length < 8 ||
+      body.url.length > 500)
+    return fail(422, "url must be a string of 8-500 chars",
       "invalid_url");
-  const host = url.hostname.toLowerCase();
-  if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.|::1|fe80:|fc|fd)/.test(host) ||
-      host.endsWith(".local") || host.endsWith(".internal"))
-    return fail(422, "url host must be public", "invalid_url");
+  let url;
+  try { url = new URL(body.url); } catch {
+    return fail(422, "url must be a valid URL", "invalid_url"); }
+  if (url.protocol !== "https:")
+    return fail(422, "url must be https", "invalid_url");
+  if (isNonPublicWebhookHost(url.hostname))
+    return fail(422, "url host must be a public host", "invalid_url");
   if (url.username || url.password)
     return fail(422, "url must not embed credentials", "invalid_url");
   const events = body.event_types === undefined
@@ -3101,13 +3350,16 @@ function parseFleetBody(body, partial = false) {
     out.asset_type = at;
   } else if (!partial) out.asset_type = "node";
   if (body.catalog_sku !== undefined) {
+    if (body.catalog_sku !== null &&
+        typeof body.catalog_sku !== "string")
+      return { error: "catalog_sku must be a catalog slug" };
     const sku = body.catalog_sku
-      ? String(body.catalog_sku).toLowerCase() : null;
-    if (sku && !CATALOG_SKUS[sku])
+      ? body.catalog_sku.trim().toLowerCase() : null;
+    if (sku && (sku.length > 64 || !catalogSkuEntry(sku)))
       return { error: "catalog_sku must be a catalog slug" };
     out.catalog_sku = sku;
     if (sku) {
-      const [skuAsset, skuGpu] = CATALOG_SKUS[sku];
+      const [skuAsset, skuGpu] = catalogSkuEntry(sku);
       if (out.gpu && out.gpu !== skuGpu)
         return { error: "gpu contradicts catalog_sku" };
       if (out.asset_type && body.asset_type !== undefined &&
@@ -3401,9 +3653,14 @@ async function handleCreateRfq(db, auth, body, env) {
   // asset; gpu alone stays backward compatible (asset_type defaults
   // node). A sku derives gpu + asset_type; contradictions are rejected,
   // never silently remapped — comparability is the product.
+  if (body.catalog_sku !== undefined && body.catalog_sku !== null &&
+      typeof body.catalog_sku !== "string")
+    return fail(422, "catalog_sku must be a slug from the hardware catalog",
+      "invalid_catalog_sku", { catalog_skus: Object.keys(CATALOG_SKUS) });
   const catalogSku = body.catalog_sku
-    ? String(body.catalog_sku).toLowerCase() : null;
-  if (catalogSku && !CATALOG_SKUS[catalogSku])
+    ? body.catalog_sku.trim().toLowerCase() : null;
+  if (catalogSku && (catalogSku.length > 64 ||
+      !catalogSkuEntry(catalogSku)))
     return fail(422, "catalog_sku must be a slug from the hardware catalog",
       "invalid_catalog_sku", { catalog_skus: Object.keys(CATALOG_SKUS) });
   let assetType = body.asset_type
@@ -3413,7 +3670,7 @@ async function handleCreateRfq(db, auth, body, env) {
       "invalid_asset_type");
   let gpu = String(body.gpu || "").toUpperCase();
   if (catalogSku) {
-    const [skuAsset, skuGpu] = CATALOG_SKUS[catalogSku];
+    const [skuAsset, skuGpu] = catalogSkuEntry(catalogSku);
     if (assetType && assetType !== skuAsset)
       return fail(422, "asset_type " + assetType + " contradicts catalog_sku " +
         catalogSku + " (" + skuAsset + ")", "asset_type_mismatch");
@@ -5105,17 +5362,69 @@ async function handleKybDecision(db, participantId, decision,
       "; only pending applications can be decided", "kyb_not_pending");
   const next = decision === "approve" ? "verified" : "rejected";
   const when = nowIso();
-  await db.batch([
+  // Approval creates the company's login in the same batch: contact
+  // email from the application + a generated temporary password,
+  // stored only as a PBKDF2 hash and returned ONCE in this response
+  // for the owner/operator to hand over securely. The company then
+  // signs in normally and rotates it via POST /api/auth/change-password.
+  // An existing users row (participant or email) is never overwritten.
+  let login = null;
+  const stmts = [
     db.prepare("UPDATE participants SET kyb_status = ? WHERE id = ? " +
       "AND kyb_status = 'pending'").bind(next, participantId),
     db.prepare("UPDATE participant_applications SET decided_at = ? " +
       "WHERE participant_id = ?").bind(when, participantId),
-    auditStmt(db, participantId, "participant", participantId, actor,
-      decision === "approve" ? "kyb_approved" : "kyb_rejected",
-      { org_name: row.name, type: row.role }, when),
-  ]);
-  return json({ participant: { id: row.id, name: row.name, role: row.role,
-    kyb_status: next, verified: next === "verified" } });
+  ];
+  if (decision === "approve") {
+    const app = await db.prepare(
+      "SELECT contact_email FROM participant_applications " +
+      "WHERE participant_id = ?").bind(participantId).first();
+    const email = app && app.contact_email
+      ? String(app.contact_email).trim().toLowerCase() : null;
+    const existing = email ? await db.prepare(
+      "SELECT id, email FROM users WHERE participant_id = ? " +
+      "OR email = ?").bind(participantId, email).first() : null;
+    if (email && !existing) {
+      const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ" +
+        "abcdefghijkmnpqrstuvwxyz23456789";
+      const rand = crypto.getRandomValues(new Uint8Array(20));
+      const tempPassword = "Tmp-" +
+        [...rand].map((b) => alphabet[b % alphabet.length]).join("") +
+        "!7";
+      const salt = bytesToHex(
+        crypto.getRandomValues(new Uint8Array(16)));
+      const hash = await pbkdf2Hex(tempPassword, salt, 100000);
+      stmts.push(db.prepare(
+        "INSERT INTO users (id, email, participant_id, " +
+        "password_hash, password_salt, iterations, is_sample, " +
+        "created_at) VALUES (?,?,?,?,?,?,0,?)")
+        .bind(uid("user"), email, participantId, hash, salt, 100000,
+          when));
+      login = { email, temporary_password: tempPassword,
+        note: "Shown once. Hand it to the company securely; they " +
+          "sign in with this email + temporary password, then " +
+          "change it via POST /api/auth/change-password." };
+    } else {
+      login = { email: existing ? existing.email : email,
+        temporary_password: null,
+        note: existing
+          ? "A login already exists for this company/email; its " +
+            "password was not changed."
+          : "No contact email on the application; no login was " +
+            "created." };
+    }
+  }
+  stmts.push(auditStmt(db, participantId, "participant",
+    participantId, actor,
+    decision === "approve" ? "kyb_approved" : "kyb_rejected",
+    { org_name: row.name, type: row.role,
+      login_created: !!(login && login.temporary_password) }, when));
+  await db.batch(stmts);
+  const payload = { participant: { id: row.id, name: row.name,
+    role: row.role, kyb_status: next,
+    verified: next === "verified" } };
+  if (login) payload.login = login;
+  return json(payload);
 }
 
 async function handleActivity(db, auth, url) {
@@ -6577,13 +6886,6 @@ async function validateExtraction(db, extraction) {
     reviewFlags };
 }
 
-async function sha256Hex(text) {
-  const digest = await crypto.subtle.digest("SHA-256",
-    new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)]
-    .map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 function intakeView(row) {
   const extraction = JSON.parse(row.extraction_json || "{}");
   const guardrails = JSON.parse(row.guardrails_json || "{}");
@@ -6953,7 +7255,7 @@ async function handleIntakeCreate(db, env, auth, body, opts = {}) {
     }
   }
   const v = await validateExtraction(db, extraction);
-  const contentHash = await sha256Hex(redacted);
+  const contentHash = await sha256HexEarly(redacted);
   const dup = await db.prepare(
     "SELECT id FROM intake_submissions WHERE actor_id = ? " +
     "AND content_hash = ? ORDER BY created_at LIMIT 1")
@@ -7429,8 +7731,7 @@ async function handleCreatePolicy(db, env, request, auth, body) {
       "operator session is required", "api_key_cannot_change_policy");
   if (auth.agent)
     return fail(403, "agents cannot change policy", "forbidden");
-  const token = request.headers.get("x-admin-token") || "";
-  if (!env.ADMIN_TOKEN || token !== env.ADMIN_TOKEN)
+  if (!await isAdminToken(request, env))
     return fail(403, "policy changes are operator-only " +
       "(x-admin-token required)", "admin_required");
   if (!body || typeof body !== "object")
@@ -7496,13 +7797,18 @@ async function handleCreateFeedback(db, auth, body) {
   if (!body || typeof body !== "object")
     return fail(400, "JSON body required", "invalid_body");
   const entityType = String(body.entity_type || "");
-  const entityId = String(body.entity_id || "");
+  const entityId = typeof body.entity_id === "string"
+    ? body.entity_id : (typeof body.entity_id === "number" &&
+        Number.isInteger(body.entity_id)
+        ? String(body.entity_id) : "");
   const verdict = String(body.verdict || "");
   if (!FEEDBACK_ENTITY_TYPES.includes(entityType))
     return fail(422, "entity_type must be " +
       FEEDBACK_ENTITY_TYPES.join("|"), "invalid_entity_type");
-  if (!entityId)
-    return fail(422, "entity_id is required", "invalid_entity_id");
+  if (!entityId || entityId.length > 128 ||
+      /[\u0000-\u001f\u007f]/.test(entityId))
+    return fail(422, "entity_id is required (<=128 chars)",
+      "invalid_entity_id");
   if (!FEEDBACK_VERDICTS.includes(verdict))
     return fail(422, "verdict must be " + FEEDBACK_VERDICTS.join("|"),
       "invalid_verdict");
@@ -7512,13 +7818,48 @@ async function handleCreateFeedback(db, auth, body) {
       Array.isArray(corrected))
     return fail(422, "corrected_fields must be an object",
       "invalid_corrected_fields");
-  if (verdict === "corrected" && !Object.keys(corrected).length)
+  // Bounds: <=20 scalar fields, safe keys, <=4000 chars total.
+  // Nested/huge values would bloat storage, break stats maps
+  // (__proto__ keys), and recurse redactValue without limit.
+  const correctedEntries = Object.entries(corrected);
+  const scalarOk = (v) => v === null || typeof v === "boolean" ||
+    (typeof v === "number" && Number.isFinite(v)) ||
+    (typeof v === "string" && v.length <= 500);
+  if (correctedEntries.length > 20 ||
+      correctedEntries.some(([k, v]) =>
+        !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(k) ||
+        !(scalarOk(v) || (Array.isArray(v) && v.length <= 20 &&
+          v.every(scalarOk)))) ||
+      JSON.stringify(corrected).length > 4000)
+    return fail(422, "corrected_fields must be <=20 scalar fields " +
+      "(safe keys, values <=500 chars, <=4000 chars total)",
+      "invalid_corrected_fields");
+  if (verdict === "corrected" && !correctedEntries.length)
     return fail(422, "corrected verdict needs corrected_fields",
       "missing_corrections");
   const tags = body.policy_tags === undefined ? [] : body.policy_tags;
-  if (!Array.isArray(tags) || tags.some((t) => typeof t !== "string"))
-    return fail(422, "policy_tags must be an array of strings",
+  if (!Array.isArray(tags) || tags.length > 10 ||
+      tags.some((t) => typeof t !== "string" || !t.trim() ||
+        t.length > 60))
+    return fail(422, "policy_tags must be <=10 strings of <=60 chars",
       "invalid_policy_tags");
+  if (body.note !== undefined &&
+      (typeof body.note !== "string" || body.note.length > 2000))
+    return fail(422, "note must be a string of <=2000 chars",
+      "invalid_note");
+  if (body.confidence !== undefined && body.confidence !== null &&
+      (typeof body.confidence !== "number" ||
+        !Number.isFinite(body.confidence) ||
+        body.confidence < 0 || body.confidence > 1))
+    return fail(422, "confidence must be a number 0-1",
+      "invalid_confidence");
+  for (const field of ["kind", "source_type"]) {
+    if (body[field] !== undefined && body[field] !== null &&
+        (typeof body[field] !== "string" ||
+          !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(body[field])))
+      return fail(422, field + " must be a slug of <=40 chars",
+        "invalid_" + field);
+  }
 
   // Resolve the entity (own/involved only where privacy applies) and
   // capture confidence/kind/source for calibration when known.
@@ -7631,7 +7972,8 @@ async function handleFeedbackStats(db, auth) {
     .bind(auth.actor).all()).results;
   const total = rows.length;
   const rate = (n, d) => d ? Math.round(1000 * n / d) / 1000 : null;
-  const byField = {}, byKind = {}, bySource = {}, byVerdict = {};
+  const byField = Object.create(null), byKind = Object.create(null),
+    bySource = Object.create(null), byVerdict = Object.create(null);
   for (const r of rows) {
     byVerdict[r.verdict] = (byVerdict[r.verdict] || 0) + 1;
     const bad = r.verdict === "corrected" || r.verdict === "wrong";
@@ -7657,7 +7999,7 @@ async function handleFeedbackStats(db, auth) {
   const intakes = (await db.prepare(
     "SELECT extraction_json, created_at FROM intake_submissions " +
     "WHERE actor_id = ? ORDER BY created_at").bind(auth.actor).all()).results;
-  const driftMap = {};
+  const driftMap = Object.create(null);
   for (const i of intakes) {
     const day = String(i.created_at).slice(0, 10);
     const ex = JSON.parse(i.extraction_json || "{}");
@@ -7997,8 +8339,10 @@ async function handleRiskMe(db, env, auth) {
 // sessions get 403, no session 401, header actors never qualify.
 async function requireOwner(request, db) {
   const auth = await sessionAuth(request, db);
-  if (!auth) return fail(401, "owner login required", "unauthorized");
-  if (auth instanceof Response) return auth;
+  if (!auth) return withDeadCookieCleared(request,
+    fail(401, "owner login required", "unauthorized"));
+  if (auth instanceof Response)
+    return withDeadCookieCleared(request, auth);
   if (auth.role !== "owner")
     return fail(403, "owner account required", "owner_required");
   return auth;
@@ -8641,6 +8985,26 @@ async function handleApi(request, env, url) {
       "db_not_configured");
   const path = url.pathname;
   const method = request.method;
+  // Host separation (env.SITE, set per wrangler config): owner API
+  // exists only on the owner site; trading/workspace APIs only on
+  // the main site. Shared: health, public market, risk status and
+  // auth (login itself is role-gated per site in handleLogin).
+  // Unset SITE allows both (local dev/tests). Wrong-site routes are
+  // a plain 404, indistinguishable from a nonexistent endpoint.
+  const site = siteOf(env);
+  if (site) {
+    const shared = path === "/api/health" ||
+      path === "/api/risk/status" || path === "/api/market" ||
+      path === "/api/market/history" ||
+      path === "/api/auth/login" || path === "/api/auth/logout" ||
+      path === "/api/auth/me" ||
+      path === "/api/auth/change-password";
+    const ownerPath = path.startsWith("/api/owner/");
+    if ((site === "main" && ownerPath) ||
+        (site === "owner" && !ownerPath && !shared))
+      return fail(404, "no such endpoint: " + method + " " + path,
+        "not_found");
+  }
   const limited = rateLimit(request, env, path, method);
   if (limited) return limited;
   try { await ensureCoreSchema(db); } catch (err) {
@@ -8652,20 +9016,40 @@ async function handleApi(request, env, url) {
     return fail(503, "database schema not loaded yet",
       "schema_not_loaded");
   }
-  if (method === "POST") {
+  const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
+  if (mutating) {
+    // CSRF: every mutating method (DELETE included), not just POST.
+    // A present Origin must be same-host — this also covers login
+    // CSRF, where no cookie exists yet. Sec-Fetch-Site: cross-site
+    // with a session cookie is blocked even if Origin is absent.
     const origin = request.headers.get("origin");
-    if (origin && request.headers.get("cookie")) {
+    if (origin) {
       try { if (new URL(origin).host !== url.host)
-        return fail(403, "cross-origin cookie request blocked", "csrf_blocked");
+        return fail(403, "cross-origin request blocked", "csrf_blocked");
       } catch { return fail(403, "bad origin", "csrf_blocked"); }
+    } else if (request.headers.get("sec-fetch-site") === "cross-site" &&
+        hasSessionCookie(request)) {
+      return fail(403, "cross-site cookie request blocked",
+        "csrf_blocked");
     }
     const clen = Number(request.headers.get("content-length") || 0);
     if (clen > 10 * 1024 * 1024)
       return fail(413, "request body too large", "body_too_large");
   }
-  const bodyText = method === "POST" ? await request.text() : "";
+  const bodyText = mutating ? await request.text() : "";
   if (bodyText.length > 10 * 1024 * 1024)
     return fail(413, "request body too large", "body_too_large");
+  // JSON content-type enforcement: a mutating request WITH a body
+  // must declare application/json. Form/text-plain simple requests
+  // (the classic CSRF shape, no preflight) are refused with 415.
+  // Bodyless mutations (logout, approve, delete actions) stay legal.
+  if (mutating && bodyText) {
+    const ctype = (request.headers.get("content-type") || "")
+      .split(";")[0].trim().toLowerCase();
+    if (ctype !== "application/json" && !ctype.endsWith("+json"))
+      return fail(415, "content-type must be application/json",
+        "unsupported_media_type");
+  }
   let body = null;
   if (bodyText) { try { body = JSON.parse(bodyText); } catch { body = null; } }
   const idemKey = request.headers.get("idempotency-key") || "";
@@ -8674,8 +9058,14 @@ async function handleApi(request, env, url) {
     if (path === "/api/health" && method === "GET") {
       const healthAuth = await authenticate(request, db, env,
         { required: false });
-      return await handleHealth(db,
+      const health = await handleHealth(db,
         healthAuth instanceof Response ? null : healthAuth);
+      // Dead cookie: health stays public and the cookie is cleared.
+      if (healthAuth instanceof Response &&
+          healthAuth.status === 401 && hasSessionCookie(request))
+        health.headers.set("set-cookie",
+          clearSessionCookie(request));
+      return health;
     }
     if (path === "/api/risk/status" && method === "GET")
       return await handleRiskStatus(db, env);
@@ -8688,19 +9078,16 @@ async function handleApi(request, env, url) {
     }
     if (path === "/api/participants/apply" && method === "POST")
       return await handleApplyParticipant(db, body);
-    const kybAdmin = () => {
-      const token = request.headers.get("x-admin-token") || "";
-      return !!env.ADMIN_TOKEN && token === env.ADMIN_TOKEN;
-    };
+    const kybAdmin = () => isAdminToken(request, env);
     if (path === "/api/participants/applications" && method === "GET") {
-      if (!kybAdmin())
+      if (!await kybAdmin())
         return fail(403, "applications are operator-only " +
           "(x-admin-token required)", "admin_required");
       return await handleListApplications(db);
     }
     let km = path.match(/^\/api\/participants\/([^/]+)\/(approve|reject)$/);
     if (km && method === "POST") {
-      if (!kybAdmin())
+      if (!await kybAdmin())
         return fail(403, "KYB decisions are operator-only " +
           "(x-admin-token required)", "admin_required");
       return await handleKybDecision(db, safeDecode(km[1]), km[2]);
@@ -8713,8 +9100,7 @@ async function handleApi(request, env, url) {
     if (path === "/api/reset" && method === "POST") {
       // Operator-only: requires x-admin-token matching env.ADMIN_TOKEN.
       // Unset secret = reset disabled entirely (403), never open.
-      const token = request.headers.get("x-admin-token") || "";
-      if (!env.ADMIN_TOKEN || token !== env.ADMIN_TOKEN)
+      if (!await isAdminToken(request, env))
         return fail(403,
           "reset is operator-only (x-admin-token required)",
           "admin_required");
@@ -8724,8 +9110,7 @@ async function handleApi(request, env, url) {
     const cm = path.match(
       /^\/api\/trades\/([^/]+)\/receipt\/correction$/);
     if (cm && method === "POST") {
-      const token = request.headers.get("x-admin-token") || "";
-      if (!env.ADMIN_TOKEN || token !== env.ADMIN_TOKEN)
+      if (!await isAdminToken(request, env))
         return fail(403,
           "receipt corrections are operator-only (x-admin-token required)",
           "admin_required");
@@ -8739,7 +9124,7 @@ async function handleApi(request, env, url) {
       /^\/api\/trades\/([^/]+)\/dispute\/resolve$/);
     if (opsResolve && method === "POST" &&
         request.headers.get("x-admin-token")) {
-      if (!kybAdmin())
+      if (!await kybAdmin())
         return fail(403, "dispute resolve is operator-only " +
           "(x-admin-token or owner session required)", "admin_required");
       return await resolveDispute(db,
@@ -8751,6 +9136,8 @@ async function handleApi(request, env, url) {
       return await handleLogout(db, request);
     if (path === "/api/auth/me" && method === "GET")
       return await handleMe(db, request);
+    if (path === "/api/auth/change-password" && method === "POST")
+      return await handleChangePassword(db, env, request, body);
 
     if (path.startsWith("/api/owner/"))
       return await handleOwnerApi(request, env, url, db, path, method, body);
@@ -8759,10 +9146,23 @@ async function handleApi(request, env, url) {
     if (auth instanceof Response) return auth;
     if (!auth) auth = await authenticateAgent(request, db);
     if (auth instanceof Response) return auth;
+    let deadCookie = false;
     if (!auth) {
       auth = await authenticate(request, db, env,
         { required: path !== "/api/bootstrap" });
-      if (auth instanceof Response) return auth;
+      if (auth instanceof Response) {
+        // Expired/revoked cookie on the public bootstrap: serve the
+        // public Market view (200) and clear the dead cookie,
+        // instead of failing the page load with a 401. Explicit
+        // bad credentials (Bearer/api-key/agent) still 401 above.
+        if (path === "/api/bootstrap" && method === "GET" &&
+            auth.status === 401 && hasSessionCookie(request)) {
+          auth = { role: "market", actor: null };
+          deadCookie = true;
+        } else {
+          return withDeadCookieCleared(request, auth);
+        }
+      }
     }
     if (auth.role === "owner")
       return fail(403, "owner account uses the owner dashboard " +
@@ -8956,8 +9356,12 @@ async function handleApi(request, env, url) {
       return await handleFleetAction(db, auth,
         safeDecode(wm[1]), wm[2], body);
 
-    if (path === "/api/bootstrap" && method === "GET")
-      return await handleBootstrap(db, auth, url);
+    if (path === "/api/bootstrap" && method === "GET") {
+      const boot = await handleBootstrap(db, auth, url);
+      if (deadCookie)
+        boot.headers.set("set-cookie", clearSessionCookie(request));
+      return boot;
+    }
     if (path === "/api/rfqs" && method === "GET")
       return await handleListRfqs(db, auth, url);
     if (path === "/api/dealer/inbox" && method === "GET")

@@ -1,10 +1,16 @@
 """Thin HTTP API over rfq_desk.RFQDesk. Standard library only.
 
+REFERENCE ONLY - NOT DEPLOYED. This Python core (src/*.py) is a
+localhost reference model of a subset of the rules; the deployed
+product is the Cloudflare Worker (src/worker.js). It has ZERO real
+authentication: identity is just the X-Org-Id header, so anyone who
+can reach the port can act as any seeded organisation. It binds
+127.0.0.1 only - never expose it on a network, never deploy it.
+
 Run:  python3 src/app.py            (http://127.0.0.1:8000)
 Demo: python3 src/app.py --demo     (prints the award-desk walkthrough)
 
-Identity is a seeded-organisation stub: pass X-Org-Id. Production would
-replace this with real auth; every authorisation rule below it is real.
+Every authorisation rule below the identity stub is real.
 """
 from __future__ import annotations
 

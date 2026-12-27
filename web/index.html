@@ -772,9 +772,9 @@
       <span class="avatar" id="acctAvatar" aria-hidden="true">B</span>
       <span id="acctLabel" class="muted">Market · public prices</span>
       <a class="btn secondary small" href="#/market">View Market prices</a>
-      <span class="login-menu-wrap"><button class="btn small" id="loginBuyerBtn" type="button" aria-haspopup="menu" aria-expanded="false">Log in as Buyer ▾</button><span class="login-menu" id="buyerMenu" role="menu" hidden></span></span>
-      <span class="login-menu-wrap"><button class="btn secondary small" id="loginDealerBtn" type="button" aria-haspopup="menu" aria-expanded="false">Log in as Dealer ▾</button><span class="login-menu" id="dealerMenu" role="menu" hidden></span></span>
-      <button class="btn secondary small" id="logoutBtn" type="button" hidden>Log out</button>
+      <span class="login-menu-wrap"><button class="btn small" id="loginBuyerBtn" type="button" disabled aria-haspopup="menu" aria-expanded="false">Log in as Buyer ▾</button><span class="login-menu" id="buyerMenu" role="menu" hidden></span></span>
+      <span class="login-menu-wrap"><button class="btn secondary small" id="loginDealerBtn" type="button" disabled aria-haspopup="menu" aria-expanded="false">Log in as Dealer ▾</button><span class="login-menu" id="dealerMenu" role="menu" hidden></span></span>
+      <button class="btn secondary small" id="logoutBtn" type="button" disabled hidden>Log out</button>
     </div>
   </div>
 </header>
@@ -885,30 +885,218 @@ var GPUS = ["A100","H100","H200","B200","B300"];
    to act as a buyer or dealer you log in as that company. */
 var session = {role:"market", actor:"market", user:null};
 var apiOnline = null; /* null=unknown, true, false */
+/* Identity concurrency (audit C2-C5 + switch/init races):
+   - identityReady: top-bar menus stay disabled until the first
+     /api/auth/me resolves, so no click can race the initial banner.
+   - identityBusy: one login/logout/account-switch at a time; BOTH
+     dropdowns (and Log out) stay disabled for its whole duration.
+   - identityGeneration: bumped on every identity change; api()
+     aborts in-flight requests from the old generation and ignores
+     any late response, so private data can never paint after a
+     logout/switch under the new banner. */
+var identityReady = false;
+var identityBusy = false;
+var identityGeneration = 0;
+var identityCheckPromise = null;
+var identityCheckSeq = 0;
+var lastIdentityCheckAt = 0;
+var unauthorizedRecoveryPromise = null;
+var inFlightRequests = [];
+var IDENTITY_STORAGE_KEY = "rfq-identity-change";
+var OWNER_REJECT_MESSAGE = "That is the owner account. Use a buyer " +
+  "or dealer account on this site \u2014 the owner account belongs " +
+  "on the owner dashboard.";
 
-function setIdentity(user){
-  session = user
-    ? {role:user.role, actor:user.participant_id, user:user}
+function isParticipantUser(user){
+  return !!(user && (user.role === "buyer" || user.role === "dealer") &&
+    user.participant_id);
+}
+function sessionKey(user){
+  return isParticipantUser(user)
+    ? user.role + ":" + user.participant_id : "market";
+}
+function updateLoginMenuState(){
+  var disabled = !identityReady || identityBusy;
+  ["loginBuyerBtn", "loginDealerBtn"].forEach(function(id){
+    var btn = document.getElementById(id);
+    if (btn){
+      btn.disabled = disabled;
+      if (disabled) btn.setAttribute("aria-expanded", "false");
+    }
+  });
+  if (disabled) ["buyerMenu", "dealerMenu"].forEach(function(id){
+    var m = document.getElementById(id); if (m) m.hidden = true;
+  });
+  Array.prototype.forEach.call(
+    document.querySelectorAll("[data-entry-login]"),
+    function(btn){ btn.disabled = disabled; });
+  var logoutBtn = document.getElementById("logoutBtn");
+  if (logoutBtn) logoutBtn.disabled = disabled;
+}
+function setIdentityBusy(busy){
+  identityBusy = !!busy;
+  updateLoginMenuState();
+}
+function abortInFlightRequests(){
+  var pending = inFlightRequests;
+  inFlightRequests = [];
+  pending.forEach(function(entry){
+    try { entry.controller.abort(); } catch (e) {}
+  });
+}
+function broadcastIdentityChange(){
+  try {
+    window.localStorage.setItem(IDENTITY_STORAGE_KEY,
+      sessionKey(session.user) + ":" + Date.now() + ":" +
+      Math.random().toString(36).slice(2));
+  } catch (e) { /* storage unavailable: focus revalidation covers */ }
+}
+function setIdentity(user, opts){
+  opts = opts || {};
+  /* C2: an owner (or any non-participant) user is never adopted on
+     this site. participant_id is null for the owner, which used to
+     crash actorLabel()/the avatar and wedge the page. Callers clear
+     the server session and show OWNER_REJECT_MESSAGE. */
+  var nextUser = isParticipantUser(user) ? user : null;
+  var changed = sessionKey(session.user) !== sessionKey(nextUser);
+  if (changed){
+    identityGeneration++;
+    abortInFlightRequests();
+    if (typeof closeAwardModal === "function") closeAwardModal();
+    try { intakeQueue = []; intakeReview = null; } catch (e) {}
+  }
+  session = nextUser
+    ? {role:nextUser.role, actor:nextUser.participant_id, user:nextUser}
     : {role:"market", actor:"market", user:null};
   var label = document.getElementById("acctLabel");
-  if (label) label.textContent = user
-    ? (user.name + " · " + actorLabel() +
-       (user.sample_account ? " · Sample account" : ""))
-    : "Market · public prices";
+  if (label) label.textContent = nextUser
+    ? (nextUser.name + " \u00b7 " + actorLabel() +
+       (nextUser.sample_account ? " \u00b7 Sample account" : ""))
+    : "Market \u00b7 public prices";
   var logoutBtn = document.getElementById("logoutBtn");
-  if (logoutBtn) logoutBtn.hidden = !user;
+  if (logoutBtn) logoutBtn.hidden = !nextUser;
   if (typeof updateRoleChrome === "function") updateRoleChrome();
   if (typeof updateStatusBar === "function") updateStatusBar();
+  updateLoginMenuState();
+  if (changed && opts.broadcast) broadcastIdentityChange();
+  return changed;
 }
-function refreshIdentity(){
-  return api("/api/auth/me").then(function(d){
-    setIdentity(d && d.user); return session.user;
-  }).catch(function(){ setIdentity(null); return null; });
+function goMarketHome(){
+  if (location.hash === "#/market") renderRoute();
+  else location.hash = "#/market";
+  loadMarketStrip(); checkHealth();
+}
+/* Mirror of the owner site rejecting a buyer/dealer account: clear
+   the just-created (or pre-existing) owner session server-side and
+   fall back to public Market; the caller shows the message. */
+function clearOwnerSession(){
+  return api("/api/auth/logout", {method:"POST", body:{}, authFlow:true})
+    .catch(function(){ return null; })
+    .then(function(){
+      setIdentity(null);
+      broadcastIdentityChange();
+      return null;
+    });
+}
+/* Revalidate the banner against the server session (C4). Used at
+   init, on focus/visibility/storage/pageshow, and before every
+   mutating api() call. A changed identity re-renders under the new
+   banner (setIdentity aborts/ignores old-generation responses);
+   opts.suppressNotice lets internal flows (mutation gate, logout,
+   account switch) report and render themselves. */
+function refreshIdentity(opts){
+  opts = opts || {};
+  if (identityBusy && !opts.internal)
+    return Promise.resolve(session.user);
+  if (identityCheckPromise){
+    /* A forced check (mutation gate, storage broadcast, internal
+       flow) must not join a check that started before the other
+       tab's switch reached the server: queue a fresh one after it. */
+    if (opts.force)
+      return identityCheckPromise.then(function(){
+        return refreshIdentity(opts);
+      });
+    return identityCheckPromise;
+  }
+  var now = Date.now();
+  if (!opts.force && !opts.initial &&
+      now - lastIdentityCheckAt < 1000)
+    return Promise.resolve(session.user);
+  lastIdentityCheckAt = now;
+  var seq = ++identityCheckSeq;
+  var wasLoggedIn = !!session.user;
+  var p = api("/api/auth/me", {authFlow:true}).then(function(d){
+    if (seq !== identityCheckSeq) return session.user;
+    var user = d && d.user;
+    if (user && !isParticipantUser(user)){
+      return clearOwnerSession().then(function(){
+        if (opts.initial){
+          identityReady = true; updateLoginMenuState();
+          if (!opts.suppressNotice) toast(OWNER_REJECT_MESSAGE, true);
+        } else if (!opts.suppressNotice){
+          toast(OWNER_REJECT_MESSAGE, true);
+          goMarketHome();
+        }
+        return null;
+      });
+    }
+    var changed = setIdentity(user || null);
+    if (opts.initial){
+      identityReady = true; updateLoginMenuState();
+    } else if (changed && !opts.suppressNotice){
+      toast(user
+        ? "Account changed in another tab \u2014 now viewing as " +
+          actorLabel() + "."
+        : "Signed out in another tab \u2014 showing public Market prices.",
+        !user);
+      renderRoute(); loadMarketStrip(); checkHealth();
+    }
+    return session.user;
+  }).catch(function(e){
+    if (seq !== identityCheckSeq) return session.user;
+    if (e && e.status === 401){
+      /* Expired/revoked cookie: public Market, never an error page.
+         session_invalid (a cookie was presented but is dead) is
+         distinguished from plain signed-out at init, so an expired
+         dashboard lands on the market home with an explanation
+         while a first visit keeps the normal market dashboard. */
+      setIdentity(null);
+      if (opts.initial){
+        identityReady = true; updateLoginMenuState();
+        if (e.code === "session_invalid" && !opts.suppressNotice){
+          toast("Session expired \u2014 showing public Market prices.",
+            true);
+          goMarketHome();
+        }
+      } else if (wasLoggedIn && !opts.suppressNotice){
+        toast("Session expired or signed out \u2014 showing public " +
+          "Market prices.", true);
+        goMarketHome();
+      }
+      return null;
+    }
+    /* Offline/5xx: identity unknown. Keep the current banner (the
+       server session may still match it); only the initial check
+       resolves to Market so the menus can be used to retry. */
+    if (opts.initial){
+      setIdentity(null);
+      identityReady = true; updateLoginMenuState();
+    }
+    return session.user;
+  });
+  identityCheckPromise = p;
+  var clear = function(){
+    if (identityCheckPromise === p) identityCheckPromise = null;
+  };
+  p.then(clear, clear);
+  return p;
 }
 function actorLabel(){
-  if (session.role === "buyer") return "Buyer " + session.actor.slice(-1);
-  if (session.role === "market") return "Market";
-  return "Dealer " + session.actor.slice(-1).toUpperCase();
+  if (session.role === "buyer" && session.actor)
+    return "Buyer " + String(session.actor).slice(-1);
+  if (session.role === "dealer" && session.actor)
+    return "Dealer " + String(session.actor).slice(-1).toUpperCase();
+  return "Market";
 }
 function roleBannerHtml(){
   var label = actorLabel();
@@ -947,30 +1135,120 @@ function updateRoleChrome(){
         document.getElementById("logoutBtn").click(); }); });
   }
   var av = document.getElementById("acctAvatar");
-  if (av) av.textContent = session.role === "dealer"
-    ? "D" + session.actor.slice(-1).toUpperCase()
-    : session.role === "buyer" ? "B" + session.actor.slice(-1) : "M";
+  if (av) av.textContent = session.role === "dealer" && session.actor
+    ? "D" + String(session.actor).slice(-1).toUpperCase()
+    : session.role === "buyer" && session.actor
+      ? "B" + String(session.actor).slice(-1) : "M";
 }
 
 /* ---- API client (contract: same-origin /api, session cookie) ---- */
 function apiError(message, code, offline){
   var err = new Error(message); err.code = code || null; err.offline = !!offline; return err;
 }
-function api(path, opts){
-  opts = opts || {};
+/* A response from a previous identity generation is ignored: the
+   promise never settles, so no .then/.catch downstream can paint
+   private data (or an error) after a logout/switch. The view has
+   already been re-rendered under the new identity. */
+function stalePromise(){ return new Promise(function(){}); }
+/* C4/expired-cookie recovery for a 401 outside the auth flow: ask
+   the server who the cookie belongs to now. Another tab may have
+   switched accounts (adopt that identity and re-render), the
+   session may be expired/revoked (public market home, not an
+   error page), or it may be an owner session (reject, C2). */
+function handleUnauthorized(){
+  if (unauthorizedRecoveryPromise) return unauthorizedRecoveryPromise;
+  var wasLoggedIn = !!session.user;
+  var p = api("/api/auth/me", {authFlow:true}).then(function(d){
+    var user = d && d.user;
+    if (user && !isParticipantUser(user))
+      return clearOwnerSession().then(function(){
+        toast(OWNER_REJECT_MESSAGE, true);
+        goMarketHome();
+        return null;
+      });
+    if (isParticipantUser(user)){
+      var changed = setIdentity(user);
+      if (changed)
+        toast("Account changed in another tab \u2014 now viewing as " +
+          actorLabel() + ".");
+      renderRoute(); loadMarketStrip(); checkHealth();
+      return session.user;
+    }
+    setIdentity(null);
+    goMarketHome();
+    return null;
+  }).catch(function(e){
+    setIdentity(null);
+    broadcastIdentityChange();
+    if (wasLoggedIn || (e && e.code === "session_invalid"))
+      toast("Session expired or signed out \u2014 showing public " +
+        "Market prices.", true);
+    goMarketHome();
+    return null;
+  });
+  unauthorizedRecoveryPromise = p;
+  var clear = function(){
+    if (unauthorizedRecoveryPromise === p)
+      unauthorizedRecoveryPromise = null;
+  };
+  p.then(clear, clear);
+  return p;
+}
+function apiFetch(path, opts){
+  var generation = identityGeneration;
+  var controller = (!opts.authFlow &&
+      typeof AbortController !== "undefined")
+    ? new AbortController() : null;
+  var entry = controller
+    ? {controller:controller, generation:generation} : null;
+  if (entry) inFlightRequests.push(entry);
+  var finish = function(){
+    if (!entry) return;
+    var i = inFlightRequests.indexOf(entry);
+    if (i !== -1) inFlightRequests.splice(i, 1);
+    entry = null;
+  };
+  var stale = function(){
+    return !opts.authFlow && generation !== identityGeneration;
+  };
+  var fetchFailed = function(err){
+    finish();
+    if (stale() || (err && err.name === "AbortError" && !opts.authFlow))
+      return stalePromise();
+    setApiOnline(false);
+    throw apiError("Backend API not reachable — deploy the Worker + D1 (see docs/FULLSTACK.md).", "offline", true);
+  };
   var headers = {};
   if (opts.body !== undefined) headers["content-type"] = "application/json";
   if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
-  return fetch(path, {
+  var fetchOpts = {
     method: opts.method || "GET",
     credentials: "same-origin",
     headers: headers,
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
-  }).then(function(res){
+  };
+  if (controller) fetchOpts.signal = controller.signal;
+  return fetch(path, fetchOpts).then(function(res){
     return res.text().then(function(text){
+      finish();
+      if (stale()) return stalePromise();
       var data = null;
       try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
       if (!res.ok){
+        if (res.status === 401 && !opts.authFlow){
+          setApiOnline(true);
+          handleUnauthorized();
+          return stalePromise();
+        }
+        if (res.status === 403 && data &&
+            data.code === "owner_dashboard_only" && !opts.authFlow){
+          setApiOnline(true);
+          clearOwnerSession().then(function(){
+            toast(OWNER_REJECT_MESSAGE, true);
+            goMarketHome();
+          });
+          return stalePromise();
+        }
         var msg = (data && data.error) ? data.error
           : ("Request failed (" + res.status + ")" + (text && !data ? ": " + text.slice(0,160) : ""));
         var e = apiError(msg, data && data.code, false); e.status = res.status;
@@ -978,11 +1256,48 @@ function api(path, opts){
       }
       setApiOnline(true);
       return data;
+    }, fetchFailed);
+  }, fetchFailed);
+}
+function api(path, opts){
+  opts = opts || {};
+  var method = String(opts.method || "GET").toUpperCase();
+  if (opts.authFlow || method === "GET") return apiFetch(path, opts);
+  /* C4: before any mutating action, the banner must match the
+     server session. Revalidate first; if another tab switched or
+     signed out, the action is NOT sent under the wrong account. */
+  if (!identityReady)
+    return Promise.reject(apiError(
+      "Still checking who is logged in \u2014 action was not sent. " +
+      "Wait a moment, then try again.", "identity_changed"));
+  if (identityBusy)
+    return Promise.reject(apiError(
+      "Account switch in progress \u2014 action was not sent. " +
+      "Wait for the switch to finish, then try again.",
+      "identity_changed"));
+  var beforeKey = sessionKey(session.user);
+  var beforeGeneration = identityGeneration;
+  return refreshIdentity({force:true, suppressNotice:true})
+    .then(function(){
+      if (sessionKey(session.user) !== beforeKey ||
+          identityGeneration !== beforeGeneration){
+        if (session.user){
+          renderRoute(); loadMarketStrip(); checkHealth();
+        } else {
+          goMarketHome();
+        }
+        throw apiError(
+          "Account changed in another tab \u2014 action was not " +
+          "sent. You are now viewing as " + actorLabel() +
+          "; review and try again.", "identity_changed");
+      }
+      if (identityBusy)
+        throw apiError(
+          "Account switch in progress \u2014 action was not sent. " +
+          "Wait for the switch to finish, then try again.",
+          "identity_changed");
+      return apiFetch(path, opts);
     });
-  }, function(){
-    setApiOnline(false);
-    throw apiError("Backend API not reachable — deploy the Worker + D1 (see docs/FULLSTACK.md).", "offline", true);
-  });
 }
 function setApiOnline(on){
   if (apiOnline === on) { renderBanner(); return; }
@@ -2698,6 +3013,7 @@ function buildLoginMenus(){
     if (!btn || !menu) return;
     btn.addEventListener("click", function(ev){
       ev.stopPropagation();
+      if (btn.disabled || identityBusy || !identityReady) return;
       var open = menu.hidden;
       [bm, dm].forEach(function(m){ if (m) m.hidden = true; });
       menu.hidden = !open;
@@ -2708,42 +3024,78 @@ function buildLoginMenus(){
     [bm, dm].forEach(function(m){ if (m) m.hidden = true; });
   });
   bindSampleLoginButtons();
+  updateLoginMenuState();
 }
 function bindSampleLoginButtons(){
   Array.prototype.forEach.call(
     document.querySelectorAll("[data-entry-login]"), function(btn){
       btn.addEventListener("click", function(){
+        if (btn.disabled || identityBusy || !identityReady) return;
         selectLoginAccount(
           Number(btn.getAttribute("data-entry-login")), btn);
       });
     });
 }
-/* Logout-first account selection. The menu buttons live in the top
-   bar for the whole session, so they must NEVER stay disabled after
-   a click (that was the switching bug: each option worked once,
-   then every option was dead). Always re-enable in the final step,
-   so Buyer 1/2/3 and Dealer A-E can be cycled unlimited times. */
+/* Logout-first account selection. Both top-bar dropdowns (and Log
+   out) are disabled for the whole switch, so a second selection
+   cannot race the first; they are always re-enabled afterwards, so
+   Buyer 1/2/3 and Dealer A-E can be cycled unlimited times. The
+   banner is revalidated against the server first (another tab may
+   have switched), and a failed logout aborts the switch with the
+   current identity intact (C5) instead of pretending to sign out. */
 function selectLoginAccount(idx, btn){
   var acct = SAMPLE_ACCOUNTS[idx];
-  if (!acct) return Promise.resolve();
+  if (!acct || identityBusy || !identityReady) return Promise.resolve();
   ["buyerMenu", "dealerMenu"].forEach(function(id){
     var m = document.getElementById(id); if (m) m.hidden = true; });
-  if (btn) btn.disabled = true;
-  var wasLoggedIn = !!session.user;
-  var done = function(){
-    if (btn) btn.disabled = false;
+  setIdentityBusy(true);
+  var beforeKey = sessionKey(session.user);
+  var finish = function(){ setIdentityBusy(false); };
+  var goLogin = function(){
     var target = "#/login/account-" + idx;
     if (location.hash === target) renderRoute();
     else location.hash = target;
     loadMarketStrip(); checkHealth();
   };
-  if (!wasLoggedIn){ done(); return Promise.resolve(); }
-  return api("/api/auth/logout", {method:"POST", body:{}})
-    .catch(function(){ return null; })
+  return refreshIdentity(
+      {force:true, internal:true, suppressNotice:true})
     .then(function(){
-      setIdentity(null);
-      toast("Logged out \u2014 log in as " + acct[0] + " to continue.");
-      done();
+      if (sessionKey(session.user) !== beforeKey && session.user)
+        renderRoute();
+      if (!session.user){ finish(); goLogin(); return null; }
+      return api("/api/auth/logout",
+          {method:"POST", body:{}, authFlow:true})
+        .then(function(){
+          setIdentity(null, {broadcast:true});
+          toast("Logged out \u2014 log in as " + acct[0] +
+            " to continue.");
+          finish(); goLogin();
+          return null;
+        }).catch(function(e){
+          if (e && e.status === 401){
+            return refreshIdentity(
+                {force:true, internal:true, suppressNotice:true})
+              .then(function(){
+                finish();
+                if (!session.user){
+                  toast("Session already ended \u2014 log in as " +
+                    acct[0] + " to continue.");
+                  goLogin();
+                } else {
+                  toast("Log out did not apply \u2014 you are still " +
+                    "logged in as " + actorLabel() + ", so the " +
+                    "account was not switched. Try again.", true);
+                  renderRoute();
+                }
+                return null;
+              });
+          }
+          finish();
+          toast("Log out failed \u2014 you are still logged in as " +
+            actorLabel() + ", so the account was not switched. " +
+            "Check your connection and try again.", true);
+          return null;
+        });
     });
 }
 function loginView(mode){
@@ -2783,26 +3135,37 @@ function loginView(mode){
     '<p id="loginError" class="muted" role="alert"></p>' +
     '<button class="btn" type="submit" id="loginSubmit">Log in as ' + focusLabel +
     '</button></form></div>');
-  function fillAndSubmit(acct){
-    document.getElementById("loginEmail").value = acct[1];
-    document.getElementById("loginPassword").value = acct[2];
-    document.getElementById("loginForm").requestSubmit();
-  }
   document.getElementById("loginForm").addEventListener("submit", function(ev){
     ev.preventDefault();
+    if (identityBusy) return;
     var btn = document.getElementById("loginSubmit");
     var err = document.getElementById("loginError");
     btn.disabled = true; err.textContent = "";
-    api("/api/auth/login", {method:"POST", body:{
+    setIdentityBusy(true);
+    api("/api/auth/login", {method:"POST", authFlow:true, body:{
       email: document.getElementById("loginEmail").value,
       password: document.getElementById("loginPassword").value
     }}).then(function(d){
+      if (!isParticipantUser(d && d.user)){
+        /* C2: owner credentials on the main site. Clear the owner
+           session server-side and stay on this login page with a
+           clear message (mirror of the owner site's rejection). */
+        return clearOwnerSession().then(function(){
+          setIdentityBusy(false);
+          btn.disabled = false;
+          err.textContent = OWNER_REJECT_MESSAGE;
+          toast(OWNER_REJECT_MESSAGE, true);
+        });
+      }
+      setIdentity(d.user, {broadcast:true});
+      setIdentityBusy(false);
       btn.disabled = false;
-      setIdentity(d.user);
       toast("Logged in as " + d.user.name + " \u2014 showing your own data only.");
-      location.hash = "#/dashboard";
+      if (location.hash === "#/dashboard") renderRoute();
+      else location.hash = "#/dashboard";
       loadMarketStrip(); checkHealth();
     }).catch(function(e){
+      setIdentityBusy(false);
       err.textContent = e.message;
       btn.disabled = false;
     });
@@ -2810,13 +3173,68 @@ function loginView(mode){
   return Promise.resolve();
 }
 function logout(){
-  return api("/api/auth/logout", {method:"POST", body:{}})
-    .catch(function(){ return null; })
+  if (identityBusy || !identityReady) return Promise.resolve();
+  setIdentityBusy(true);
+  var beforeKey = sessionKey(session.user);
+  var finish = function(){ setIdentityBusy(false); };
+  /* Banner must match the server session before signing out: if
+     another tab already switched, do not log that account out
+     under this tab's stale banner. */
+  return refreshIdentity(
+      {force:true, internal:true, suppressNotice:true})
     .then(function(){
-      setIdentity(null);
-      toast("Logged out — Market prices are public.");
-      location.hash = "#/market";
-      loadMarketStrip(); checkHealth();
+      if (sessionKey(session.user) !== beforeKey){
+        finish();
+        if (session.user){
+          toast("Account changed in another tab \u2014 now viewing " +
+            "as " + actorLabel() + ". Use Log out again if you " +
+            "meant to sign out this account.", true);
+          renderRoute(); loadMarketStrip(); checkHealth();
+        } else {
+          toast("Already signed out \u2014 Market prices are public.");
+          goMarketHome();
+        }
+        return null;
+      }
+      if (!session.user){ finish(); goMarketHome(); return null; }
+      return api("/api/auth/logout",
+          {method:"POST", body:{}, authFlow:true})
+        .then(function(){
+          /* Success is only claimed once the server confirms. */
+          setIdentity(null, {broadcast:true});
+          finish();
+          toast("Logged out — Market prices are public.");
+          goMarketHome();
+          return null;
+        }).catch(function(e){
+          if (e && e.status === 401){
+            return refreshIdentity(
+                {force:true, internal:true, suppressNotice:true})
+              .then(function(){
+                finish();
+                if (!session.user){
+                  toast("Session already ended \u2014 Market " +
+                    "prices are public.");
+                  goMarketHome();
+                } else {
+                  toast("Log out did not apply \u2014 you are " +
+                    "still logged in as " + actorLabel() +
+                    ". Try Log out again.", true);
+                  renderRoute();
+                }
+                return null;
+              });
+          }
+          /* C5: no success toast and no local clear on failure --
+             the cookie may still be valid, so clearing the banner
+             would only resurrect on the next revalidation. Keep
+             the identity that matches the server and offer retry. */
+          finish();
+          toast("Log out failed \u2014 you are still logged in as " +
+            actorLabel() + ". Check your connection and try " +
+            "Log out again.", true);
+          return null;
+        });
     });
 }
 
@@ -3030,6 +3448,37 @@ function workspaceView(){
 
 /* ---------- Settings ---------- */
 function settingsView(){
+  /* Change password: real (non-Sample) company logins only — e.g.
+     rotating the temporary password issued at KYB approval. Sample
+     accounts keep their public prefilled demo passwords (the server
+     locks them), so they get a note instead of a form. */
+  var passwordCard = !session.user ? "" :
+    session.user.sample_account
+    ? '<div class="card"><h3>Password</h3>' +
+      '<p class="muted">This is a Sample account: its password is a ' +
+      'public demo credential (prefilled on the Log in screens) and ' +
+      'cannot be changed.</p></div>'
+    : '<div class="card"><h3>Change password</h3>' +
+      '<p class="muted">Use this to replace a temporary password ' +
+      'issued when your company was approved. New password: at ' +
+      'least 12 characters. Other sessions for this account are ' +
+      'signed out; this session stays signed in.</p>' +
+      '<form id="settingsPasswordForm"><div class="formgrid">' +
+      '<div><label for="settingsCurrentPassword">Current password</label>' +
+      '<input id="settingsCurrentPassword" type="password" ' +
+      'autocomplete="current-password" maxlength="512" required></div>' +
+      '<div><label for="settingsNewPassword">New password</label>' +
+      '<input id="settingsNewPassword" type="password" ' +
+      'autocomplete="new-password" minlength="12" maxlength="512" ' +
+      'required></div>' +
+      '<div><label for="settingsConfirmPassword">Confirm new password</label>' +
+      '<input id="settingsConfirmPassword" type="password" ' +
+      'autocomplete="new-password" minlength="12" maxlength="512" ' +
+      'required></div></div>' +
+      '<p id="settingsPasswordStatus" class="muted" role="alert"></p>' +
+      '<button class="btn secondary" type="submit" ' +
+      'id="settingsPasswordSubmit">Change password</button>' +
+      '</form></div>';
   setView('<h1>Settings</h1>' +
     '<p class="lead">Workspace controls for this desk.</p>' +
     '<div class="card"><h3>Session</h3>' +
@@ -3043,6 +3492,7 @@ function settingsView(){
       ? '<button class="btn secondary" type="button" id="settingsLogout">Log out</button>'
       : '<p class="muted">Use the Log in as Buyer / Log in as Dealer ' +
         'menus in the top-right corner.</p>') + '</div>' +
+    passwordCard +
     '<div class="card"><h3>Trading safety</h3><div id="settingsRisk">' +
     '<p class="muted">Loading price collar, exposure limit and trading status…</p></div>' +
     '<p><a class="btn secondary" href="#/workspace">Watchlists, alerts, templates, API keys &amp; fleet</a></p></div>' +
@@ -3060,6 +3510,45 @@ function settingsView(){
     document.getElementById("logoutBtn").click(); });
   document.getElementById("settingsReset").addEventListener("click", function(){
     document.getElementById("resetBtn").click();
+  });
+  var pwForm = document.getElementById("settingsPasswordForm");
+  if (pwForm) pwForm.addEventListener("submit", function(ev){
+    ev.preventDefault();
+    var current = document.getElementById("settingsCurrentPassword");
+    var next = document.getElementById("settingsNewPassword");
+    var confirm = document.getElementById("settingsConfirmPassword");
+    var status = document.getElementById("settingsPasswordStatus");
+    var btn = document.getElementById("settingsPasswordSubmit");
+    if (!current || !next || !confirm || !status || !btn) return;
+    if (next.value.length < 12){
+      status.textContent = "New password must be at least 12 characters.";
+      return;
+    }
+    if (next.value !== confirm.value){
+      status.textContent = "New password and confirmation do not match.";
+      return;
+    }
+    if (next.value === current.value){
+      status.textContent =
+        "New password must differ from the current password.";
+      return;
+    }
+    btn.disabled = true; status.textContent = "";
+    /* Not authFlow: api() revalidates the session identity before
+       this mutation, so it can never run under another account. */
+    api("/api/auth/change-password", {method:"POST", body:{
+      current_password: current.value, new_password: next.value
+    }}).then(function(){
+      current.value = ""; next.value = ""; confirm.value = "";
+      btn.disabled = false;
+      status.textContent = "Password changed. Other sessions for " +
+        "this account were signed out.";
+      toast("Password changed.");
+    }).catch(function(e){
+      next.value = ""; confirm.value = "";
+      btn.disabled = false;
+      status.textContent = e.message;
+    });
   });
   if (session.user) api("/api/risk/me").then(function(r){
     var el = document.getElementById("settingsRisk"); if (!el) return;
@@ -3826,6 +4315,12 @@ var CRUMBS = {dashboard:["Trading Desk"], rfqs:["Trading","RFQ Blotter"], "rfq-n
   intake:["Trading","Intake"], "intake-detail":["Trading","Intake","Review"], activity:["Intelligence","Activity Tape"], participants:["Workspace","Participants"],
   workspace:["Workspace","Watchlists & fleet"], settings:["Workspace","Settings"], login:["Account","Log in"]};
 function renderRoute(){
+  if (!identityReady){
+    /* Init race: never paint a route (private or login) under a
+       guessed banner; init renders once identity resolves. */
+    if (viewEl) viewEl.innerHTML = loadingHtml();
+    return Promise.resolve();
+  }
   var route = currentRoute();
   var crumbs = document.getElementById("crumbs");
   if (crumbs){
@@ -3907,6 +4402,7 @@ function init(){
   viewEl = document.getElementById("view");
   buildLoginMenus();
   setIdentity(null);
+  updateLoginMenuState();
   document.getElementById("logoutBtn").addEventListener("click", logout);
   document.getElementById("resetBtn").addEventListener("click", function(){
     var btn = this;
@@ -3933,10 +4429,30 @@ function init(){
       else if (!ev.shiftKey && document.activeElement === last){ ev.preventDefault(); first.focus(); }
     }
   });
-  window.addEventListener("hashchange", function(){ renderRoute(); loadMarketStrip(); });
+  window.addEventListener("hashchange", function(){
+    if (!identityReady) return;
+    renderRoute(); loadMarketStrip();
+  });
+  /* C4 multi-tab desync: another tab may log in/out/switch the
+     shared cookie. Revalidate the banner when this tab regains
+     focus/visibility, is restored from bfcache, or hears the
+     identity-change broadcast from another tab. */
+  window.addEventListener("focus", function(){
+    refreshIdentity({});
+  });
+  document.addEventListener("visibilitychange", function(){
+    if (document.visibilityState === "visible") refreshIdentity({});
+  });
+  window.addEventListener("storage", function(ev){
+    if (ev.key === IDENTITY_STORAGE_KEY)
+      refreshIdentity({force:true});
+  });
+  window.addEventListener("pageshow", function(ev){
+    if (ev.persisted) refreshIdentity({force:true});
+  });
   initPalette();
   initCommandLine();
-  refreshIdentity().then(function(){
+  refreshIdentity({initial:true, force:true}).then(function(){
     checkHealth();
     loadMarketStrip();
     renderRoute();
@@ -3947,7 +4463,10 @@ if (typeof module !== "undefined" && module.exports){
   module.exports = {fmt:fmt, fmtCents:fmtCents, markOf:markOf, currentRoute:currentRoute,
     intakeView:intakeView, renderIntakeReview:renderIntakeReview, detectSourceType:detectSourceType,
     countByType:countByType, INTAKE_SAMPLES:INTAKE_SAMPLES,
-    REAL_MARKS:REAL_MARKS, LEGAL_NEXT:LEGAL_NEXT, researchView:researchView, RESEARCH_FACTS:RESEARCH_FACTS};
+    REAL_MARKS:REAL_MARKS, LEGAL_NEXT:LEGAL_NEXT, researchView:researchView, RESEARCH_FACTS:RESEARCH_FACTS,
+    api:api, isParticipantUser:isParticipantUser, sessionKey:sessionKey,
+    setIdentity:setIdentity, refreshIdentity:refreshIdentity,
+    selectLoginAccount:selectLoginAccount, logout:logout};
 }
 </script>
 </body>

@@ -1,4 +1,18 @@
+# Security headers for the buyer/dealer site (Cloudflare static assets).
+# CSP notes: the app is one inline <script>/<style> file, so
+# 'unsafe-inline' is required until it is split into files/nonces.
+# Intake loads pdf.js + Tesseract.js from jsDelivr at runtime:
+# script/worker/connect allow that CDN, blob: workers (Tesseract and
+# pdf.js spawn blob workers that importScripts the CDN build),
+# 'wasm-unsafe-eval' for the Tesseract WASM core (no blanket
+# 'unsafe-eval'), and tessdata.projectnaptha.com for OCR language
+# data. img blob:/data: covers upload previews. No COEP: it would
+# block the CDN intake libraries, which send no CORP header.
+# HSTS has no preload: this is a workers.dev subdomain.
 /*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' blob: https://cdn.jsdelivr.net https://tessdata.projectnaptha.com; worker-src 'self' blob: https://cdn.jsdelivr.net; child-src 'self' blob: https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src 'none'; frame-ancestors 'self'; manifest-src 'self'
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Permissions-Policy: accelerometer=(), autoplay=(), bluetooth=(), camera=(), display-capture=(), encrypted-media=(), fullscreen=(self), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), publickey-credentials-get=(), serial=(), usb=(), xr-spatial-tracking=()
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   X-Frame-Options: SAMEORIGIN

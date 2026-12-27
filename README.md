@@ -451,17 +451,23 @@ Short map for an AI agent (or a new engineer) reading this repo:
   trades, market, intake, agents, notifications, owner).
 - **Database:** `db/schema.sql` is the readable schema + seed;
   `src/schema_sql.js` is the generated copy the Worker runs to
-  bootstrap an empty D1. Regenerate it after schema changes.
+  bootstrap an empty D1. After any schema change run
+  `node scripts/generate_schema_sql.mjs` (or `npm run schema:generate`;
+  `npm run schema:check` fails if the generated file is stale).
+  Never edit `src/schema_sql.js` by hand.
 - **Frontends:** `web/index.html` (buyer/dealer, one file, no build)
   and `owner/index.html` (owner dashboard). Both call `/api/*`;
   identity comes from the login session cookie.
 - **Python core (honest scope):** `src/` also holds a Python/SQL
   reference model (`rfq_desk.py`, `pipeline.py`, CLI) of a subset —
   RFQ/quote/award/settlement/ledger/mark, catalog validation,
-  cited-data pipeline, draft CLI. It is not deployed and does not
-  implement login/auth, invited-only visibility, rank feedback,
-  intake, agents, owner, trust, risk controls or workspace; the
-  Worker is the authoritative product surface.
+  cited-data pipeline, draft CLI. It is not deployed (no `src/*.py`
+  file ships in either Worker) and does not implement login/auth,
+  invited-only visibility, rank feedback, intake, agents, owner,
+  trust, risk controls or workspace; the Worker is the authoritative
+  product surface. `src/app.py` is localhost-only with zero real
+  authentication (`X-Org-Id` header stub) — never deploy it or expose
+  it on a network.
 - **Run tests (all files, 162 Node tests):** `node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs tests/test_receipts.mjs tests/test_quote_types.mjs tests/test_trust.mjs tests/test_risk.mjs tests/test_workspace.mjs`,
   then `python3 -m unittest discover -s tests -p 'test_*.py'` and
   `node evals/run_evals.mjs`. All must pass before shipping.

@@ -178,7 +178,57 @@ function table(cols, rows, emptyText) {
       `<td>${c[1](r)}</td>`).join("") + "</tr>").join("")}
     </tbody></table></div>`;
 }
-const state = { user: null, section: "overview", cache: {}, error: "" };
+// gen is a session generation: it increments on every login, logout
+// attempt, and identity loss/change. Async work captures it before
+// awaiting and must not render or repopulate the cache afterwards if
+// it changed (e.g. a slow section fetch resolving after logout).
+const state = { user: null, section: "overview", cache: {}, error: "",
+  gen: 0, loginBusy: false, logoutBusy: false,
+  revalidating: false, lastRevalidate: 0 };
+function invalidateSession(message) {
+  state.gen++; state.user = null; state.cache = {};
+  renderLogin(message || "");
+}
+// Tell other tabs of this origin to revalidate their identity now
+// (storage events fire only in other tabs). Best-effort: private
+// mode may throw, and focus/visibility revalidation still applies.
+function pingOtherTabs() {
+  try { localStorage.setItem("awarddesk-owner-auth", String(Date.now())); }
+  catch { /* ignore */ }
+}
+// Multi-tab/focus revalidation: the session cookie is shared across
+// tabs, so a logout or account switch in another tab must not leave
+// this tab showing owner data. Only runs while logged in here — a
+// login in another tab never resurrects a tab that logged out.
+// A 401 or a different/non-owner identity ends this tab's session;
+// a network/5xx error keeps the current view and retries next focus.
+async function revalidateIdentity(force) {
+  if (!state.user || state.loginBusy || state.logoutBusy ||
+      state.revalidating) return;
+  const now = Date.now();
+  if (!force && now - state.lastRevalidate < 5000) return;
+  state.lastRevalidate = now; state.revalidating = true;
+  const gen = state.gen, me = state.user;
+  try {
+    const r = await api("/api/auth/me");
+    if (gen !== state.gen || state.user !== me) return;
+    if (!r.user || r.user.role !== "owner" ||
+        r.user.id !== me.id || r.user.email !== me.email)
+      invalidateSession("Your session changed in another tab. " +
+        "Log in again.");
+  } catch (e) {
+    if (gen !== state.gen || state.user !== me) return;
+    if (e.status === 401)
+      invalidateSession("Your session ended. Log in again.");
+  } finally { state.revalidating = false; }
+}
+window.addEventListener("focus", () => revalidateIdentity(false));
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") revalidateIdentity(false);
+});
+window.addEventListener("storage", (e) => {
+  if (e.key === "awarddesk-owner-auth") revalidateIdentity(true);
+});
 const SECTIONS = [
   ["overview", "Overview"], ["rfqs", "Requests"], ["quotes", "Quotes"],
   ["trades", "Trades"], ["trust", "Trust & disputes"],
@@ -224,29 +274,38 @@ function renderLogin(error) {
       <input id="password" type="text"
         autocomplete="current-password" required
         value="Owner-Sample-2026!">
-      <p style="margin:22px 0 0"><button class="btn" type="submit">
-        Log in as Owner</button></p>
+      <p style="margin:22px 0 0"><button class="btn" type="submit"
+        id="login-submit">Log in as Owner</button></p>
     </form>
   </div></div>`;
   $("#one-click").onclick = () => {
+    if (state.loginBusy) return;
     $("#email").value = "owner@awarddesk.example";
     $("#password").value = "Owner-Sample-2026!";
     $("#login-form").requestSubmit();
   };
   $("#login-form").onsubmit = async (ev) => {
     ev.preventDefault();
+    if (state.loginBusy) return; // double-submit guard
+    state.loginBusy = true;
+    // Disable both login buttons while the request is in flight.
+    for (const b of [$("#one-click"), $("#login-submit")])
+      if (b) b.disabled = true;
     try {
       const r = await api("/api/auth/login", { method: "POST", body: {
         email: $("#email").value, password: $("#password").value } });
       if (r.user.role !== "owner") {
         await api("/api/auth/logout", { method: "POST", body: {} });
+        state.gen++;
         renderLogin("That is a buyer/dealer account. " +
           "Use the owner account on this site.");
         return;
       }
-      state.user = r.user; state.cache = {};
+      state.gen++; state.user = r.user; state.cache = {};
+      pingOtherTabs();
       renderShell(); loadSection("overview");
     } catch (e) { renderLogin(e.message); }
+    finally { state.loginBusy = false; }
   };
 }
 
@@ -271,25 +330,60 @@ function renderShell() {
     b.onclick = () => loadSection(b.dataset.sec);
   });
   $("#logout").onclick = async () => {
-    await api("/api/auth/logout", { method: "POST", body: {} })
-      .catch(() => {});
-    state.user = null; state.cache = {}; renderLogin("");
+    if (state.logoutBusy) return; // double-submit guard
+    state.logoutBusy = true;
+    const btn = $("#logout");
+    if (btn) btn.disabled = true;
+    // Invalidate in-flight section fetches immediately: whatever
+    // resolves from here on must not repopulate cache or view.
+    state.gen++;
+    try {
+      await api("/api/auth/logout", { method: "POST", body: {} });
+    } catch (e) {
+      if (e.status !== 401) {
+        // Logout did NOT happen: the session cookie is still valid,
+        // so stay logged in and say so — never show the login screen
+        // as if it worked, or a reload would resurrect the session.
+        // (401 means the session is already gone server-side, so
+        // falling through to the login screen cannot resurrect it.)
+        state.logoutBusy = false;
+        if (btn) btn.disabled = false;
+        alert("Log out failed: " + e.message +
+          ". You are still logged in — try again.");
+        if (state.user) loadSection(state.section, true);
+        return;
+      }
+    }
+    state.logoutBusy = false;
+    state.gen++; state.user = null; state.cache = {};
+    pingOtherTabs();
+    renderLogin("");
   };
 }
 
 async function loadSection(id, force) {
+  if (!state.user) return;
+  const gen = state.gen;
   state.section = id;
   document.querySelectorAll("[data-sec]").forEach((b) =>
     b.classList.toggle("on", b.dataset.sec === id));
   const el = $("#content");
+  if (!el) return;
   if (!force && state.cache[id]) { el.innerHTML = state.cache[id]; wire(); return; }
   el.innerHTML = `<p class="muted">Loading…</p>`;
   try {
     const data = await api(ENDPOINTS[id]);
+    // Logged out / identity changed while fetching: drop the result
+    // instead of repopulating the cache or the (login) screen.
+    if (gen !== state.gen || !state.user) return;
     const html = VIEWS[id](data);
-    state.cache[id] = html; el.innerHTML = html; wire();
+    state.cache[id] = html;
+    if (state.section !== id) return; // a newer navigation won
+    el.innerHTML = html; wire();
   } catch (e) {
-    if (e.status === 401) { state.user = null; renderLogin(e.message); return; }
+    if (gen !== state.gen || !state.user) return;
+    if (e.status === 401) { invalidateSession(e.message); return; }
+    if (state.section !== id) return;
     el.innerHTML = `<h1>${esc(SECTIONS.find((s) => s[0] === id)[1])}</h1>
       <div class="err">Could not load: ${esc(e.message)}</div>
       <button class="btn" id="retry">Retry</button>`;
@@ -297,16 +391,58 @@ async function loadSection(id, force) {
   }
 }
 function wire() {
+  const gen = state.gen;
   document.querySelectorAll("[data-kyb]").forEach((b) => {
     b.onclick = async () => {
       b.disabled = true;
       try {
-        await api(`/api/owner/participants/${
+        const r = await api(`/api/owner/participants/${
           encodeURIComponent(b.dataset.id)}/${b.dataset.kyb}`,
           { method: "POST", body: {} });
         delete state.cache.people; delete state.cache.overview;
+        if (gen !== state.gen) return;
+        // KYB approval returns the new login's temporary password
+        // exactly once. Show it in a one-time panel (DOM only —
+        // never cached, stored, or re-rendered) for the owner to
+        // hand over securely; dismissing reloads People & KYB.
+        const login = r && r.login;
+        if (b.dataset.kyb === "approve" && login &&
+            (login.temporary_password || login.note)) {
+          const el = $("#content");
+          if (el) {
+            const panel = document.createElement("div");
+            panel.className = "err ok";
+            panel.setAttribute("role", "alert");
+            panel.innerHTML =
+              `<b>Approved — login ${login.temporary_password
+                ? "created" : "not changed"}</b><br>` +
+              (login.email
+                ? `Email: <code>${esc(login.email)}</code><br>` : "") +
+              (login.temporary_password
+                ? `Temporary password (shown once — copy it now and ` +
+                  `hand it to the company securely; it cannot be ` +
+                  `shown again):<br><code>${
+                    esc(login.temporary_password)}</code><br>`
+                : "") +
+              (login.note ? `${esc(login.note)}<br>` : "") +
+              `<button class="btn small" type="button" ` +
+              `data-kyb-dismiss>I have copied it — continue</button>`;
+            el.prepend(panel);
+            const dismiss = $("[data-kyb-dismiss]", panel);
+            if (dismiss) dismiss.onclick = () => {
+              panel.remove();
+              // Reload only once every one-time panel is dismissed,
+              // so approving a second company cannot wipe the
+              // first company's still-unread temporary password.
+              if (gen === state.gen &&
+                  !document.querySelector("[data-kyb-dismiss]"))
+                loadSection("people", true);
+            };
+            return;
+          }
+        }
         loadSection("people", true);
-      } catch (e) { alert(e.message); b.disabled = false; }
+      } catch (e) { if (gen === state.gen) alert(e.message); b.disabled = false; }
     };
   });
   document.querySelectorAll("[data-resolve]").forEach((b) => {
@@ -321,7 +457,7 @@ function wire() {
         delete state.cache.trust; delete state.cache.trades;
         delete state.cache.overview;
         loadSection("trust", true);
-      } catch (e) { alert(e.message); b.disabled = false; }
+      } catch (e) { if (gen === state.gen) alert(e.message); b.disabled = false; }
     };
   });
   document.querySelectorAll("[data-release]").forEach((b) => {
@@ -334,7 +470,7 @@ function wire() {
           "/release", { method: "POST", body: { reason } });
         delete state.cache.trust;
         loadSection("trust", true);
-      } catch (e) { alert(e.message); b.disabled = false; }
+      } catch (e) { if (gen === state.gen) alert(e.message); b.disabled = false; }
     };
   });
   document.querySelectorAll("[data-halt]").forEach((b) => {
@@ -352,7 +488,7 @@ function wire() {
         await api("/api/owner/risk/halt",
           { method: "POST", body: { halted: halt, reason } });
         state.cache = {}; loadSection("risk", true);
-      } catch (e) { alert(e.message); b.disabled = false; }
+      } catch (e) { if (gen === state.gen) alert(e.message); b.disabled = false; }
     };
   });
   document.querySelectorAll("[data-approval]").forEach((b) => {
@@ -363,7 +499,7 @@ function wire() {
           encodeURIComponent(b.dataset.id)}/${b.dataset.approval}`,
           { method: "POST", body: {} });
         delete state.cache.risk; loadSection("risk", true);
-      } catch (e) { alert(e.message); b.disabled = false; }
+      } catch (e) { if (gen === state.gen) alert(e.message); b.disabled = false; }
     };
   });
   document.querySelectorAll("[data-exposure]").forEach((b) => {
@@ -382,7 +518,7 @@ function wire() {
           encodeURIComponent(b.dataset.exposure)}/exposure-limit`,
           { method: "POST", body: { exposure_limit_cents: cents } });
         delete state.cache.risk; loadSection("risk", true);
-      } catch (e) { alert(e.message); b.disabled = false; }
+      } catch (e) { if (gen === state.gen) alert(e.message); b.disabled = false; }
     };
   });
   document.querySelectorAll("[data-goto]").forEach((b) => {
@@ -976,13 +1112,15 @@ const VIEWS = {
 };
 
 (async () => {
+  const gen = state.gen;
   try {
     const me = await api("/api/auth/me");
+    if (gen !== state.gen) return;
     if (me.user.role !== "owner") { renderLogin(
       "Logged in as a buyer/dealer. Log out there, then use the " +
       "owner account here."); return; }
     state.user = me.user; renderShell(); loadSection("overview");
-  } catch { renderLogin(""); }
+  } catch { if (gen === state.gen) renderLogin(""); }
 })();
 </script>
 </body>

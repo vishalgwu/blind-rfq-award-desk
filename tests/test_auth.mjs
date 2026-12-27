@@ -263,3 +263,58 @@ test("auth: every buyer<->dealer cross switch (logout then login)", async () => 
     }
   }
 });
+
+test("frontend identity guards: owner reject, races, multi-tab, logout", () => {
+  const html = readFileSync(new URL("../web/index.html", import.meta.url),
+    "utf8");
+  // Sample login ID/password stay public and prefilled exactly, and
+  // the top-right dropdowns remain the only login entry.
+  for (const cred of [
+      "buyer1@northwind.example", "Buyer1-Sample-2026!",
+      "buyer2@helios.example", "Buyer2-Sample-2026!",
+      "buyer3@vertex.example", "Buyer3-Sample-2026!",
+      "dealera@dealer-a.example", "DealerA-Sample-2026!",
+      "dealerb@dealer-b.example", "DealerB-Sample-2026!",
+      "dealerc@dealer-c.example", "DealerC-Sample-2026!",
+      "dealerd@dealer-d.example", "DealerD-Sample-2026!",
+      "dealere@dealer-e.example", "DealerE-Sample-2026!"])
+    assert.ok(html.includes(cred), cred);
+  assert.ok(html.includes("SAMPLE_ACCOUNTS.slice(0, 3)"));
+  assert.ok(html.includes("SAMPLE_ACCOUNTS.slice(3)"));
+  // C2: owner/non-participant users are never adopted on the main
+  // site; the owner session is cleared and a clear message shown.
+  assert.ok(html.includes("function isParticipantUser(user)"));
+  assert.ok(html.includes("That is the owner account. Use a buyer"));
+  assert.ok(html.includes("function clearOwnerSession()"));
+  assert.ok(html.includes('"owner_dashboard_only"'));
+  // C3: generation guard + AbortController in api(); stale responses
+  // are ignored so private data cannot paint after logout/switch.
+  assert.ok(html.includes("identityGeneration++"));
+  assert.ok(html.includes("new AbortController()"));
+  assert.ok(html.includes("function stalePromise()"));
+  assert.ok(html.includes("if (stale()) return stalePromise();"));
+  // C4: revalidate on focus/visibility/storage/pageshow and before
+  // mutating actions; 401s recover to the market home.
+  assert.ok(html.includes('window.addEventListener("focus"'));
+  assert.ok(html.includes('document.addEventListener("visibilitychange"'));
+  assert.ok(html.includes('window.addEventListener("storage"'));
+  assert.ok(html.includes('window.addEventListener("pageshow"'));
+  assert.ok(html.includes("Account changed in another tab"));
+  assert.ok(html.includes("action was not sent"));
+  assert.ok(html.includes("function handleUnauthorized()"));
+  assert.ok(html.includes('"session_invalid"'));
+  // C5: logout success only on server confirmation; failure keeps
+  // the identity and offers retry.
+  assert.ok(html.includes("Log out failed"));
+  assert.ok(html.includes("still logged in as"));
+  assert.ok(!html.includes('.catch(function(){ return null; })\n' +
+    '    .then(function(){\n      setIdentity(null);\n' +
+    '      toast("Logged out'));
+  // Double-select + init race: both dropdowns disabled until the
+  // identity resolves and for the whole switch.
+  assert.match(html, /id="loginBuyerBtn" type="button" disabled/);
+  assert.match(html, /id="loginDealerBtn" type="button" disabled/);
+  assert.ok(html.includes("function updateLoginMenuState()"));
+  assert.ok(html.includes("identityBusy || !identityReady"));
+  assert.ok(html.includes("refreshIdentity({initial:true, force:true})"));
+});

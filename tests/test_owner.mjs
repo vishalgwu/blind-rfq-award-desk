@@ -282,3 +282,68 @@ test("leak: anon/market surface, malformed cookie, apply enumeration",
       "SELECT COUNT(*) AS n FROM participants").get().n;
     assert.equal(after, before + 1); // only the fresh application
   });
+
+test("headers: CSP/HSTS/Permissions-Policy on both sites, intake-safe",
+  () => {
+    const web = readFileSync(new URL("../web/_headers", import.meta.url),
+      "utf8");
+    const owner = readFileSync(
+      new URL("../owner/_headers", import.meta.url), "utf8");
+    for (const [name, text] of [["web", web], ["owner", owner]]) {
+      assert.match(text, /Content-Security-Policy:/, name);
+      assert.match(text, /Strict-Transport-Security: max-age=31536000/,
+        name);
+      assert.match(text, /Permissions-Policy:.*camera=\(\)/, name);
+      assert.match(text, /Permissions-Policy:.*microphone=\(\)/, name);
+      assert.match(text, /Permissions-Policy:.*geolocation=\(\)/, name);
+      assert.match(text, /object-src 'none'/, name);
+      assert.match(text, /base-uri 'self'/, name);
+      assert.match(text, /form-action 'self'/, name);
+      assert.match(text, /frame-ancestors 'self'/, name);
+      assert.match(text, /X-Content-Type-Options: nosniff/, name);
+      // Both apps are single inline-script files for now.
+      assert.match(text, /script-src 'self' 'unsafe-inline'/, name);
+      assert.match(text, /style-src 'self' 'unsafe-inline'/, name);
+    }
+    // Web intake: pdf.js + Tesseract.js load from jsDelivr, spawn
+    // blob workers, compile WASM, and fetch OCR language data.
+    assert.match(web, /script-src[^;]*'wasm-unsafe-eval'/);
+    assert.match(web, /script-src[^;]*https:\/\/cdn\.jsdelivr\.net/);
+    assert.match(web, /worker-src 'self' blob: https:\/\/cdn\.jsdelivr\.net/);
+    assert.match(web, /connect-src[^;]*https:\/\/tessdata\.projectnaptha\.com/);
+    assert.match(web, /img-src 'self' data: blob:/);
+    // Owner: no CDN/worker/WASM surface at all.
+    assert.ok(!owner.includes("jsdelivr"));
+    assert.ok(!owner.includes("wasm-unsafe-eval"));
+    assert.match(owner, /worker-src 'none'/);
+    assert.match(owner, /connect-src 'self';/);
+  });
+
+test("owner UI: sample login stays public/prefilled; auth race guards",
+  () => {
+    const html = readFileSync(
+      new URL("../owner/index.html", import.meta.url), "utf8");
+    // Sample owner login remains visible and prefilled by design.
+    assert.ok(html.includes("Sample owner account"));
+    assert.ok(html.includes('value="owner@awarddesk.example"'));
+    assert.ok(html.includes('value="Owner-Sample-2026!"'));
+    // Login double-submit guard disables both login buttons.
+    assert.match(html, /if \(state\.loginBusy\) return/);
+    assert.match(html, /\$\("#one-click"\), \$\("#login-submit"\)/);
+    assert.match(html, /b\.disabled = true/);
+    // Generation guard: pending section fetch cannot repopulate
+    // cache/view after logout or identity change.
+    assert.match(html, /const gen = state\.gen;\s*\n\s*state\.section = id/);
+    assert.match(html,
+      /if \(gen !== state\.gen \|\| !state\.user\) return;/);
+    // Failed logout keeps the session and says so (no fake success);
+    // only success (or an already-gone 401 session) shows login.
+    assert.match(html, /Log out failed:/);
+    assert.match(html, /You are still logged in/);
+    assert.ok(!html.includes('.catch(() => {});\n    state.user = null'));
+    // Multi-tab/focus identity revalidation.
+    assert.match(html, /addEventListener\("focus"/);
+    assert.match(html, /visibilitychange/);
+    assert.match(html, /addEventListener\("storage"/);
+    assert.match(html, /revalidateIdentity/);
+  });

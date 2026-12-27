@@ -15,7 +15,11 @@ One deployed product, plus a Python reference model of a subset:
    not implement login/auth, invited-only visibility, rank
    feedback, intake, agents, owner, trust, risk controls or
    workspace — the Worker above is the authoritative surface, and
-   where the two differ the Worker wins.
+   where the two differ the Worker wins. `src/app.py` is a
+   localhost-only reference server with zero real authentication
+   (identity is just an `X-Org-Id` header): never deploy it or
+   expose it on a network. No `src/*.py` file is part of either
+   deployed Worker.
 
 Product spec and roadmap: `docs/PRODUCT.md`. Intake/guardrails are a
 parallel in-progress track (see `docs/PRODUCT.md`); this document
@@ -52,15 +56,14 @@ flowchart LR
 |---|---|---|
 | Console UI | `web/index.html` | Single-file enterprise console: sidebar nav, role switcher, dashboard KPIs/chart, RFQ list/create/detail, blind quote table, award confirmation modal, settlement stepper, market board, activity, participants, settings. No domain decisions client-side beyond display |
 | Worker API | `src/worker.js` | `/api/*` REST API on D1: role enforcement, buy/sell RFQs, blind quotes, landed-cost ranking, compliance, atomic award, settlement, ledger, audit redaction, settled mark, market history, participants, activity, trade confirmation, reset, health reconciliation |
-| D1 schema + seed | `db/schema.sql` | Tables, CHECK/UNIQUE constraints, seeded Sample scenario (26 RFQs, 88 quotes, 8 participants) and 56 cited market observations; safe to run twice |
-| Deploy config | `wrangler.jsonc` | Worker name, assets binding (`./web`), D1 binding `DB`; database ID filled at one-time setup |
+| D1 schema + seed | `db/schema.sql` | Tables, CHECK/UNIQUE constraints, seeded Sample scenario (26 RFQs, 88 quotes, 8 participants) and 56 cited market observations; safe to run twice. `src/schema_sql.js` is generated from it (`node scripts/generate_schema_sql.mjs`; `--check` fails if stale) — never edit the generated file by hand |
+| Deploy config | `wrangler.jsonc`, `wrangler.owner.jsonc` | Worker names, assets bindings (`./web`, `./owner`), D1 binding `DB`; database ID filled at one-time setup. These are the only deploy configs — the former Netlify/Vercel/Render static-host files were removed as stale |
 | Domain core | `src/rfq_desk.py` | Reference rules: KYB gating, RFQ + hardware-catalog validation, config-axis compliance, blind quotes, atomic award, settlement machine, double-entry ledger, reconciliation, metrics, audit, SQL settled-only mark, idempotency |
 | Core schema | `src/schema.sql` | Single source loaded by core and pipeline; constraints as second line of defence |
-| Core HTTP API | `src/app.py` | Thin JSON layer; `X-Org-Id` identity stub; `/health` (reconciliation), `/metrics`, `/ledger/balances`; structured JSON log per request; `--demo` walkthrough |
+| Core HTTP API | `src/app.py` | Reference only, not deployed: localhost (`127.0.0.1`) thin JSON layer with zero real auth (`X-Org-Id` identity stub — never expose on a network); `/health` (reconciliation), `/metrics`, `/ledger/balances`; structured JSON log per request; `--demo` walkthrough |
 | Data pipeline | `src/pipeline.py` + `src/market_seed.json` | Cited public market data: validate (schema/range/unit/staleness/duplicates) → idempotent load → cross-source reconciliation flagging disagreement |
 | Internal tool | `src/rfq_cli.py` | Messy text → validated RFQ draft; never invents fields (asks questions); dry-run default; human binding acknowledgement to submit; no award command; optional model adapter interface (shipped adapter is a labelled no-key stub) |
 | Tests | 157 Node tests across `tests/test_*.mjs` (worker, auth, owner, red-team, catalog, receipts, quote types, trust, risk, workspace); 22 Python tests (`tests/test_rfq_desk.py` + `tests/test_hardening.py`); 52 intake evals | Node tests run the real Worker + real `db/schema.sql` against an in-memory D1-shaped fake: `node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs tests/test_receipts.mjs tests/test_quote_types.mjs tests/test_trust.mjs tests/test_risk.mjs tests/test_workspace.mjs`. Python tests cover invariants, threaded concurrency, ledger, pipeline, CLI, catalog |
-| Fallback host configs | `netlify.toml`, `vercel.json`, `render.yaml`, `web/_headers` | Earlier static-host options, kept for reference; the product route is Worker + D1 (`docs/DEPLOYMENT.md`) |
 
 ## Roles and privacy (enforced server-side)
 

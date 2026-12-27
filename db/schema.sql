@@ -88,6 +88,17 @@ INSERT OR IGNORE INTO owner_users
    '2406eb69ff1ee624a7e259b6079a3d6d71cc9c0c577ba5056f9b6664f5f3defc',
    '9c41f7a2b8d34e6f90a1c5d27b3e8f04', 100000, 1);
 
+-- Database-only secrets and markers, written by the Worker at runtime
+-- and never seeded here or exposed through the API: the random
+-- 'quote_alias' key that keys anonymised quote aliases, and the
+-- 'core_schema_version' migration marker. Definition matches the
+-- CREATE TABLE in src/worker.js (loadAliasSecret), which also creates
+-- it on databases that predate this table.
+CREATE TABLE IF NOT EXISTS system_secrets (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS rfqs (
     id                  TEXT PRIMARY KEY,
     buyer_id            TEXT NOT NULL REFERENCES participants(id),  -- RFQ creator (buyer on buy side, fleet holder on sell side)
@@ -931,10 +942,8 @@ CREATE INDEX IF NOT EXISTS idx_quotes_rfq_status
   ON quotes(rfq_id, status);
 CREATE INDEX IF NOT EXISTS idx_trades_status
   ON trades(status);
-CREATE INDEX IF NOT EXISTS idx_trades_buyer_status
-  ON trades(buyer_id, status);
-CREATE INDEX IF NOT EXISTS idx_trades_dealer_status
-  ON trades(dealer_id, status);
+-- idx_trades_buyer_status / idx_trades_dealer_status are defined once,
+-- next to the trades table above.
 CREATE INDEX IF NOT EXISTS idx_ledger_account
   ON ledger_entries(account);
 CREATE INDEX IF NOT EXISTS idx_audit_rfq_id
