@@ -1,207 +1,162 @@
-# Blind RFQ Award Desk
+<p align="center">
+  <img src="web/logo.svg" alt="Award Desk logo" width="88" height="88">
+</p>
 
-**Market infrastructure for AI hardware.** A blind RFQ marketplace for
-GPU servers — verified buyers and sellers, firm quotes no rival can
-see, one atomic binding award, settlement tracked to inspection — plus
-price intelligence computed only from settled trades.
+<h1 align="center">Blind RFQ Award Desk</h1>
 
-GPU hardware trades today in opaque bilateral channels: phone calls,
-forwarded spreadsheets, broker colour. The same server is quoted $200k
-and $240k because configuration, condition, warranty, location and
-delivery were never made comparable. There is no shared reference
-price, awards live in inboxes, and lenders mark GPU collateral off
-appraisals instead of trades. This product is the venue that fixes the
-comparison and the record.
+<p align="center">
+  <strong>A simple marketplace for buying and selling AI hardware at a fair, provable price.</strong>
+</p>
 
-**Live link:** https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev/
+<p align="center">
+  <a href="https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev/"><strong>Open the live site →</strong></a>
+</p>
 
-> Deployment status: the full-stack build below (Worker + D1) is
-> complete and tested in this repo; the public link serves it once the
-> one-time free D1 setup in `docs/FULLSTACK.md` is done and pushed.
-> Until then the link shows the previous static build.
+<p align="center">
+  <img src="docs/screenshot.svg" alt="Award Desk home page: price cards, open requests, and blind dealer quotes" width="100%">
+</p>
 
-## The product
+---
 
-- **Buy-side RFQs.** A verified buyer posts a structured request —
-  GPU, quantity, grade minimum (A new / B refurbished / C used),
-  warranty floor, lead-time cap, delivery address. Verified dealers
-  answer with **blind firm quotes**: no dealer sees a rival's price,
-  terms or rank, and the delivery city/street never leaves the buyer
-  before award.
-- **Sell-side listings.** A verified holder offers a fleet; every
-  other verified participant bids blind; the creator awards one bid.
-  Economics mirror the buy side, with payer/payee explicit on the
-  trade.
-- **Comparable landed cost.** Quotes are normalised server-side to
-  landed unit and total cost in integer cents (shipping included) and
-  checked against the RFQ terms. The cheapest headline quote in the
-  seeded scenario — $205,000/node, 90-day lead, no warranty — is
-  flagged non-compliant and cannot win. The best compliant quote,
-  $213,000/node for four nodes, awards at $852,000
-  (85,200,000 cents).
-- **One binding award, atomically.** Acceptance requires a binding
-  acknowledgement and happens exactly once: trade creation is gated on
-  the RFQ still being open inside a single database transaction, with
-  a unique constraint as backstop. A second award — double-click,
-  retry, or a simultaneous request — writes nothing and returns 409.
-- **Settlement with inspection gating.** Confirmed → payment secured
-  → shipped → delivered → inspection passed → settled, with
-  inspection-failed, disputed and cancelled branches. Illegal jumps
-  are rejected with the legal next steps.
-- **Double-entry ledger.** Award, payment, settlement and
-  cancellation each write balanced journals (receivable, payable,
-  escrow). The health endpoint reconciles journals, escrow and audit
-  in SQL and fails closed if the books diverge.
-- **Price intelligence from settled trades only.** Settling emits one
-  anonymised observation; the mark is the median, shown with
-  observation count and confidence. Quotes never enter it.
-  Counterparties never appear in market-facing output. A quote is an
-  opinion; a settled trade is a receipt.
-- **Cited real market data, kept separate.** Public reference values,
-  asking prices and rental medians with source and date on every
-  number (`docs/DATA_SOURCES.md`), labelled "Real public data" and
-  never blended into the settled mark. Seeded scenario data is
-  labelled "Sample" everywhere it appears.
-- **Messy-data intake with guardrails.** Phone notes, emails, CSV /
-  Excel extracts, JSON, TOML and PDFs (hardcoded server-side PDF
-  reader) are extracted deterministically — optional language-model
-  adapter behind the same gate — with PII/secret redaction before
-  storage, prompt-injection screening, catalog validation, price
-  sanity against cited data, and confidence-threshold routing:
-  >=0.95 agent-confirmable, below that human review; missing fields
-  become questions, never inventions. See `docs/INTAKE_GUARDRAILS.md`.
-- **Agent identity + immutable action log.** Every agent gets a UID
-  and scoped token per surface; every action is hash-chained
-  append-only (`GET /api/audit/verify`). Agents can draft and quote;
-  binding an award and releasing settlement are human-only.
-- **Feedback + versioned policy.** Corrections are captured per field,
-  confidence calibration is measured, corrections export as eval
-  cases, and policies (thresholds, price sanity, export control, PII)
-  are versioned — every decision records the policy version that
-  judged it.
+## The problem
 
-Console surfaces: Dashboard, RFQs (list / create / detail with blind
-quotes, award confirmation, settlement stepper, audit), Market
-(cited data, settled mark, history), Activity (role-filtered,
-redacted), Participants (verified directory), Settings. Roles —
-Buyer, Dealer, Market — are switched in the top bar; the server
-enforces what each role can see and do on every request.
+AI servers — machines built around GPUs such as the NVIDIA H100 — cost
+hundreds of thousands of dollars each. Yet they are still bought and sold
+through phone calls, forwarded spreadsheets, and private broker messages.
 
-## Architecture
+That creates three problems:
 
-```
-browser ──► Cloudflare Worker (src/worker.js)
-              ├─ /api/*  ──► Cloudflare D1 (SQLite, db/schema.sql)
-              └─ other   ──► console UI (web/index.html, single file)
+1. **No one knows the right price.** The same server can be quoted at
+   $200,000 by one seller and $240,000 by another, because condition,
+   warranty, location, and delivery time are never written the same way.
+2. **Quotes cannot be compared.** Each offer hides different terms, so the
+   cheapest headline price is often not the cheapest real price.
+3. **Payment is risky.** Money moves before the hardware is inspected, and
+   there is no shared record of what was agreed.
 
-Python reference core (src/rfq_desk.py + src/app.py + SQLite)
-  same invariants, deeper validation, pipeline + CLI + operability
-```
+## How it works
 
-- **Worker + D1** is the deployed product: state persists across
-  visitors and refreshes; blindness, compliance, award atomicity and
-  settlement legality are enforced server-side, not in the browser.
-  Free tier, no card. Contract and setup: `docs/FULLSTACK.md`.
-- **Python core** is the reference implementation: standard library +
-  SQLite, zero installs, hardware-catalog validation, config-axis
-  compliance, data pipeline, internal draft CLI, metrics and runbook
-  surface. It is the correctness proof the Worker mirrors.
-- **Money is integer cents** everywhere; totals are derived
-  server-side, never accepted from the client.
-- **Idempotency keys** on quote submission and award: replay returns
-  the original response; key reuse with a different payload conflicts.
-- **Append-only audit** written in the same transaction as each state
-  change, redacted per role on read.
+1. **Post a request.** A verified buyer states exactly what they need:
+   which GPU, how many, condition, warranty, delivery place, and deadline.
+   Sellers can post the reverse — a fleet they want to sell.
+2. **Dealers quote in secret.** Verified dealers send firm prices within
+   48 hours. No dealer can see another dealer's price. This is the
+   "blind" in the name, and it keeps every quote honest.
+3. **Compare fair prices.** Every quote is converted to one clear number:
+   the full landed cost, shipping included. Quotes that break the buyer's
+   terms — too slow, no warranty — are marked and cannot win.
+4. **Award one winner.** The buyer picks the best compliant quote and
+   confirms it is binding. Only one winner is possible, even if two
+   awards are clicked at the same moment.
+5. **Settle with proof.** Payment is secured, hardware ships, delivery is
+   inspected, and only then is the trade settled. That settled price —
+   never a quote — becomes the trusted market price everyone can see.
 
-Design records: `docs/adr/` (blind quotes and privacy, atomic award
-and idempotency, settled-only price mark). Full architecture:
-`docs/ARCHITECTURE.md`. Product spec and roadmap: `docs/PRODUCT.md`.
+> A quote is an opinion. A settled trade is a receipt.
 
-## Quickstart
+## What each page does
 
-Python core (no installs, runs anywhere):
+| Page | What it is for |
+|---|---|
+| **Home** | Price cards, open requests, and recent activity at a glance |
+| **Requests** | Every buy and sell request; open one to see its quotes |
+| **New request** | Create a request with GPU, quantity, condition, and deadline |
+| **Upload file** | Drop in an Excel sheet, PDF, screenshot, or email text; the system reads it safely and fills the form for you |
+| **Prices** | Real public prices with sources, plus the settled-trade price |
+| **Research** | Why this market is broken, the evidence, and a fleet-value calculator |
+| **Activity** | A permanent record of who did what, and when |
+| **People** | Verified buyers and dealers; new companies apply here |
+| **Settings** | Switch your view (Buyer / Dealer / Market) and check system status |
+
+## Three views, three levels of trust
+
+The same site looks different depending on who you are. The server — not
+the browser — decides what each role may see.
+
+| View | Sees | Can do |
+|---|---|---|
+| **Buyer** | Own requests, every dealer quote, full delivery address | Award the winning quote |
+| **Dealer** | Open requests, only their own quote, delivery state only | Send blind quotes |
+| **Market** | Public prices and the settled price only | Read — nothing private |
+
+Switch views at the top right of the site and watch the data change.
+A dealer can never see a rival's price or the buyer's address before
+an award. That privacy is enforced by the backend and covered by tests.
+
+## Real data, clearly labelled
+
+Prices on the site are not invented. The database holds **38 cited public
+observations** — server prices, bare-card appraisals, and rental medians
+for NVIDIA, AMD, and Intel hardware — each stored with its source and
+date. Sources include American Compute, FastGPU, and gpucompare.com;
+see [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) for every figure.
+
+Sample requests used to show the flow are labelled **Sample** and are
+never mixed with real data. The settled price stays hidden until at
+least three trades exist, so no single trade can identify its parties.
+
+## Messy files, handled safely
+
+Real requests arrive as spreadsheets, PDFs, screenshots, and forwarded
+emails. The **Upload file** page accepts all of them and:
+
+- removes private data — emails, phone numbers, card numbers, addresses —
+  before anything is stored;
+- blocks hidden instructions inside files that try to force an award;
+- reads the GPU, quantity, and price, and shows a confidence score;
+- asks a human to review anything below 95% confidence;
+- never invents a missing field, and never awards on its own.
+
+## Technology
+
+| Layer | Choice |
+|---|---|
+| Frontend | One fast page, plain HTML/CSS/JavaScript, no build step |
+| Backend | Cloudflare Worker — one service for the site and the API |
+| Database | Cloudflare D1 (SQLite); tables and seed data create themselves on first use |
+| Money | Integer cents everywhere; totals are always computed by the server |
+| Safety | Blind-quote privacy, atomic single-winner award, append-only audit log, double-entry ledger |
+| Extra core | A Python/SQL model of the same rules in `src/`, with its own tests |
+
+Everything runs on free tiers. No credit card, no paid services.
+
+## Run it yourself
 
 ```bash
-python3 src/app.py --demo            # seeded walkthrough, end to end
-python3 -m unittest discover -s tests -v        # 21 core tests
-node --test tests/test_worker.mjs tests/test_redteam.mjs tests/test_catalog.mjs  # 87 Worker/red-team/catalog tests
-python3 src/pipeline.py              # cited market data: validate/load/reconcile
-python3 src/rfq_cli.py draft "need 4x H100 nodes used, 12mo warranty, delivery TX within 45 days"
-python3 src/app.py                   # core API on http://127.0.0.1:8000 (/health /metrics)
+# Tests — backend, security red-team, and catalog (91 tests)
+node --test tests/test_worker.mjs tests/test_redteam.mjs tests/test_catalog.mjs
+
+# Python core tests
+python3 -m unittest discover -s tests -p 'test_*.py'
+
+# File-reading quality checks (52 cases)
+node evals/run_evals.mjs
+
+# Deploy (Cloudflare account required; see docs/DEPLOYMENT.md)
+npx wrangler deploy
 ```
-
-Full-stack product (Worker + D1, free): follow the one-time setup in
-`docs/FULLSTACK.md` — create the D1 database, put its ID in
-`wrangler.jsonc`, load `db/schema.sql`, deploy. Verify with
-`GET /api/health` (`ok: true`, counts 4 participants / 2 RFQs /
-6 quotes / 12 cited observations), then award the sample RFQ and
-refresh: the trade persists because it lives in D1.
-
-## API summary
-
-Same-origin JSON under `/api/*`; identity via `x-role` / `x-actor`
-headers against seeded verified participants (sample accounts — see
-honest limits). Errors are `{error, code}` with proper HTTP status.
-Full contract in `docs/FULLSTACK.md`.
-
-| Endpoint | Purpose |
-|---|---|
-| `GET /api/health` | liveness + counts + ledger reconciliation (503 if books break) |
-| `GET /api/bootstrap` | role-filtered participants, RFQs, market |
-| `GET /api/rfqs?status=&side=&gpu=` | RFQ list, blind-filtered, paginated |
-| `POST /api/rfqs` | create buy or sell RFQ |
-| `GET /api/rfqs/:id` | RFQ + quotes + trade + audit, role-filtered |
-| `POST /api/rfqs/:id/quotes` | submit blind firm quote (idempotency-key aware) |
-| `POST /api/rfqs/:id/award` | atomic binding award (`binding_ack` required) |
-| `POST /api/trades/:id/transition` | advance settlement along legal steps |
-| `GET /api/trades/:id/confirmation` | trade confirmation document (parties only) |
-| `GET /api/market` · `GET /api/market/history` | cited data, settled mark, chart series |
-| `GET /api/participants` · `GET /api/activity` | verified directory; redacted activity feed |
-| `GET /api/ledger/balances` · `GET /api/audit?rfq_id=` | ledger + reconciliation; audit trail |
-| `POST /api/intake` · `POST /api/intake/pdf` · `POST /api/intake/:id/confirm` | messy-data intake, guardrails, human confirm |
-| `GET /api/dealer/inbox` · `POST /api/rfqs/:id/deadline` | dealer inbox, 48h firm-quote deadline |
-| `POST /api/trades/:id/inspection` | serial manifest + checklist evidence gate |
-| `POST /api/participants/apply` · `…/:id/approve` | KYB application + operator decision |
-| `POST /api/agents` · `GET /api/agents/:uid/actions` · `GET /api/audit/verify` | agent UIDs, immutable action log |
-| `POST /api/feedback` · `GET /api/policies` · `GET /api/review-queue` | feedback loop, versioned policy, human review |
-| `POST /api/reset` | reseed the Sample scenario (operator token; cited data kept) |
-
-## Data honesty
-
-- Every real-world number was seen on a fetched source page, recorded
-  with URL and access date in `docs/DATA_SOURCES.md`. Reference
-  values, asking prices and rental medians are labelled as what they
-  are — none is presented as an executed-trade mark. Figures that
-  could not be verified are listed as exclusions and not used.
-- Seeded buyers, dealers, quotes and trades are Sample data, flagged
-  in the database and labelled in the UI.
-- The settled mark starts at `n=0` and counts settled Sample trades
-  only until real volume exists. No users, volume or revenue are
-  claimed.
 
 ## Honest limits
 
-Sample accounts with role switching stand in for real authentication
-and KYB vendor verification; anyone with the link can pick a role or
-reset the scenario — deliberate for a reviewable product, stated here
-rather than hidden. Escrow is a ledger model, not banking; contracts,
-shipping and inspection are state transitions, not integrations.
-Production needs real auth/KYB, payment and escrow rails,
-contracts/e-signature, and shipping/inspection integrations behind
-the same state machines. `docs/PRODUCT.md` carries the prioritised
-roadmap (intelligence board, fleet valuation, full bare/node/rack
-catalog, trades center, service inquiries) and the explicit cut list.
+This is a working product, not a finished company. Plainly:
 
-## Docs
+- Roles are sample accounts chosen from a menu — there is no password
+  login yet. Real identity checks must land before real money moves.
+- Payments, shipping, and contracts are modelled in the ledger and
+  workflow; no bank, carrier, or e-signature service is connected.
+- Company verification (KYB) is an apply-and-approve flow, not a check
+  against a real registry.
+- The optional AI reader for messy files needs an API key set as a
+  server secret; without it, the built-in reader handles every file.
 
-- `docs/PRODUCT.md` — product spec, designed surfaces, week roadmap.
-- `docs/FULLSTACK.md` — Worker + D1 architecture, API contract, setup.
-- `docs/ARCHITECTURE.md` — components, data model, invariants,
-  failure modes.
-- `docs/WORKFLOW.md` — build phases, ground rules, status.
-- `docs/DATA_SOURCES.md` — every real number, source, date, exclusions.
-- `docs/DEPLOYMENT.md` — verified free hosting options and rollback.
-- `docs/REQUIREMENTS_COVERAGE.md` — role responsibilities mapped to
-  evidence in this repo, gaps included.
-- `docs/RUNBOOK.md` — signals, first checks, incidents, rollback.
-- `docs/adr/` — architecture decision records.
+## Learn more
+
+- [`docs/PRODUCT.md`](docs/PRODUCT.md) — the product in full
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — how the system is built
+- [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) — every price and its source
+- [`docs/SECURITY.md`](docs/SECURITY.md) — threats, fixes, and open risks
+- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — how the live site is deployed
+
+## License
+
+[MIT](LICENSE) © 2026 Vishal Balaji Fulsundar
