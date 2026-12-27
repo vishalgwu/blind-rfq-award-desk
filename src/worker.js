@@ -320,7 +320,7 @@ function rateLimit(request, env, path, method) {
     ? env.RATE_LIMIT_INTAKE_PER_MIN : login
     ? env.RATE_LIMIT_LOGIN_PER_MIN : env.RATE_LIMIT_WRITE_PER_MIN), 10);
   const cap = Number.isInteger(capEnv) && capEnv > 0
-    ? capEnv : (intake ? 120 : login ? 30 : 300);
+    ? capEnv : (intake ? 120 : login ? 120 : 300);
   const ip = request.headers.get("cf-connecting-ip") ||
     (request.headers.get("x-forwarded-for") || "").split(",")[0].trim() ||
     "unknown";

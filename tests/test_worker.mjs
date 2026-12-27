@@ -2863,8 +2863,14 @@ test("homepage has no account list; top-bar Buyer/Dealer dropdowns only", () => 
   for (const label of ["Buyer 1", "Buyer 2", "Buyer 3",
       "Dealer A", "Dealer B", "Dealer C", "Dealer D", "Dealer E"])
     assert.ok(html.includes(label), label);
-  // Clicking a dropdown option logs in; market prices stay on home.
-  assert.ok(html.includes("quickLoginAccount("));
+  // Clicking a dropdown option logs the current portal OUT first and
+  // opens that account's login page (no direct switch); the menu
+  // button is always re-enabled so cycles repeat unlimited times.
+  assert.ok(html.includes("selectLoginAccount("));
+  assert.ok(!html.includes("quickLoginAccount"));
+  assert.ok(html.includes('"/api/auth/logout"'));
+  assert.ok(html.includes('"#/login/account-" + idx'));
+  assert.ok(html.includes("btn.disabled = false"));
   const dash = html.slice(html.indexOf("function dashboardView()"),
     html.indexOf("function sparkline"));
   assert.ok(dash.includes("<h2>Market prices</h2>"));

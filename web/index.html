@@ -2680,7 +2680,9 @@ var SAMPLE_ACCOUNTS = [
 
 /* Top-bar login dropdowns ONLY: "Log in as Buyer" -> Buyer 1/2/3,
    "Log in as Dealer" -> Dealer A/B/C/D/E. No account list on the
-   homepage. Clicking an option logs in as that company. */
+   homepage. Clicking an option never switches directly: it logs the
+   current portal out first, then opens that account's login page
+   (sample email/password prefilled) for the user to click Log in. */
 function buildLoginMenus(){
   function items(accts, offset){
     return accts.map(function(acct, i){
@@ -2713,26 +2715,36 @@ function bindSampleLoginButtons(){
   Array.prototype.forEach.call(
     document.querySelectorAll("[data-entry-login]"), function(btn){
       btn.addEventListener("click", function(){
-        quickLoginAccount(
-          SAMPLE_ACCOUNTS[Number(btn.getAttribute("data-entry-login"))],
-          btn);
+        selectLoginAccount(
+          Number(btn.getAttribute("data-entry-login")), btn);
       });
     });
 }
-function quickLoginAccount(acct, btn){
+/* Logout-first account selection. The menu buttons live in the top
+   bar for the whole session, so they must NEVER stay disabled after
+   a click (that was the switching bug: each option worked once,
+   then every option was dead). Always re-enable in the final step,
+   so Buyer 1/2/3 and Dealer A-E can be cycled unlimited times. */
+function selectLoginAccount(idx, btn){
+  var acct = SAMPLE_ACCOUNTS[idx];
+  if (!acct) return Promise.resolve();
   if (btn) btn.disabled = true;
-  return api("/api/auth/login", {method:"POST", body:{
-    email: acct[1], password: acct[2]
-  }}).then(function(d){
-    setIdentity(d.user);
-    toast("Logged in as " + d.user.name +
-      " \u2014 showing your own data only.");
-    location.hash = "#/rfqs";
-    loadMarketStrip(); checkHealth(); renderRoute();
-  }).catch(function(e){
-    toast(e.message || "Login failed");
+  var wasLoggedIn = !!session.user;
+  var done = function(){
     if (btn) btn.disabled = false;
-  });
+    var target = "#/login/account-" + idx;
+    if (location.hash === target) renderRoute();
+    else location.hash = target;
+    loadMarketStrip(); checkHealth();
+  };
+  if (!wasLoggedIn){ done(); return Promise.resolve(); }
+  return api("/api/auth/logout", {method:"POST", body:{}})
+    .catch(function(){ return null; })
+    .then(function(){
+      setIdentity(null);
+      toast("Logged out \u2014 log in as " + acct[0] + " to continue.");
+      done();
+    });
 }
 function loginView(mode){
   if (session.user){
@@ -2748,10 +2760,14 @@ function loginView(mode){
       document.getElementById("logoutBtn").click(); });
     return Promise.resolve();
   }
-  var focus = mode === "dealer" ? SAMPLE_ACCOUNTS[3] : SAMPLE_ACCOUNTS[0];
-  var focusLabel = mode === "dealer" ? "Dealer" : "Buyer";
+  var acctMatch = /^account-(\d+)$/.exec(mode || "");
+  var focus = acctMatch && SAMPLE_ACCOUNTS[Number(acctMatch[1])]
+    ? SAMPLE_ACCOUNTS[Number(acctMatch[1])]
+    : mode === "dealer" ? SAMPLE_ACCOUNTS[3] : SAMPLE_ACCOUNTS[0];
+  var focusLabel = acctMatch ? focus[0]
+    : mode === "dealer" ? "Dealer" : "Buyer";
   setView('<h1>Log in as Buyer or Dealer</h1>' +
-    '<p class="lead">Pick your side and your company. Each company ' +
+    '<p class="lead">Sample email and password are prefilled below \u2014 click Log in. Each company ' +
     'logs in to its own platform: your requests, your quotes, nothing ' +
     'of anyone else. Use the Log in as Buyer / Dealer menus in the ' +
     'top bar, or the sample form below.</p>' +
@@ -2782,6 +2798,7 @@ function loginView(mode){
       email: document.getElementById("loginEmail").value,
       password: document.getElementById("loginPassword").value
     }}).then(function(d){
+      btn.disabled = false;
       setIdentity(d.user);
       toast("Logged in as " + d.user.name + " \u2014 showing your own data only.");
       location.hash = "#/rfqs";

@@ -178,3 +178,37 @@ test("auth: all 8 sample accounts log in; migration seeds old DB", async () => {
   const r = await call(old, "POST", "/api/auth/login", { body: BUYER1 });
   assert.equal(r.status, 200, JSON.stringify(r.body));
 });
+
+test("auth: logout->login cycles all 8 accounts repeat (5 rounds)", async () => {
+  const env = makeEnv();
+  const accounts = [
+    ["buyer1@northwind.example", "Buyer1-Sample-2026!", "buyer-1"],
+    ["buyer2@helios.example", "Buyer2-Sample-2026!", "buyer-2"],
+    ["buyer3@vertex.example", "Buyer3-Sample-2026!", "buyer-3"],
+    ["dealera@dealer-a.example", "DealerA-Sample-2026!", "dealer-a"],
+    ["dealerb@dealer-b.example", "DealerB-Sample-2026!", "dealer-b"],
+    ["dealerc@dealer-c.example", "DealerC-Sample-2026!", "dealer-c"],
+    ["dealerd@dealer-d.example", "DealerD-Sample-2026!", "dealer-d"],
+    ["dealere@dealer-e.example", "DealerE-Sample-2026!", "dealer-e"],
+  ];
+  // 40 logins from one IP in one window: above the old 30/min cap
+  // that also broke repeat switching; each login is preceded by a
+  // logout of the previous portal, exactly like the UI flow.
+  let token = null;
+  for (let round = 0; round < 5; round++) {
+    for (const [email, password, pid] of accounts) {
+      if (token) {
+        const out = await call(env, "POST", "/api/auth/logout",
+          { headers: { authorization: "Bearer " + token }, body: {} });
+        assert.equal(out.status, 200);
+        assert.equal((await call(env, "GET", "/api/auth/me",
+          { headers: { authorization: "Bearer " + token } })).status, 401);
+      }
+      const r = await call(env, "POST", "/api/auth/login",
+        { body: { email, password } });
+      assert.equal(r.status, 200, `round ${round} ${email}`);
+      assert.equal(r.body.user.participant_id, pid);
+      token = r.body.session_token;
+    }
+  }
+});
