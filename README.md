@@ -22,7 +22,11 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.svg" alt="Award Desk home page: price cards, open requests, and blind dealer quotes" width="100%">
+  <img src="docs/screenshot-buyer-dealer.svg" alt="Buyer and dealer site: dropdown login, cited price cards, identity-hidden blind quotes" width="100%">
+  <br><em>Buyer / dealer site — dropdown login (Buyer 1–3, Dealer A–E), cited prices, identity-hidden quotes.</em>
+  <br><br>
+  <img src="docs/screenshot-owner.svg" alt="Owner dashboard: whole-company overview, trading, quotes, cited prices, trust and risk controls" width="100%">
+  <br><em>Owner dashboard — whole-company overview, trust, risk, receipts, ledger and audit.</em>
 </p>
 
 ---
@@ -113,8 +117,12 @@ and covered by tests.
 
 ### Sample accounts
 
-Seeded logins for review (labelled **Sample** in the site; passwords
-are stored only as salted PBKDF2 hashes):
+Use the top-bar dropdowns: **Log in as Buyer ▾** shows Buyer 1, Buyer 2,
+Buyer 3 only; **Log in as Dealer ▾** shows Dealer A–E only. One click logs
+in as that company (and switches account when already signed in). The
+owner signs in on the separate owner site. Seeded logins for review
+(labelled **Sample** in the site; passwords are stored only as salted
+PBKDF2 hashes):
 
 | Company | Email | Password |
 |---|---|---|
@@ -141,8 +149,7 @@ exposure limits and freeze/resolve disputes, but cannot bid,
 award, or move settlement.
 Live at [blind-rfq-owner.vishalfulsundar2024.workers.dev](https://blind-rfq-owner.vishalfulsundar2024.workers.dev/)
 — **Log in as Owner** with the Sample account in the table above
-(credentials are also printed and prefilled on its login page, same as
-**Log in as Buyer** / **Log in as Dealer** on the trading site).
+(credentials are also printed and prefilled on its login page).
 Sections: Overview, Requests, Quotes, Trades, People & KYB, Prices,
 Ledger & fees, Activity, Notifications, Watchlists & fleet
 (Workspace), Intake review, Trust & disputes, Policies,
@@ -171,6 +178,48 @@ Conditions use canonical terms — **NEW**, **REFURBISHED**, **USED**,
 accepted on input and mapped (A=NEW, B=REFURBISHED, C=USED, D=AS_IS).
 AS_IS is its own lane, with a labelled Sample request on the board.
 
+## Built for trust, risk, and proof
+
+- **Identity hidden, rank only.** Quotes are Quote 1, Quote 2, … to the
+  creator until award; the winner is named only to the trade parties.
+  Losers learn only their own rank (cover = second) — never a rival
+  price, identity, bidder count, or tied total.
+- **Firm vs indicative.** Firm quotes can win. Indicative quotes are
+  labelled, never awardable, and can convert to firm; quotes can be
+  withdrawn and resubmitted as a new version.
+- **Trust pack.** Parties-only document vault (hash + metadata),
+  e-sign intent record, dispute freeze that blocks settlement until
+  the owner resolves it, logistics/insurance evidence, inspection
+  checklist with serials, and a global serial registry that rejects
+  duplicate hardware.
+- **Risk controls.** Price collar (0.2–3× cited median, explicit
+  acknowledgement), per-company exposure limits, owner kill switch
+  that halts new trading while reads and settlement continue, and
+  four-eyes second approval for large awards.
+- **Receipts and the settled mark.** Every settled trade issues an
+  immutable receipt; the published mark is the quantity-weighted
+  median of receipts per lane over 90 days, suppressed below three
+  trades (spread below five), Sample trades excluded.
+- **Workspace.** Watchlists and price alerts (invited-only), request
+  templates, participant API keys (hash-only, cannot bind), signed
+  webhook outbox, and a fleet register valued from cited medians.
+- **Grades.** NEW / REFURBISHED / USED / AS_IS everywhere; legacy
+  A/B/C/D input still maps correctly.
+
+## Leak and debug hardening
+
+The whole code path — buyer, dealer, owner, market, anonymous,
+agent, API key, and file intake — was red-teamed with planted
+markers and independently re-audited. Fixes include: escrow scoped
+to your own trades (no subtraction leak), loser views scrubbed of
+trade progress, uniform 404s instead of existence oracles, keyed
+quote aliases that cannot be recomputed offline, agent/API-key
+scope default-deny, intake redaction of platform secrets before
+storage, CSRF origin checks, SSRF-blocked webhook hosts, atomic
+settlement with rollback, and a concurrency-safe agent hash chain.
+See [`docs/SECURITY.md`](docs/SECURITY.md) for the full list and the
+honest residual risks.
+
 ## Messy files, handled safely
 
 Real requests arrive as spreadsheets, PDFs, screenshots, and forwarded
@@ -196,11 +245,28 @@ emails. The **Upload file** page accepts all of them and:
 
 Everything runs on free tiers. No credit card, no paid services.
 
+## Architecture and version control
+
+```text
+Buyer / Dealer site ──┐
+                      ├── Cloudflare Worker API (/api/*) ── D1 database
+Owner dashboard ──────┘    sessions · blindness in SQL · ledger · audit
+```
+
+- One Worker codebase serves both sites (`wrangler.jsonc` and
+  `wrangler.owner.jsonc`); both share one D1 database that
+  bootstraps and migrates itself — no manual SQL.
+- Version **v1.2.1**. Source of truth is GitHub `main`:
+  `origin` → `https://github.com/vishalgwu/blind-rfq-award-desk.git`.
+  Cloudflare deploys from `main`, so the live sites update only
+  when a new version is committed and pushed — never by editing
+  the live site directly. Tag releases (`v1.2.1`) to mark versions.
+
 ## Run it yourself
 
 ```bash
 # Tests — backend, login, owner, security red-team, catalog, receipts,
-# quote types, trust, risk controls, and workspace (157 tests)
+# quote types, trust, risk controls, and workspace (162 tests)
 node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs tests/test_receipts.mjs tests/test_quote_types.mjs tests/test_trust.mjs tests/test_risk.mjs tests/test_workspace.mjs
 
 # Python core tests (22 tests)
@@ -320,12 +386,13 @@ had to be true), **Action** (what was built), and **Result** (proof).
   hop; queries-per-request is the figure that transfers to production.
 - **Verified and deployed live.** *Situation:* a marketplace selling
   correctness cannot ship untested. *Task:* prove the rules, then
-  put it in front of people at zero cost. *Action:* 157 Node tests
+  put it in front of people at zero cost. *Action:* 162 Node tests
   (backend, auth, owner, security red-team, catalog, receipts,
   quote types, trust, risk controls, workspace), 22 Python
   tests, and 52/52 evals; deployed two Cloudflare Workers sharing
   one self-bootstrapping D1 database on free tiers. *Result:* both
-  websites live, no paid services, no manual database setup.
+  websites live on free tiers, dropdown login for Buyer 1–3 /
+  Dealer A–E plus separate owner login, no manual database setup.
 
 ## For AI agents
 
@@ -350,7 +417,7 @@ Short map for an AI agent (or a new engineer) reading this repo:
   implement login/auth, invited-only visibility, rank feedback,
   intake, agents, owner, trust, risk controls or workspace; the
   Worker is the authoritative product surface.
-- **Run tests (all files, 157 Node tests):** `node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs tests/test_receipts.mjs tests/test_quote_types.mjs tests/test_trust.mjs tests/test_risk.mjs tests/test_workspace.mjs`,
+- **Run tests (all files, 162 Node tests):** `node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs tests/test_receipts.mjs tests/test_quote_types.mjs tests/test_trust.mjs tests/test_risk.mjs tests/test_workspace.mjs`,
   then `python3 -m unittest discover -s tests -p 'test_*.py'` and
   `node evals/run_evals.mjs`. All must pass before shipping.
 - **Deploy:** `npx wrangler deploy` (buyer/dealer site,
