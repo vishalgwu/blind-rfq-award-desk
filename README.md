@@ -212,49 +212,90 @@ This is a working product, not a finished company. Plainly:
 - The optional AI reader for messy files needs an API key set as a
   server secret; without it, the built-in reader handles every file.
 
-## Resume points — what was built
+## Resume points — what was built (STAR)
 
-Strong points from building this MVP, in plain words:
+Each point follows STAR: the **Situation** (problem), **Task** (what
+had to be true), **Action** (what was built), and **Result** (proof).
 
-- **Built a blind RFQ trading mechanism for AI hardware** — pinned-spec
-  requests, firm dealer quotes inside a 48-hour window, landed-cost
-  comparison, and a binding award; blindness is enforced in SQL, so a
-  dealer physically cannot receive a rival's quote rows.
-- **Made the award atomic and the money exact** — single-winner award
-  under concurrency (conditional insert + unique constraint), integer
-  cents everywhere, server-derived totals, double-entry ledger, and an
-  append-only audit log for every state change.
-- **Designed a settled-trade price mark** — published per lane
-  (GPU + asset type + condition), never averaged across lanes,
-  suppressed below three settled trades, with Sample trades excluded
-  from the real mark.
-- **Grounded the market data in cited real prices** — 38 public
-  observations (server asks, bare-card appraisals, rental medians)
-  stored with source and date, clearly separated from labelled
-  Sample requests and quotes.
-- **Built safe messy-file intake** — Excel/CSV, PDF (hardcoded
-  server-side reader), email, JSON, and screenshot text are scanned
-  before storage: PII and secrets redacted, prompt-injection flagged,
-  confidence scored, and anything below 95% routed to human review;
-  missing fields are never invented and intake never awards on its own.
-- **Added agent identity with an immutable action log** — every agent
-  gets a UID and scoped token, actions are hash-chained and
-  tamper-evident, and agents are forbidden from binding awards or
-  releasing settlement.
-- **Shipped real login and invited-only visibility** — email/password
-  accounts with salted PBKDF2 hashes and server sessions for
-  3 buyers and 5 dealers; identity comes from the session, never
-  client headers, and uninvited dealers see nothing about a request.
-- **Built a separate owner control room** — a second website for the
-  company owner (overview, money/fees, KYB approvals, ledger, audit,
-  policies, system health) that can oversee everything but cannot
-  bid, award, or move settlement.
-- **Verified it like a production system** — 101 Node tests
-  (backend, auth, owner, security red-team, catalog), 21 Python tests,
-  and 52/52 intake evals passing.
-- **Deployed it live on free cloud** — two Cloudflare Workers
-  (buyer/dealer site + owner dashboard) sharing one D1 database that
-  bootstraps its own schema and seed data; no paid services.
+- **Blind trading mechanism.** *Situation:* AI hardware worth hundreds
+  of thousands of dollars trades by phone and spreadsheet, so quotes
+  are secret, uneven, and impossible to compare. *Task:* dealers must
+  quote firm prices without ever seeing a rival's price. *Action:*
+  built pinned-spec RFQs with a 48-hour firm-quote window and
+  landed-cost comparison, with blindness enforced in SQL — a dealer
+  physically cannot receive a rival's quote rows. *Result:* 26 sample
+  requests and 88 blind quotes live across 3 buyers and 5 dealers,
+  with blindness covered by tests.
+- **Atomic award and exact money.** *Situation:* two clicks at the
+  same moment could award two winners on a near-million-dollar trade.
+  *Task:* exactly one binding winner, and money that always balances.
+  *Action:* conditional-insert award with a unique constraint,
+  integer cents everywhere, server-derived totals, a double-entry
+  ledger, and an append-only audit log. *Result:* double-award and
+  concurrency tests pass; the ledger reconciles and escrow equals
+  paid-but-unsettled totals.
+- **Trustworthy price mark.** *Situation:* nobody can say what an
+  H100 is worth, and averaging unlike prices creates a fake number.
+  *Task:* one reference price people can mark against. *Action:*
+  settled-trade mark published per lane (GPU + asset type +
+  condition), never averaged across lanes, suppressed below three
+  settled trades, Sample trades excluded. *Result:* no mark is shown
+  until real settled evidence exists in that lane.
+- **Real cited market data.** *Situation:* invented demo prices would
+  destroy trust in a pricing product. *Task:* every real price must
+  be checkable. *Action:* stored 38 public observations (server
+  asks, bare-card appraisals, rental medians) with source and date,
+  kept separate from clearly labelled Sample data. *Result:* Prices
+  page shows source + date for every real figure.
+- **Safe messy-file intake.** *Situation:* real flow arrives as
+  Excel, PDF, screenshots, and forwarded email — with private data
+  and sometimes hidden instructions inside. *Task:* read files fast
+  without leaking data or letting a file force a trade. *Action:*
+  PII/secret redaction before storage, prompt-injection flags,
+  hardcoded server-side PDF reader, confidence scoring, and human
+  review below 95%; missing fields are never invented. *Result:*
+  52/52 intake evals pass, including PII and injection cases.
+- **Agent identity and immutable log.** *Situation:* AI agents will
+  draft and check requests, but must never bind the company.
+  *Task:* every agent action attributable and tamper-evident.
+  *Action:* per-agent UID with scoped tokens and a hash-chained,
+  append-only action log; agents are forbidden from binding awards
+  or releasing settlement. *Result:* tampering is detected by chain
+  verification, and agent award attempts are rejected in tests.
+- **Real login and invited-only visibility.** *Situation:* a shared
+  view switcher lets anyone act as anyone. *Task:* each company sees
+  only its own data, and only invited dealers learn a request exists.
+  *Action:* email/password login with salted PBKDF2 hashes and
+  server sessions for 3 buyers and 5 dealers; identity comes from
+  the session, never client headers; uninvited dealers get no list,
+  inbox, notification, or detail. *Result:* header-spoofing and
+  cross-buyer tests are rejected; each login shows different data.
+- **Owner control room.** *Situation:* buyers and dealers have a
+  platform, but the company owner cannot see the whole business.
+  *Task:* full oversight without trading power. *Action:* built a
+  separate owner website (overview, money/fees, KYB approvals,
+  ledger, audit, policies, system health) that cannot bid, award,
+  or move settlement. *Result:* owner dashboard live as a second
+  site; buyer/dealer sessions are rejected from owner endpoints.
+- **Latency engineered, not hoped for.** *Situation:* the first
+  version made 1,151 database queries for one bootstrap request —
+  an N+1 pattern that dies at scale and on a network database.
+  *Task:* constant, small query counts per request. *Action:*
+  hardcoded parameterized SQL with bulk `IN (...)` reads, JOINs and
+  CTEs, indexes on hot paths, batched parallel reads, and ETag
+  caching only for public prices. *Result (local bench, see
+  [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)): bootstrap
+  1,151 → 8 queries/request (p50 209.3 → 16.6 ms local), RFQ list
+  152 → 5 queries (p50 16.1 → 5.0 ms local), activity 5 → 2 queries
+  (p50 11.4 → 1.3 ms local). Local numbers exclude the D1 network
+  hop; queries-per-request is the figure that transfers to production.
+- **Verified and deployed live.** *Situation:* a marketplace selling
+  correctness cannot ship untested. *Task:* prove the rules, then
+  put it in front of people at zero cost. *Action:* 101 Node tests
+  (backend, auth, owner, security red-team, catalog), 21 Python
+  tests, and 52/52 evals; deployed two Cloudflare Workers sharing
+  one self-bootstrapping D1 database on free tiers. *Result:* both
+  websites live, no paid services, no manual database setup.
 
 ## For AI agents
 
