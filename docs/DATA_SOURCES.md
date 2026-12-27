@@ -46,6 +46,40 @@ source does not distinguish on-demand/spot/reserved.
 
 Source: https://gpucompare.com/price-index
 
+
+### Cited top-up — accessed 2026-12-26 (26 more observations, 38 total)
+
+**FastGPU median asking prices, 8-GPU servers** (listings read
+2026-12-23; asks, not transaction prices):
+https://fastgpu.co/blog/buy-vs-rent-gpu-cluster-2027
+
+| Server | Condition | Median ask | Range | Listings |
+|---|---|---|---|---|
+| 8× B300 | New | $535,000 | $475,000–$613,000 | 11 |
+| 8× B200 | New | $475,000 | $444,000–$500,000 | 11 |
+| 8× H200 | New | $351,000 | $332,000–$362,000 | 5 |
+| 8× RTX PRO 6000 | New | $176,400 | $124,000–$190,800 | 7 |
+| 8× A100 80GB | Used | $68,750 | $67,500–$70,000 | 2 |
+
+**gpucompare.com rental market medians** (USD/GPU-hour, checked
+2026-12-27 01:35 UTC; rental list prices, not hardware values):
+https://gpucompare.com/cheapest-gpu-cloud — MI300X $3.65 (6 providers),
+L40S $1.67 (19), RTX 4090 $0.69 (3), RTX 5090 $1.15 (3), GH200 $2.52 (5),
+A100 80GB PCIe $4.78 (3), RTX PRO 6000 Blackwell $4.50 (7), A40 $1.86 (3),
+L4 $1.02 (8), T4 $1.05 (3).
+
+**American Compute latest appraisal figures** (accessed 2026-12-26;
+ballpark/reference, not live quotes): https://www.amcompute.com/appraisals
+— used bare cards: H100 NVL $21,000–$23,000, H100 PCIe $16,000–$24,000,
+H100 SXM $10,000–$14,000, L40S PCIe $5,500–$6,800, L4 PCIe $2,100–$2,400,
+A100 SXM4 80GB $4,700–$5,400, A100 PCIe 40GB $4,200–$5,000,
+AMD MI210 $4,000–$4,300, A40 PCIe $3,700–$3,900; GB300 NVL72 rack
+$8M–$8.6M ballpark; RTX PRO 6000 new 8-GPU server $100,000–$150,000.
+
+Production databases bootstrapped before this top-up receive the same
+rows via an idempotent INSERT OR IGNORE on worker cold start
+(`CITED_TOPUP_SQL` in `src/worker.js`); no reset is required.
+
 ## Hardware specifications — vendor pages
 
 Accessed 2026-12-26. Used in the asset catalog validation

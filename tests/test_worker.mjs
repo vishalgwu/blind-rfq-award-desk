@@ -106,7 +106,7 @@ test("health + bootstrap: seeded sample, cited data, role filtering", async () =
   assert.equal(health.status, 200);
   assert.equal(health.body.db, true);
   assert.equal(health.body.counts.participants, 4);
-  assert.equal(health.body.counts.market_observations, 12);
+  assert.equal(health.body.counts.market_observations, 38);
   assert.equal(health.body.reconciliation.ok, true);
 
   const boot = await call(env, "GET", "/api/bootstrap", buyer);
@@ -123,7 +123,7 @@ test("health + bootstrap: seeded sample, cited data, role filtering", async () =
   assert.equal(a.compliant, false);
   assert.equal(a.reasons.length, 2); // lead time + warranty
   assert.equal(detail.quotes[0].landed_total_cents, 85200000);
-  assert.equal(boot.body.market.observations.length, 12);
+  assert.equal(boot.body.market.observations.length, 38);
   assert.ok(boot.body.market.observations.every(
     (o) => o.label === "Real public data" && o.source && o.observed_date));
   assert.deepEqual(boot.body.market.settledMark.n, 0);
@@ -306,7 +306,7 @@ test("settlement chain, illegal jump, settled mark n=1, reset", async () => {
     "mark suppressed below n=3");
   assert.equal(mkt.body.settledMark.suppressed, true);
   assert.equal(mkt.body.settledMark.confidence, "low");
-  assert.equal(mkt.body.observations.length, 12); // cited kept separate
+  assert.equal(mkt.body.observations.length, 38); // cited kept separate
 
   const ledger = await call(env, "GET", "/api/ledger/balances", buyer);
   // Everything settles to zero except the 1% platform fee receivable
@@ -335,7 +335,7 @@ test("settlement chain, illegal jump, settled mark n=1, reset", async () => {
   assert.ok(after.body.quotes.every((q) => q.status === "submitted"));
   const mkt2 = await call(env, "GET", "/api/market");
   assert.equal(mkt2.body.settledMark.n, 0);
-  assert.equal(mkt2.body.observations.length, 12); // cited survive reset
+  assert.equal(mkt2.body.observations.length, 38); // cited survive reset
 });
 
 test("cancel after payment refunds escrow; books stay balanced", async () => {
