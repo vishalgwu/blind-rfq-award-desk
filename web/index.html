@@ -6,162 +6,618 @@
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
+  /* Base layout tokens; authoritative color tokens are the owner palette
+     in the final layer at the end of this stylesheet. */
   :root{
-    --bg:#0b1220; --panel:#111a2e; --panel2:#16223c; --line:#24345a;
-    --text:#e8eefc; --muted:#9db0d6; --accent:#4f8cff; --accent2:#22c7a9;
-    --warn:#ffb454; --bad:#ff6b7a; --good:#3ddc97; --radius:14px;
+    --bg:#F9F7F6; --surface:#FDFDFC; --surface-2:#F9F7F6; --line:rgba(115,115,115,.35); --line-2:rgba(115,115,115,.45);
+    --text:#262626; --muted:#737373; --faint:#737373;
+    --accent:#FF4801; --accent-hover:#C82800; --accent-soft:#F9F7F6;
+    --teal:#BF4C14; --good:#BF4C14; --good-soft:rgba(255,150,80,.16);
+    --warn:#BF4C14; --warn-soft:rgba(255,150,80,.18); --bad:#C82800; --bad-soft:rgba(200,40,0,.08);
+    --info:#FF4801; --info-soft:#F9F7F6;
+    --sidebar:#262626; --sidebar-2:#262626; --sidebar-text:#F9F7F6; --sidebar-muted:#737373;
+    --radius:5px; --shadow:0 1px 2px rgba(38,38,38,.06),0 1px 3px rgba(38,38,38,.05);
+    --font:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
   }
   *{box-sizing:border-box}
-  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
-    background:linear-gradient(180deg,#0b1220 0%,#0d1730 60%,#0b1220 100%);color:var(--text);line-height:1.5}
-  a{color:var(--accent)}
-  .wrap{max-width:1080px;margin:0 auto;padding:20px 16px 64px}
-  header.top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px 0 6px}
-  .brand{font-weight:800;font-size:20px;letter-spacing:.2px}
-  .brand span{color:var(--accent2)}
-  .tag{color:var(--muted);font-size:13px}
-  h1{font-size:30px;line-height:1.2;margin:22px 0 8px}
-  h2{font-size:20px;margin:26px 0 10px}
-  h3{font-size:16px;margin:18px 0 8px}
-  p.lead{color:var(--muted);max-width:760px;margin:0 0 18px}
-  .roles{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin:18px 0}
-  .role{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
-    padding:18px;cursor:pointer;text-align:left;color:var(--text);width:100%}
-  .role:hover{border-color:var(--accent)}
-  .role.active{border-color:var(--accent2);background:var(--panel2)}
-  .role b{font-size:17px;display:block;margin-bottom:6px}
-  .role small{color:var(--muted);font-size:13px}
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin:14px 0}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
-  .kv{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
-  .kv small{display:block;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.6px}
-  .kv b{font-size:16px}
-  table{width:100%;border-collapse:collapse;font-size:14px}
-  th,td{padding:10px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
-  th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.6px}
-  .badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700}
-  .b-good{background:rgba(61,220,151,.15);color:var(--good)}
-  .b-bad{background:rgba(255,107,122,.15);color:var(--bad)}
-  .b-warn{background:rgba(255,180,84,.15);color:var(--warn)}
-  .b-info{background:rgba(79,140,255,.16);color:var(--accent)}
-  .b-demo{background:rgba(255,180,84,.15);color:var(--warn)}
-  .b-real{background:rgba(34,199,169,.16);color:var(--accent2)}
-  button.btn{background:var(--accent);color:#fff;border:0;border-radius:10px;padding:10px 16px;
-    font-weight:700;cursor:pointer;font-size:14px}
-  button.btn:hover{filter:brightness(1.1)}
-  button.btn.secondary{background:transparent;border:1px solid var(--line);color:var(--text)}
+  html{font-size:15px}
+  body{margin:0;font-family:var(--font);background:var(--bg);color:var(--text);
+    line-height:1.5;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  /* ---- app shell ---- */
+  .shell{display:flex;min-height:100vh}
+  aside.side{width:232px;flex:0 0 232px;background:linear-gradient(180deg,var(--sidebar),#262626);
+    color:var(--sidebar-text);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;z-index:50}
+  .side .brand{display:flex;gap:10px;align-items:center;padding:16px 18px 14px;color:#FDFDFC;
+    font-weight:700;font-size:15px;letter-spacing:.1px;border-bottom:1px solid rgba(253,253,252,.08)}
+  .brand:hover{text-decoration:none}
+  .brand .mark{width:28px;height:28px;border-radius:7px;background:linear-gradient(135deg,#FF5A14,#BF4C14);
+    display:inline-flex;align-items:center;justify-content:center;font-size:14px;font-weight:800;color:#FDFDFC;flex:0 0 28px}
+  .brand small{display:block;font-size:11px;font-weight:500;color:var(--sidebar-muted);letter-spacing:.4px;text-transform:uppercase}
+  nav.side-nav{padding:12px 10px;flex:1;overflow-y:auto}
+  .nav-section{font-size:11px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;
+    color:var(--sidebar-muted);padding:14px 10px 6px}
+  .nav-section:first-child{padding-top:2px}
+  nav.side-nav a{display:flex;align-items:center;gap:10px;color:var(--sidebar-text);
+    padding:8px 10px;border-radius:6px;font-size:14px;font-weight:500;margin:1px 0}
+  nav.side-nav a:hover{background:var(--sidebar-2);color:#FDFDFC;text-decoration:none}
+  nav.side-nav a.active{background:var(--accent);color:#FDFDFC}
+  nav.side-nav a .ic{width:16px;text-align:center;font-size:13px;opacity:.85;flex:0 0 16px}
+  .side-foot{padding:14px;border-top:1px solid rgba(253,253,252,.08)}
+  .side-foot .env{font-size:12px;color:var(--sidebar-muted);margin-bottom:10px;display:flex;gap:7px;align-items:center}
+  .main{flex:1;min-width:0;display:flex;flex-direction:column}
+  header.topbar{position:sticky;top:0;z-index:40;background:rgba(253,253,252,.94);backdrop-filter:blur(8px);
+    border-bottom:1px solid var(--line);display:flex;align-items:center;gap:14px;
+    padding:10px 24px;justify-content:space-between;flex-wrap:wrap}
+  .crumbs{font-size:13px;color:var(--muted);display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+  .crumbs b{color:var(--text);font-weight:600}
+  .crumbs .sep{color:var(--faint)}
+  .topright{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--faint);display:inline-block;flex:0 0 8px}
+  .dot.ok{background:var(--good)} .dot.bad{background:var(--bad)}
+  .apistat{font-size:12.5px;color:var(--muted);display:flex;gap:6px;align-items:center;
+    border:1px solid var(--line);border-radius:999px;padding:4px 11px;background:var(--surface)}
+  .account{display:flex;gap:8px;align-items:center}
+  .account .avatar{width:30px;height:30px;border-radius:50%;background:var(--accent-soft);
+    color:var(--accent);font-weight:700;font-size:13px;display:inline-flex;align-items:center;justify-content:center}
+  .rolesel{width:auto;padding:7px 9px;font-weight:600;font-size:13.5px}
+  .content{max-width:1340px;width:100%;margin:0 auto;padding:8px 24px 56px}
+  /* ---- type & surfaces ---- */
+  h1{font-size:24px;font-weight:700;letter-spacing:-.2px;line-height:1.25;margin:22px 0 6px}
+  h2{font-size:17px;font-weight:650;margin:24px 0 10px}
+  h3{font-size:15px;font-weight:650;margin:16px 0 8px}
+  p.lead{color:var(--muted);max-width:820px;margin:0 0 18px;font-size:14.5px}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+    box-shadow:var(--shadow);padding:18px;margin:14px 0}
+  .card>h3:first-child{margin-top:0}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+  .kv{background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:10px 12px}
+  .kv small{display:block;color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.6px}
+  .kv b{font-size:15px;font-weight:650}
+  /* ---- tables ---- */
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  th,td{padding:6px 9px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+  thead th{color:var(--muted);font-weight:600;font-size:11.5px;text-transform:uppercase;
+    letter-spacing:.6px;background:var(--surface-2);border-bottom:1px solid var(--line-2);white-space:nowrap}
+  tbody tr:hover{background:#F9F7F6}
+  tbody tr:last-child td{border-bottom:0}
+  /* ---- pills & buttons ---- */
+  .badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:650;
+    white-space:nowrap;border:1px solid transparent}
+  .b-good{background:var(--good-soft);color:var(--good);border-color:#FF9650}
+  .b-bad{background:var(--bad-soft);color:var(--bad);border-color:rgba(200,40,0,.35)}
+  .b-warn{background:var(--warn-soft);color:var(--warn);border-color:#FF9650}
+  .b-info{background:var(--info-soft);color:var(--info);border-color:rgba(115,115,115,.4)}
+  .b-sample{background:var(--warn-soft);color:var(--warn);border-color:#FF9650}
+  .b-real{background:rgba(255,150,80,.16);color:var(--teal);border-color:#FF9650}
+  button.btn,a.btn{background:var(--accent);color:#FDFDFC;border:1px solid var(--accent);border-radius:6px;
+    padding:8px 15px;font-weight:600;cursor:pointer;font-size:13.5px;text-decoration:none;
+    display:inline-block;font-family:var(--font);line-height:1.35}
+  button.btn:hover,a.btn:hover{background:var(--accent-hover);text-decoration:none}
+  button.btn.secondary,a.btn.secondary{background:var(--surface);border-color:var(--line-2);color:var(--text)}
+  button.btn.secondary:hover,a.btn.secondary:hover{background:var(--surface-2)}
+  button.btn.small{padding:6px 12px;font-size:13px}
   button.btn:disabled{opacity:.45;cursor:not-allowed}
+  .side-foot button.btn.secondary{background:transparent;border-color:rgba(253,253,252,.25);color:var(--sidebar-text);width:100%}
+  .side-foot button.btn.secondary:hover{background:var(--sidebar-2);color:#FDFDFC}
   .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+  .spread{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
   .muted{color:var(--muted);font-size:13px}
-  .steps{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
-  .step{padding:6px 11px;border-radius:999px;border:1px solid var(--line);font-size:13px;color:var(--muted)}
-  .step.done{border-color:var(--accent2);color:var(--accent2)}
-  .step.now{border-color:var(--accent);color:#fff;background:rgba(79,140,255,.18);font-weight:700}
+  /* ---- settlement stepper ---- */
+  .steps{display:flex;flex-wrap:wrap;gap:0;margin:14px 0;align-items:center}
+  .step{padding:6px 12px;border:1px solid var(--line-2);font-size:12.5px;color:var(--muted);
+    background:var(--surface);margin-left:-1px}
+  .step:first-child{border-radius:6px 0 0 6px;margin-left:0}
+  .step:last-child{border-radius:0 6px 6px 0}
+  .step.done{border-color:#FF9650;color:var(--good);background:var(--good-soft)}
+  .step.now{border-color:var(--accent);color:#FDFDFC;background:var(--accent);font-weight:700;position:relative;z-index:1}
   ul.timeline{list-style:none;margin:0;padding:0}
-  ul.timeline li{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+  ul.timeline li{padding:8px 0;border-bottom:1px solid var(--line);font-size:13.5px}
   ul.timeline li:last-child{border-bottom:0}
   .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:22px;max-width:92vw;
-    background:#1b2a4a;border:1px solid var(--accent);color:var(--text);border-radius:12px;
-    padding:12px 16px;font-size:14px;display:none;z-index:50;box-shadow:0 10px 40px rgba(0,0,0,.5)}
-  .toast.err{border-color:var(--bad)}
-  label{font-size:13px;color:var(--muted);display:block;margin-bottom:4px}
-  input,select{background:var(--panel2);border:1px solid var(--line);color:var(--text);
-    border-radius:9px;padding:9px 11px;font-size:14px;width:100%}
-  .formgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:12px 0}
-  .tabs{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
-  .tab{background:transparent;border:1px solid var(--line);color:var(--text);border-radius:999px;
-    padding:7px 14px;cursor:pointer;font-size:14px}
-  .tab.active{border-color:var(--accent2);color:var(--accent2);font-weight:700}
-  footer{color:var(--muted);font-size:13px;margin-top:36px;border-top:1px solid var(--line);padding-top:16px}
-  .hidden{display:none}
-  .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:16px 0}
-  .metric{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px}
-  .metric b{font-size:22px;display:block}
-  .metric small{color:var(--muted)}
-  .bar-row{display:grid;grid-template-columns:190px 1fr 110px;gap:10px;align-items:center;margin:8px 0;font-size:13px}
-  .bar-track{background:var(--panel2);border-radius:8px;height:20px;overflow:hidden}
-  .bar-fill{height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));border-radius:8px}
-  .bar-fill.demo{background:linear-gradient(90deg,var(--warn),#ff8a5c)}
-  ol.guide{margin:8px 0;padding-left:22px;color:var(--muted)}
+    background:#262626;border:1px solid #262626;color:#FDFDFC;border-radius:8px;
+    padding:12px 16px;font-size:13.5px;display:none;z-index:90;box-shadow:0 12px 32px rgba(38,38,38,.28)}
+  .toast.err{background:#C82800;border-color:#C82800}
+  /* ---- forms ---- */
+  label{font-size:13px;font-weight:550;color:var(--text);display:block;margin-bottom:5px}
+  input,select{background:var(--surface);border:1px solid var(--line-2);color:var(--text);
+    border-radius:6px;padding:8px 10px;font-size:14px;width:100%;font-family:var(--font)}
+  input:hover,select:hover{border-color:var(--faint)}
+  input:focus,select:focus{outline:2px solid rgba(255,72,1,.35);outline-offset:0;border-color:var(--accent)}
+  button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .formgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:14px;margin:12px 0}
+  .field-err{color:var(--bad);font-size:12px;margin-top:4px;display:none}
+  .toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:0 0 12px}
+  .toolbar .grow{flex:1;min-width:200px}
+  .toolbar select{width:auto;min-width:140px}
+  footer{color:var(--muted);font-size:12.5px;margin-top:34px;border-top:1px solid var(--line);padding-top:16px}
+  /* ---- KPI cards ---- */
+  .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:18px 0}
+  .metric{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+    box-shadow:var(--shadow);padding:15px 16px}
+  .metric .klabel{font-size:11.5px;font-weight:650;text-transform:uppercase;letter-spacing:.7px;color:var(--muted)}
+  .metric b{font-size:26px;font-weight:700;letter-spacing:-.4px;display:block;margin:3px 0 2px}
+  .metric small{color:var(--muted);font-size:12.5px}
+  .metric svg{display:block;margin-top:8px}
+  .bar-row{display:grid;grid-template-columns:210px 1fr 110px;gap:12px;align-items:center;margin:9px 0;font-size:13px}
+  .bar-track{background:rgba(115,115,115,.18);border-radius:4px;height:18px;overflow:hidden}
+  .bar-fill{height:100%;background:linear-gradient(90deg,var(--accent),var(--teal));border-radius:4px}
+  .bar-fill.sample{background:linear-gradient(90deg,#FF7038,#FF7038)}
+  ol.guide{margin:8px 0;padding-left:22px;color:var(--muted);font-size:14px}
   ol.guide b{color:var(--text)}
-  @media(max-width:640px){.bar-row{grid-template-columns:120px 1fr 84px}}
-  @media(max-width:640px){h1{font-size:24px} th,td{padding:8px 5px;font-size:13px}}
+  .banner{background:var(--bad-soft);border:1px solid rgba(200,40,0,.35);border-radius:var(--radius);
+    padding:13px 16px;margin:16px 0;font-size:13.5px}
+  .banner b{color:var(--bad)}
+  .loading{color:var(--muted);padding:44px 0;text-align:center;font-size:14px}
+  .empty{color:var(--muted);padding:22px 0;text-align:center;font-size:13.5px}
+  .how{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:14px 0}
+  .how .stepcard{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+    box-shadow:var(--shadow);padding:15px}
+  .how .n{display:inline-flex;width:24px;height:24px;border-radius:6px;background:var(--accent-soft);
+    color:var(--accent);font-weight:750;align-items:center;justify-content:center;font-size:13px;margin-bottom:9px}
+  .how b{display:block;margin-bottom:4px;font-size:14px}
+  .how small{color:var(--muted);font-size:13px}
+  .modal-back{position:fixed;inset:0;background:rgba(38,38,38,.55);z-index:80;display:none;
+    align-items:center;justify-content:center;padding:16px}
+  .modal-back.open{display:flex}
+  .modal{background:var(--surface);border:1px solid var(--line);border-radius:10px;max-width:540px;
+    width:100%;padding:22px;box-shadow:0 24px 64px rgba(38,38,38,.3)}
+  .modal h3{margin-top:0;font-size:17px}
+  .check{display:flex;gap:10px;align-items:flex-start;background:var(--surface-2);border:1px solid var(--line);
+    border-radius:6px;padding:12px;margin:14px 0;cursor:pointer}
+  .check input{width:auto;margin-top:3px}
+  .check span{font-size:14px;color:var(--text)}
+  .mono{font-family:var(--mono);font-size:12.5px}
+
+  /* ---- intake ---- */
+  textarea{background:var(--surface);border:1px solid var(--line-2);color:var(--text);
+    border-radius:6px;padding:9px 11px;font-size:13.5px;width:100%;font-family:var(--mono);resize:vertical}
+  textarea:focus{outline:2px solid rgba(255,72,1,.35);border-color:var(--accent)}
+  .dropzone{border:2px dashed var(--line-2);border-radius:var(--radius);background:var(--surface-2);
+    padding:26px 18px;text-align:center;display:flex;flex-direction:column;gap:8px;align-items:center;cursor:pointer}
+  .dropzone:hover,.dropzone:focus-visible{border-color:var(--accent);outline:none}
+  .dropzone.over{border-color:var(--accent);background:var(--accent-soft)}
+  .queue-item{border:1px solid var(--line);border-radius:var(--radius);padding:14px;margin:12px 0;background:var(--surface)}
+  .thumb{width:54px;height:54px;object-fit:cover;border-radius:6px;border:1px solid var(--line)}
+  .progress{height:8px;background:rgba(115,115,115,.18);border-radius:4px;overflow:hidden;margin:8px 0}
+  .progress>div{height:100%;background:linear-gradient(90deg,var(--accent),var(--teal));transition:width .2s}
+  .guard-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:12px 0}
+  .guard-list{margin:6px 0 0;padding-left:18px;font-size:12.5px;color:var(--muted)}
+  .field-missing input,.field-missing select{border-color:var(--warn);background:var(--warn-soft)}
+  pre.preview{background:#262626;color:#F9F7F6;border-radius:var(--radius);padding:14px;
+    font-family:var(--mono);font-size:12.5px;white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto}
+
+  /* ---- trading desk (oil/gas/bond precedents, docs/private/TRADING_UI_RESEARCH.md) ---- */
+  .mstrip{display:flex;gap:0;overflow-x:auto;background:#262626;color:#F9F7F6;
+    border-bottom:1px solid #262626;font-size:12.5px;white-space:nowrap}
+  .mstrip .cell{padding:7px 14px;border-right:1px solid rgba(253,253,252,.09);min-width:max-content}
+  .mstrip .cell small{display:block;color:#737373;font-size:10.5px;font-weight:700;
+    letter-spacing:.7px;text-transform:uppercase}
+  .mstrip .cell b{font-size:14px;font-variant-numeric:tabular-nums}
+  .mstrip .lane{color:#FF9650;font-size:10.5px;font-weight:700;letter-spacing:.5px}
+  .mstrip .clock{margin-left:auto;color:#FF7038;font-family:var(--mono);align-self:center;padding:0 14px}
+  td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+  .blotter td{padding:6px 9px}
+  .blotter tbody tr{cursor:default}
+  .countdown{font-family:var(--mono);font-size:12.5px}
+  .countdown.urgent{color:var(--bad);font-weight:700}
+  .countdown.closed{color:var(--faint)}
+  .b-firm{background:#262626;color:#FDFDFC;border-color:#262626}
+  .b-ind{background:#F9F7F6;color:var(--muted);border-color:var(--line-2)}
+  .b-settled{background:var(--good);color:#FDFDFC;border-color:var(--good)}
+  .ladder-bar{height:8px;background:rgba(115,115,115,.18);border-radius:3px;min-width:90px;overflow:hidden}
+  .ladder-bar>div{height:100%;background:linear-gradient(90deg,var(--accent),var(--teal))}
+  .ladder-bar>div.noncomp{background:repeating-linear-gradient(45deg,rgba(200,40,0,.45),rgba(200,40,0,.45) 5px,rgba(200,40,0,.14) 5px,rgba(200,40,0,.14) 10px)}
+  .tape td{font-size:12.5px;padding:5px 9px}
+  .tape .when{font-family:var(--mono);color:var(--muted);white-space:nowrap}
+  .desk-grid{display:grid;grid-template-columns:1.6fr 1fr;gap:14px;align-items:start}
+  @media(max-width:1000px){.desk-grid{grid-template-columns:1fr}}
+  .cmdk-btn{font-family:var(--mono);font-size:12.5px}
+  .palette{position:fixed;inset:0;background:rgba(38,38,38,.6);z-index:95;display:none;
+    align-items:flex-start;justify-content:center;padding:10vh 16px 16px}
+  .palette.open{display:flex}
+  .palette-box{background:#262626;color:#F9F7F6;border:1px solid #262626;border-radius:8px;
+    width:min(560px,94vw);box-shadow:0 24px 64px rgba(38,38,38,.45);overflow:hidden}
+  .palette-box input{background:#262626;border:0;border-bottom:1px solid #262626;color:#FDFDFC;
+    font-family:var(--mono);font-size:15px;padding:14px 16px;border-radius:0}
+  .palette-box input:focus{outline:none}
+  .palette-list{max-height:46vh;overflow:auto}
+  .palette-list button{display:flex;justify-content:space-between;width:100%;background:none;
+    border:0;color:#F9F7F6;padding:10px 16px;font-size:13.5px;cursor:pointer;text-align:left}
+  .palette-list button.sel,.palette-list button:hover{background:#262626;color:#FDFDFC}
+  .palette-list .code{font-family:var(--mono);color:#FF7038;font-size:12px}
+  /* ---- responsive: sidebar collapses to top strip ---- */
+  @media(max-width:860px){
+    .shell{flex-direction:column}
+    aside.side{width:100%;flex:none;height:auto;position:static}
+    nav.side-nav{display:flex;flex-wrap:wrap;gap:2px;padding:8px 10px}
+    .nav-section{display:none}
+    nav.side-nav a{padding:7px 10px}
+    .side-foot{display:flex;gap:12px;align-items:center}
+    .side-foot .env{margin:0}
+    .side-foot button.btn.secondary{width:auto}
+    .content{padding:4px 16px 48px}
+    header.topbar{padding:10px 16px}
+    .bar-row{grid-template-columns:120px 1fr 84px}
+    h1{font-size:21px} th,td{padding:8px 6px;font-size:12.5px}
+  }
+
+  /* ==================================================================
+     TERMINAL visual system (explicit user request 2026-12-26), recolored
+     to the owner palette in the final layer below. Dense monospace
+     tabular grids, thin borders, square corners, function codes.
+     Data honesty unchanged: no fake ticks, book, or candles; indicative
+     labelled; settled mark suppressed below n=3.
+     ================================================================== */
+  :root{
+    --bg:#262626; --surface:#262626; --surface-2:#262626; --line:#262626; --line-2:#737373;
+    --text:#F9F7F6; --muted:#737373; --faint:#737373;
+    --accent:#FF4801; --accent-hover:#FF7038; --accent-soft:rgba(255,150,80,.14);
+    
+    --teal:#FF4801; --good:#FF4801; --good-soft:rgba(255,150,80,.16);
+    --warn:#FF7038; --warn-soft:rgba(255,150,80,.16); --bad:#C82800; --bad-soft:rgba(200,40,0,.10);
+    --info:#FF4801; --info-soft:rgba(255,150,80,.14);
+    --sidebar:#262626; --sidebar-2:#262626; --sidebar-text:#F9F7F6; --sidebar-muted:#737373;
+    --radius:0px; --shadow:none;
+    --font:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+    --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  html{font-size:14px}
+  body{background:#262626;color:var(--text);line-height:1.45}
+  ::selection{background:var(--c-primary);color:#262626}
+  a{color:var(--c-deep)}
+  a:hover{color:#FF9650;text-decoration:underline}
+  aside.side{background:#262626;border-right:1px solid var(--line-2);width:216px;flex-basis:216px}
+  .side .brand{color:var(--c-primary);text-transform:uppercase;letter-spacing:.6px;font-size:13px;
+    border-bottom:2px solid var(--c-primary);padding:12px 14px}
+  .brand .mark{background:var(--c-primary);color:#262626;border-radius:0;font-family:var(--mono)}
+  .brand small{color:var(--muted)}
+  nav.side-nav{padding:6px 0}
+  .nav-section{color:var(--c-burnt);font-size:10.5px;padding:12px 14px 4px}
+  nav.side-nav a{border-radius:0;padding:6px 14px;font-size:13px;border-left:3px solid transparent}
+  nav.side-nav a:hover{background:#262626;color:#FDFDFC}
+  nav.side-nav a.active{background:rgba(255,150,80,.16);color:var(--c-primary);border-left-color:var(--c-primary);font-weight:700}
+  nav.side-nav a .ic{color:var(--c-deep);font-size:11px}
+  nav.side-nav a .fcode{margin-left:auto;color:var(--c-burnt);font-size:10.5px;letter-spacing:.5px}
+  .side-foot{border-top:1px solid var(--line-2)}
+  header.topbar{background:#262626;border-bottom:1px solid var(--line-2);padding:6px 14px;gap:10px}
+  .crumbs{color:var(--muted);font-size:12.5px;text-transform:uppercase;letter-spacing:.4px}
+  .crumbs b{color:var(--c-primary)}
+  .cmdline{display:flex;align-items:center;gap:0;flex:1;min-width:220px;max-width:560px;
+    border:1px solid var(--c-primary);background:#262626}
+  .cmdline .prompt{color:#262626;background:var(--c-primary);font-weight:800;padding:7px 8px;font-size:12px;white-space:nowrap}
+  .cmdline input{border:0;background:transparent;color:#FDFDFC;text-transform:uppercase;
+    font-family:var(--mono);font-size:13px;padding:7px 9px;width:100%}
+  .cmdline input::placeholder{color:#737373;text-transform:none}
+  .cmdline input:focus{outline:none;box-shadow:inset 0 0 0 1px var(--c-deep)}
+  .cmdline .go{color:var(--c-primary);font-weight:800;padding:0 9px;font-size:12px;white-space:nowrap}
+  .apistat{border-radius:0;background:#262626;border-color:var(--line-2);color:var(--muted);
+    text-transform:uppercase;font-size:11px;letter-spacing:.5px}
+  .account .avatar{border-radius:0;background:rgba(255,150,80,.16);color:var(--c-primary);border:1px solid var(--c-primary)}
+  .content{max-width:none;padding:4px 14px 44px}
+  h1{color:#FDFDFC;font-size:19px;text-transform:uppercase;letter-spacing:.4px;margin:14px 0 4px}
+  h1::before{content:"▸ ";color:var(--c-primary)}
+  h2{color:var(--c-primary);font-size:14px;text-transform:uppercase;letter-spacing:.6px}
+  h3{color:var(--c-burnt);font-size:13px;text-transform:uppercase;letter-spacing:.5px}
+  p.lead{color:var(--muted);font-size:13px;max-width:980px}
+  .card{background:var(--surface);border:1px solid var(--line-2);border-radius:0;box-shadow:none;
+    padding:12px 14px;margin:10px 0}
+  .card>h3:first-child{border-bottom:1px solid var(--line);padding-bottom:7px;margin:-2px 0 10px}
+  .kv{background:#262626;border:1px solid var(--line);border-radius:0;padding:8px 10px}
+  .kv small{color:var(--c-burnt);font-size:10.5px}
+  .kv b{color:#FDFDFC;font-size:14px}
+  table{font-size:12.5px}
+  th,td{padding:5px 8px;border-bottom:1px solid #262626}
+  thead th{background:#262626;color:var(--c-burnt);font-size:10.5px;border-bottom:1px solid var(--c-primary)}
+  tbody tr:hover{background:#262626}
+  td.num,th.num{color:#FDFDFC}
+  .badge{border-radius:0;padding:1px 6px;font-size:10.5px;text-transform:uppercase;letter-spacing:.4px}
+  .b-good{background:var(--good-soft);color:var(--good);border-color:#BF4C14}
+  .b-bad{background:var(--bad-soft);color:var(--bad);border-color:#C82800}
+  .b-warn,.b-sample{background:var(--warn-soft);color:var(--warn);border-color:#BF4C14}
+  .b-info{background:var(--info-soft);color:var(--c-deep);border-color:#BF4C14}
+  .b-real{background:rgba(255,150,80,.14);color:var(--c-deep);border-color:#BF4C14}
+  .b-firm{background:var(--good);color:#262626;border-color:var(--good)}
+  .b-ind{background:#262626;color:var(--muted);border-color:var(--line-2)}
+  .b-settled{background:#FDFDFC;color:#262626;border-color:#FDFDFC}
+  button.btn,a.btn{background:var(--c-primary);color:#262626;border:1px solid var(--c-primary);border-radius:0;
+    padding:7px 13px;font-weight:800;text-transform:uppercase;font-size:12px;letter-spacing:.4px}
+  button.btn:hover,a.btn:hover{background:var(--c-burnt)}
+  button.btn.secondary,a.btn.secondary{background:#262626;border-color:var(--line-2);color:var(--c-deep)}
+  button.btn.secondary:hover,a.btn.secondary:hover{background:#262626;color:#FF9650}
+  .side-foot button.btn.secondary{color:var(--muted)}
+  .steps .step{border-radius:0!important;background:#262626;border-color:var(--line-2);color:var(--muted);font-size:11.5px;text-transform:uppercase}
+  .step.done{background:var(--good-soft);color:var(--good);border-color:#BF4C14}
+  .step.now{background:var(--c-primary);color:#262626;border-color:var(--c-primary)}
+  ul.timeline li{border-bottom-color:#262626}
+  .toast{background:#262626;border:1px solid var(--c-primary);color:#FDFDFC;border-radius:0}
+  .toast.err{background:rgba(200,40,0,.10);border-color:var(--bad)}
+  label{color:var(--c-burnt);font-size:11.5px;text-transform:uppercase;letter-spacing:.4px}
+  input,select,textarea{background:#262626;border:1px solid var(--line-2);color:#FDFDFC;border-radius:0;
+    font-family:var(--mono);font-size:13px}
+  input:hover,select:hover{border-color:#737373}
+  input:focus,select:focus,textarea:focus{outline:1px solid var(--c-deep);outline-offset:0;border-color:var(--c-deep)}
+  button:focus-visible,a:focus-visible{outline:2px solid var(--c-deep);outline-offset:1px}
+  footer{border-top:1px solid var(--line-2);color:var(--faint);font-size:11.5px}
+  .metrics{gap:8px;margin:12px 0}
+  .metric{background:#262626;border:1px solid var(--line-2);border-top:2px solid var(--c-primary);
+    border-radius:0;box-shadow:none;padding:10px 12px}
+  .metric .klabel{color:var(--c-burnt);font-size:10.5px}
+  .metric b{color:#FDFDFC;font-size:22px}
+  .metric small{color:var(--muted)}
+  .bar-track,.ladder-bar,.progress{background:#262626;border-radius:0}
+  .bar-fill,.ladder-bar>div,.progress>div{background:var(--c-primary);border-radius:0}
+  .bar-fill.sample{background:var(--c-deep)}
+  .ladder-bar>div.noncomp{background:repeating-linear-gradient(45deg,#C82800,#C82800 5px,rgba(200,40,0,.10) 5px,rgba(200,40,0,.10) 10px)}
+  .banner{background:var(--bad-soft);border:1px solid var(--bad);border-radius:0}
+  .how{gap:8px}
+  .how .stepcard{background:#262626;border:1px solid var(--line-2);border-radius:0;box-shadow:none}
+  .how .n{background:var(--c-primary);color:#262626;border-radius:0}
+  .how small{color:var(--muted)}
+  .modal-back{background:rgba(38,38,38,.78)}
+  .modal{background:#262626;border:1px solid var(--c-primary);border-radius:0;box-shadow:none}
+  .check{background:#262626;border-color:var(--line-2);border-radius:0}
+  .check span{color:var(--text)}
+  .dropzone{border:1px dashed var(--c-primary);border-radius:0;background:#262626}
+  .dropzone:hover,.dropzone:focus-visible{border-color:var(--c-deep)}
+  .dropzone.over{border-color:var(--c-deep);background:rgba(255,150,80,.14)}
+  .queue-item{border-color:var(--line-2);border-radius:0;background:#262626}
+  .thumb{border-radius:0;border-color:var(--line-2)}
+  .field-missing input,.field-missing select{border-color:var(--warn);background:rgba(255,150,80,.16)}
+  pre.preview{background:#262626;border:1px solid var(--line-2);color:#F9F7F6;border-radius:0}
+  .mstrip{background:#262626;border-bottom:1px solid var(--c-primary);color:#F9F7F6;font-size:12px}
+  .mstrip .cell{border-right:1px solid #262626;padding:5px 12px}
+  .mstrip .cell small{color:var(--c-burnt);font-size:10px}
+  .mstrip .cell b{color:#FDFDFC;font-size:13.5px}
+  .mstrip .lane{color:var(--c-deep)}
+  .mstrip .clock{color:var(--c-primary);font-weight:700}
+  .countdown.urgent{color:var(--bad)}
+  .tape .when{color:var(--muted)}
+  .palette{background:rgba(38,38,38,.8)}
+  .palette-box{background:#262626;border:1px solid var(--c-primary);border-radius:0;box-shadow:none}
+  .palette-box input{background:#262626;border-bottom:1px solid var(--c-primary);color:#FDFDFC;text-transform:uppercase}
+  .palette-list button{color:#F9F7F6}
+  .palette-list button.sel,.palette-list button:hover{background:rgba(255,150,80,.16);color:var(--c-primary)}
+  .palette-list .code{color:var(--c-deep)}
+  .statusbar{position:fixed;left:0;right:0;bottom:0;z-index:60;background:#262626;
+    border-top:1px solid var(--c-primary);color:var(--muted);font-size:11px;
+    display:flex;gap:18px;align-items:center;padding:5px 14px;flex-wrap:wrap}
+  .statusbar b{color:var(--c-primary);text-transform:uppercase;letter-spacing:.4px}
+  .statusbar .ok{color:var(--good)} .statusbar .bad{color:var(--bad)}
+  .statusbar .keys{margin-left:auto;color:var(--faint)}
+  .statusbar .keys b{color:var(--c-deep)}
+  body{padding-bottom:30px}
+  @media(max-width:860px){
+    aside.side{width:100%}
+    .cmdline{order:3;flex-basis:100%;max-width:none}
+    .content{padding:4px 10px 44px}
+    header.topbar{padding:6px 10px}
+    .statusbar .keys{display:none}
+    h1{font-size:16px} th,td{padding:6px 5px;font-size:11.5px}
+  }
+
+
+  /* ==================================================================
+     OWNER COLOR PALETTE (2026-12-26) — authoritative design tokens.
+     Palette only, plus opacity tints derived from these values.
+     No green/red exceptions: settled/firm use ink+orange, urgent uses
+     deep red-orange #C82800 (in palette).
+       --c-primary #FF4801  --c-light   #FF9650  --c-deep  #C82800
+       --c-o2 #FF5A14  --c-o3 #FF500A  --c-o4 #FF5E1F  --c-o5 #FF7038
+       --c-burnt #BF4C14  --c-bg #FDFDFC  --c-surface #F9F7F6
+       --c-ink #262626  --c-grey #737373
+     Light institutional terminal: off-white workspace, warm surface
+     panels, ink command bar + sidebar chrome, orange accents/headers.
+     Contrast: ink on bg ~15:1; burnt/deep on bg >4.5:1 for text;
+     ink on primary ~4.6:1 (bold labels/buttons); primary itself is
+     fill/large-text only, never small body text on light.
+     ================================================================== */
+  :root{
+    --c-primary:#FF4801; --c-light:#FF9650; --c-deep:#C82800;
+    --c-o2:#FF5A14; --c-o3:#FF500A; --c-o4:#FF5E1F; --c-o5:#FF7038;
+    --c-burnt:#BF4C14; --c-bg:#FDFDFC; --c-surface:#F9F7F6;
+    --c-ink:#262626; --c-grey:#737373;
+    --bg:var(--c-bg); --surface:var(--c-bg); --surface-2:var(--c-surface);
+    --line:rgba(115,115,115,.35); --line-2:rgba(115,115,115,.55);
+    --text:var(--c-ink); --muted:var(--c-grey); --faint:var(--c-grey);
+    --accent:var(--c-primary); --accent-hover:var(--c-o2);
+    --accent-soft:rgba(255,150,80,.16);
+    --teal:var(--c-burnt); --good:var(--c-burnt); --good-soft:rgba(255,150,80,.16);
+    --warn:var(--c-burnt); --warn-soft:rgba(255,150,80,.18);
+    --bad:var(--c-deep); --bad-soft:rgba(200,40,0,.08);
+    --info:var(--c-ink); --info-soft:var(--c-surface);
+    --sidebar:var(--c-ink); --sidebar-2:rgba(253,253,252,.08);
+    --sidebar-text:var(--c-surface); --sidebar-muted:rgba(249,247,246,.72);
+    --radius:0px; --shadow:none;
+  }
+  body{background:var(--c-bg);color:var(--c-ink)}
+  ::selection{background:var(--c-light);color:var(--c-ink)}
+  a{color:var(--c-deep)} a:hover{color:var(--c-burnt)}
+  /* dark chrome: sidebar + command bar */
+  aside.side{background:var(--c-ink);border-right:2px solid var(--c-primary);color:var(--c-surface)}
+  .side .brand{color:var(--c-bg);border-bottom:2px solid var(--c-primary)}
+  .brand .mark{background:var(--c-primary);color:var(--c-ink)}
+  .brand small{color:rgba(249,247,246,.72)}
+  .nav-section{color:var(--c-light)}
+  nav.side-nav a{color:var(--c-surface)}
+  nav.side-nav a:hover{background:rgba(253,253,252,.08);color:var(--c-bg)}
+  nav.side-nav a.active{background:rgba(255,72,1,.18);color:var(--c-light);border-left-color:var(--c-primary)}
+  nav.side-nav a .ic{color:var(--c-light)}
+  nav.side-nav a .fcode{color:var(--c-o5)}
+  .side-foot{border-top:1px solid rgba(253,253,252,.16)}
+  .side-foot .env{color:rgba(249,247,246,.72)}
+  .side-foot button.btn.secondary{color:var(--c-surface);border-color:rgba(253,253,252,.35)}
+  .side-foot button.btn.secondary:hover{background:rgba(253,253,252,.08);color:var(--c-bg)}
+  header.topbar{background:var(--c-ink);border-bottom:2px solid var(--c-primary)}
+  .crumbs{color:rgba(249,247,246,.72)} .crumbs b{color:var(--c-light)} .crumbs .sep{color:var(--c-grey)}
+  .cmdline{border:1px solid var(--c-primary);background:var(--c-ink)}
+  .cmdline .prompt{background:var(--c-primary);color:var(--c-ink)}
+  .cmdline input{background:transparent;color:var(--c-bg)}
+  .cmdline input::placeholder{color:rgba(249,247,246,.55)}
+  .cmdline input:focus{box-shadow:inset 0 0 0 1px var(--c-light)}
+  .cmdline .go{color:var(--c-light)}
+  .apistat{background:transparent;border-color:rgba(253,253,252,.35);color:rgba(249,247,246,.85)}
+  .dot{background:var(--c-grey)} .dot.ok{background:var(--c-light)} .dot.bad{background:var(--c-o5)}
+  .account .avatar{background:rgba(255,72,1,.18);color:var(--c-light);border:1px solid var(--c-primary)}
+  header.topbar select{background:var(--c-ink);color:var(--c-bg);border-color:rgba(253,253,252,.35)}
+  /* light workspace */
+  h1{color:var(--c-ink)} h1::before{color:var(--c-primary)}
+  h2,h3{color:var(--c-burnt)}
+  p.lead,.muted,.loading,.empty{color:var(--c-grey)}
+  .card,.metric,.how .stepcard,.queue-item{background:var(--c-bg);border:1px solid var(--line-2)}
+  .card>h3:first-child{border-bottom:1px solid var(--line)}
+  .metric{border-top:2px solid var(--c-primary)}
+  .metric .klabel,.kv small{color:var(--c-burnt)}
+  .metric b,.kv b{color:var(--c-ink)} .metric small{color:var(--c-grey)}
+  .kv{background:var(--c-surface);border:1px solid var(--line)}
+  thead th{background:var(--c-surface);color:var(--c-burnt);border-bottom:1px solid var(--c-primary)}
+  th,td{border-bottom:1px solid rgba(115,115,115,.22)}
+  tbody tr:hover{background:rgba(255,150,80,.12)}
+  td.num,th.num{color:var(--c-ink)}
+  .badge{border:1px solid transparent}
+  .b-good,.b-real{background:rgba(255,150,80,.18);color:var(--c-burnt);border-color:var(--c-light)}
+  .b-bad{background:rgba(200,40,0,.08);color:var(--c-deep);border-color:rgba(200,40,0,.45)}
+  .b-warn,.b-sample{background:rgba(255,150,80,.20);color:var(--c-burnt);border-color:var(--c-o5)}
+  .b-info{background:var(--c-surface);color:var(--c-ink);border-color:var(--c-grey)}
+  .b-firm{background:var(--c-ink);color:var(--c-light);border-color:var(--c-ink)}
+  .b-ind{background:var(--c-surface);color:var(--c-grey);border-color:var(--line-2)}
+  .b-settled{background:var(--c-primary);color:var(--c-ink);border-color:var(--c-primary)}
+  button.btn,a.btn{background:var(--c-primary);color:var(--c-ink);border:1px solid var(--c-primary)}
+  button.btn:hover,a.btn:hover{background:var(--c-o2)}
+  button.btn.secondary,a.btn.secondary{background:var(--c-bg);border-color:var(--line-2);color:var(--c-ink)}
+  button.btn.secondary:hover,a.btn.secondary:hover{background:var(--c-surface);border-color:var(--c-primary);color:var(--c-deep)}
+  .steps .step{background:var(--c-bg);border-color:var(--line-2);color:var(--c-grey)}
+  .step.done{background:rgba(255,150,80,.16);color:var(--c-burnt);border-color:var(--c-light)}
+  .step.now{background:var(--c-primary);color:var(--c-ink);border-color:var(--c-primary)}
+  ul.timeline li{border-bottom-color:rgba(115,115,115,.22)}
+  .toast{background:var(--c-ink);border:1px solid var(--c-primary);color:var(--c-bg)}
+  .toast.err{background:var(--c-ink);border-color:var(--c-deep);color:var(--c-light)}
+  label{color:var(--c-burnt)}
+  input,select,textarea{background:var(--c-bg);border:1px solid var(--line-2);color:var(--c-ink)}
+  input:hover,select:hover{border-color:var(--c-grey)}
+  input:focus,select:focus,textarea:focus{outline:2px solid rgba(255,72,1,.35);border-color:var(--c-primary)}
+  button:focus-visible,a:focus-visible{outline:2px solid var(--c-primary);outline-offset:1px}
+  .field-err{color:var(--c-deep)}
+  footer{border-top:1px solid var(--line-2);color:var(--c-grey)}
+  .bar-track,.ladder-bar,.progress{background:rgba(115,115,115,.18)}
+  .bar-fill,.ladder-bar>div,.progress>div{background:linear-gradient(90deg,var(--c-primary),var(--c-o4),var(--c-light))}
+  button.btn:active,a.btn:active{background:var(--c-o3)}
+  nav.side-nav a.active .fcode{color:var(--c-o4)}
+  .bar-fill.sample{background:linear-gradient(90deg,var(--c-o5),var(--c-light))}
+  .ladder-bar>div.noncomp{background:repeating-linear-gradient(45deg,rgba(200,40,0,.55),rgba(200,40,0,.55) 5px,rgba(200,40,0,.14) 5px,rgba(200,40,0,.14) 10px)}
+  .banner{background:rgba(200,40,0,.08);border:1px solid var(--c-deep)} .banner b{color:var(--c-deep)}
+  .how .n{background:var(--c-primary);color:var(--c-ink)} .how small{color:var(--c-grey)}
+  .modal-back,.palette{background:rgba(38,38,38,.55)}
+  .modal{background:var(--c-bg);border:1px solid var(--c-primary)}
+  .check{background:var(--c-surface);border-color:var(--line-2)} .check span{color:var(--c-ink)}
+  .dropzone{border:1px dashed var(--c-o5);background:var(--c-surface)}
+  .dropzone:hover,.dropzone:focus-visible{border-color:var(--c-primary)}
+  .dropzone.over{border-color:var(--c-primary);background:rgba(255,150,80,.16)}
+  .thumb{border-color:var(--line-2)}
+  .field-missing input,.field-missing select{border-color:var(--c-o5);background:rgba(255,150,80,.14)}
+  pre.preview{background:var(--c-ink);border:1px solid var(--c-ink);color:var(--c-surface)}
+  .guard-list,ol.guide{color:var(--c-grey)} ol.guide b{color:var(--c-ink)}
+  /* market strip + tape + palette + status bar */
+  .mstrip{background:var(--c-ink);border-bottom:2px solid var(--c-primary);color:var(--c-surface)}
+  .mstrip .cell{border-right:1px solid rgba(253,253,252,.14)}
+  .mstrip .cell small{color:var(--c-light)} .mstrip .cell b{color:var(--c-bg)}
+  .mstrip .lane{color:var(--c-light)} .mstrip .clock{color:var(--c-o5)}
+  .countdown.urgent{color:var(--c-deep)} .countdown.closed{color:var(--c-grey)}
+  .tape .when{color:var(--c-grey)}
+  .palette-box{background:var(--c-bg);border:1px solid var(--c-primary)}
+  .palette-box input{background:var(--c-bg);border-bottom:1px solid var(--c-primary);color:var(--c-ink)}
+  .palette-list button{color:var(--c-ink)}
+  .palette-list button.sel,.palette-list button:hover{background:rgba(255,150,80,.16);color:var(--c-deep)}
+  .palette-list .code{color:var(--c-deep)}
+  .statusbar{background:var(--c-ink);border-top:2px solid var(--c-primary);color:rgba(249,247,246,.85)}
+  .statusbar b{color:var(--c-light)}
+  .statusbar .ok{color:var(--c-light)} .statusbar .bad{color:var(--c-o5)}
+  .statusbar .keys{color:rgba(249,247,246,.6)} .statusbar .keys b{color:var(--c-light)}
+
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header class="top">
-    <div>
-      <div class="brand">Blind RFQ <span>Award Desk</span></div>
-      <div class="tag">Market infrastructure for AI hardware</div>
+<div class="shell">
+<aside class="side">
+  <a class="brand" href="#/dashboard"><span class="mark">B</span>
+    <span>Blind RFQ Award Desk<small>AI hardware markets</small></span></a>
+  <nav class="side-nav" id="navlinks" aria-label="Main">
+    <div class="nav-section">Trading</div>
+    <a href="#/dashboard" data-route="dashboard"><span class="ic">▦</span>Trading Desk<span class="fcode">DESK</span></a>
+    <a href="#/rfqs" data-route="rfqs"><span class="ic">⇄</span>RFQ Blotter<span class="fcode">RFQ</span></a>
+    <a href="#/rfqs/new" data-route="rfq-new"><span class="ic">＋</span>Create RFQ<span class="fcode">NEW</span></a>
+    <a href="#/intake" data-route="intake"><span class="ic">⤓</span>Intake<span class="fcode">INTK</span></a>
+    <div class="nav-section">Intelligence</div>
+    <a href="#/market" data-route="market"><span class="ic">↗</span>Market Board<span class="fcode">MKT</span></a>
+    <a href="#/research" data-route="research"><span class="ic">◈</span>Research<span class="fcode">RSCH</span></a>
+    <a href="#/activity" data-route="activity"><span class="ic">≡</span>Activity Tape<span class="fcode">TAPE</span></a>
+    <div class="nav-section">Workspace</div>
+    <a href="#/participants" data-route="participants"><span class="ic">◎</span>Participants<span class="fcode">KYB</span></a>
+    <a href="#/settings" data-route="settings"><span class="ic">⚙</span>Settings<span class="fcode">SET</span></a>
+  </nav>
+  <div class="side-foot">
+    <div class="env"><span class="dot" id="apiDot"></span><span id="apiStat">checking API…</span></div>
+    <button class="btn secondary small" id="resetBtn" type="button">Reset sample data</button>
+  </div>
+</aside>
+
+<div class="main">
+<header class="topbar">
+  <nav class="crumbs" id="crumbs" aria-label="Breadcrumb"><b>Dashboard</b></nav>
+  <form class="cmdline" id="cmdForm" role="search" aria-label="Function command line"><span class="prompt">⌘</span><input id="cmdInput" type="text" autocomplete="off" spellcheck="false" placeholder="Type function: DESK RFQ MKT INTK TAPE RSCH KYB SET" aria-label="Function code"><span class="go">&lt;GO&gt;</span></form>
+  <div class="topright">
+    <button class="btn secondary small cmdk-btn" id="cmdkBtn" type="button" title="Command palette">⌘K / Ctrl+K</button><span class="apistat">Production</span>
+    <div class="account">
+      <span class="avatar" id="acctAvatar" aria-hidden="true">B</span>
+      <label class="muted" for="roleSel" style="margin:0">Acting as</label>
+      <select class="rolesel" id="roleSel" aria-label="Acting role">
+        <option value="buyer:buyer-1">Buyer</option>
+        <option value="dealer:dealer-a">Dealer A</option>
+        <option value="dealer:dealer-b">Dealer B</option>
+        <option value="dealer:dealer-c">Dealer C</option>
+        <option value="market:market">Market</option>
+      </select>
     </div>
-    <div class="row">
-      <button class="btn secondary" id="resetBtn" type="button">Reset</button>
-    </div>
-  </header>
-
-  <h1>One RFQ. Blind firm quotes. Exactly one binding award.</h1>
-  <p class="lead">A verified buyer posts a single request for quote for GPU hardware.
-    Verified dealers answer blind — no dealer sees a rival's price. Quotes are
-    normalised to a comparable landed cost, non-compliant quotes are flagged,
-    and accepting one quote creates a binding trade that is tracked to
-    settlement. The price mark comes from settled trades only: a quote is an
-    opinion, a settled trade is a receipt.</p>
-
-  <div class="metrics" aria-label="Key metrics">
-    <div class="metric"><b>3 views</b><small>Buyer, Dealer and Market.</small></div>
-    <div class="metric"><b>$852,000</b><small>Binding award example: 4 nodes at $213,000 landed, stored as 85,200,000 cents.</small></div>
-    <div class="metric"><b>Exactly 1 winner</b><small>Atomic award; a second acceptance is blocked by construction.</small></div>
-    <div class="metric"><b>Cited real data</b><small>Public reference values and asks, source and date on every number.</small></div>
   </div>
+</header>
 
-  <div class="card">
-    <h3 style="margin-top:0">60-second walkthrough</h3>
-    <ol class="guide">
-      <li><b>Buyer:</b> notice the cheapest quote ($205,000) is flagged non-compliant — 90-day lead, no warranty.</li>
-      <li><b>Tick the binding acknowledgement</b> and accept Dealer B ($213,000, compliant). Try accepting another quote: it is blocked.</li>
-      <li><b>Advance settlement</b> step by step to Settled. Steps cannot be skipped.</li>
-      <li><b>Market view:</b> the settled-trade mark appears (n=1, low confidence), separated from cited real data.</li>
-      <li><b>Dealer:</b> confirm no rival price, rank, or buyer street address is visible.</li>
-    </ol>
-    <button class="btn" id="guideBtn" type="button">Start walkthrough as Buyer</button>
-  </div>
-
-  <h2>Choose your role</h2>
-  <div class="roles" role="tablist" aria-label="Choose role">
-    <button class="role" id="role-buyer" type="button">
-      <b>Buyer</b>
-      <small>Post the RFQ, compare blind quotes on landed cost, award exactly one.</small>
-    </button>
-    <button class="role" id="role-dealer" type="button">
-      <b>Dealer</b>
-      <small>See the RFQ (delivery state only) and your own quote — never a rival's.</small>
-    </button>
-    <button class="role" id="role-market" type="button">
-      <b>Market view</b>
-      <small>Public price marks with sources, the settled-trade mark, and the audit record.</small>
-    </button>
-  </div>
-
-  <div id="view"></div>
-
+<div class="mstrip" id="marketStrip" aria-label="Market strip"><div class="cell"><small>Market</small><b>loading…</b></div></div>
+<div class="content">
+  <div id="banner"></div>
+  <main id="view" aria-live="polite"><div class="loading">Loading…</div></main>
   <footer>
-    <p><span class="badge b-real">Real public mark</span> = published market data, source and date shown.
-       <span class="badge b-demo">Sample</span> = seeded scenario data created for this walkthrough; it is not a real quote or trade.</p>
-    <p>Money is handled in integer cents in the logic and displayed in dollars.
-       The same invariants are enforced by the Python core and its test suite in the project repository.</p>
+    <p><span class="badge b-real">Real public data</span> = published market data, source and date shown.
+       <span class="badge b-sample">Sample</span> = seeded scenario data stored in the backend database; it is not a real quote or trade.</p>
+    <p>Every RFQ, quote, award, settlement step and audit event on this page is read from and written to the
+       backend API and database — refreshing the page keeps the state. Money is handled in integer cents
+       end to end and displayed in dollars.</p>
   </footer>
 </div>
+</div>
+</div>
+
+<div class="statusbar" id="statusBar" aria-label="Status bar"><span><b>Desk</b> <span id="sbRoute">DESK</span></span><span><b>API</b> <span id="sbApi">checking…</span></span><span><b>Role</b> <span id="sbRole">Buyer</span></span><span><b>Time</b> <span id="sbClock">—</span></span><span class="keys"><b>Ctrl+K</b> palette · <b>1–9</b> functions · <b>/</b> command line · <b>Esc</b> close</span></div>
+<div class="modal-back" id="modalBack">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" id="modalBox"></div>
+</div>
 <div class="toast" id="toast" role="status"></div>
+<div class="palette" id="palette"><div class="palette-box" role="dialog" aria-label="Command palette"><input id="paletteInput" type="text" placeholder="Type a function: DESK, RFQ, MKT, INTK, TAPE…" autocomplete="off"><div class="palette-list" id="paletteList"></div></div></div>
 
 <script>
 "use strict";
-/* ------------------------------------------------------------------ */
-/* Data. REAL_MARKS: published public marks, verified against source.  */
-/* Demo quotes/trades are seeded scenario data and labelled as such.   */
-/* ------------------------------------------------------------------ */
-/* Verified 2026-12-26 against the source pages below; see docs/DATA_SOURCES.md.
-   Values are appraisal/reference values, not live quotes. */
+/* ================================================================== */
+/* Blind RFQ Award Desk — full-stack frontend.                         */
+/* All state lives in the backend API + database (same origin).       */
+/* This file holds no seed state and no domain source of truth:       */
+/* compliance, ranking, award atomicity and settlement legality are   */
+/* decided by the server; the UI renders what the API returns.        */
+/* The only embedded data is cited public market reference data       */
+/* (labelled, with sources — see docs/DATA_SOURCES.md).               */
+/* ================================================================== */
+
+/* ---- cited public reference data (verified 2026-12-26) ---- */
 var REAL_MARKS = [
   {sku:"A100 80GB SXM4 — 8-GPU HGX node", condition:"Used", priceCents:9520000,
    source:"American Compute, Oct 2026 Rack Report (data through Aug 2026)",
@@ -205,14 +661,15 @@ var HARDWARE_SPECS = [
 ];
 var RENTAL_SOURCE = "gpucompare.com price index, list-price medians checked 2026-12-26 07:40 UTC";
 var RENTAL_URL = "https://gpucompare.com/price-index";
+var H100_REFERENCE_CENTS = 19500000; /* REAL_MARKS H100 used node, cited above */
 
-var GRADES = {A:3, B:2, C:1};
 var SETTLEMENT_ORDER = ["confirmed","payment_secured","shipped","delivered",
   "inspection_passed","settled"];
 var SETTLEMENT_LABELS = {confirmed:"Confirmed", payment_secured:"Payment secured",
   shipped:"Shipped", delivered:"Delivered", inspection_passed:"Inspection passed",
   inspection_failed:"Inspection failed", settled:"Settled", disputed:"Disputed",
   cancelled:"Cancelled"};
+/* Display hint only — the server is the authority and rejects illegal jumps. */
 var LEGAL_NEXT = {
   confirmed:["payment_secured","cancelled"],
   payment_secured:["shipped","cancelled","disputed"],
@@ -223,248 +680,402 @@ var LEGAL_NEXT = {
   disputed:["cancelled","settled"],
   settled:[], cancelled:[]
 };
+var GPUS = ["A100","H100","H200","B200","B300"];
 
-function fmt(cents){
-  return "$" + (cents/100).toLocaleString("en-US",{maximumFractionDigits:0});
-}
-function nowIso(){ return new Date().toISOString(); }
+/* ---- session / role ---- */
+var session = {role:"buyer", actor:"buyer-1"};
+try {
+  var saved = localStorage.getItem("rfq-desk-session");
+  if (saved) { var p = JSON.parse(saved); if (p.role && p.actor) session = p; }
+} catch (e) { /* storage unavailable; default buyer */ }
+var apiOnline = null; /* null=unknown, true, false */
 
-function seedState(){
-  return {
-    role: null,
-    dealerTab: "dealer-a",
-    rfq: {
-      id:"rfq-demo-1", buyer:"Northwind AI", status:"open",
-      asset:"8-GPU node", gpu:"H100 SXM5", quantity:4,
-      gradeMinimum:"C", warrantyMinMonths:12, maxLeadDays:45,
-      deliveryState:"TX", deliveryCity:"Dallas", deliveryStreet:"1 Example Way",
-      config:{system_memory_gb:2048, nic_speed_gbps:400}, exactAxes:["nic_speed_gbps"]
-    },
-    quotes: [
-      {id:"q-a", dealer:"dealer-a", dealerName:"Dealer A", unitCents:20500000,
-       shippingCents:0, quantityOffered:4, grade:"C", leadDays:90, warrantyMonths:0,
-       config:{system_memory_gb:2048, nic_speed_gbps:400}, status:"submitted"},
-      {id:"q-b", dealer:"dealer-b", dealerName:"Dealer B", unitCents:21300000,
-       shippingCents:0, quantityOffered:4, grade:"C", leadDays:30, warrantyMonths:12,
-       config:{system_memory_gb:2048, nic_speed_gbps:400}, status:"submitted"},
-      {id:"q-c", dealer:"dealer-c", dealerName:"Dealer C", unitCents:21800000,
-       shippingCents:0, quantityOffered:4, grade:"B", leadDays:20, warrantyMonths:12,
-       config:{system_memory_gb:2048, nic_speed_gbps:400}, status:"submitted"}
-    ],
-    trade: null,
-    settledDemoObservations: [],   /* cents, settled demo trades only */
-    audit: [
-      {at:nowIso(), actor:"Buyer", event:"RFQ created — 4 × H100 SXM5 8-GPU nodes, grade C minimum, 12-month warranty floor, max 45-day lead, delivery TX"},
-      {at:nowIso(), actor:"Dealer A", event:"Blind firm quote submitted"},
-      {at:nowIso(), actor:"Dealer B", event:"Blind firm quote submitted"},
-      {at:nowIso(), actor:"Dealer C", event:"Blind firm quote submitted"}
-    ]
-  };
+function setSession(role, actor){
+  session = {role:role, actor:actor};
+  try { localStorage.setItem("rfq-desk-session", JSON.stringify(session)); } catch (e) {}
+  var sel = document.getElementById("roleSel");
+  if (sel) sel.value = role + ":" + actor;
+  var av = document.getElementById("acctAvatar");
+  if (av) av.textContent = actorLabel().charAt(0);
+  if (typeof updateStatusBar === "function") updateStatusBar();
 }
-var S = seedState();
+function actorLabel(){
+  if (session.role === "buyer") return "Buyer";
+  if (session.role === "market") return "Market";
+  return "Dealer " + session.actor.slice(-1).toUpperCase();
+}
 
-/* ---- domain logic (mirrors src/rfq_desk.py invariants) ---- */
-function quoteView(rfq, q){
-  var reasons = [];
-  if (GRADES[q.grade] < GRADES[rfq.gradeMinimum]) reasons.push("grade below minimum");
-  if (rfq.maxLeadDays && q.leadDays > rfq.maxLeadDays) reasons.push("lead time exceeds maximum");
-  if (q.warrantyMonths < rfq.warrantyMinMonths) reasons.push("warranty below minimum");
-  if (q.quantityOffered < rfq.quantity) reasons.push("quantity below requested");
-  Object.keys(rfq.config).forEach(function(axis){
-    var need = rfq.config[axis], got = q.config[axis];
-    if (got === undefined) reasons.push("missing config " + axis);
-    else if (rfq.exactAxes.indexOf(axis) >= 0 && got !== need)
-      reasons.push(axis + " must be exactly " + need);
-    else if (typeof need === "number" && got < need)
-      reasons.push(axis + " below minimum " + need);
-  });
-  var landedUnit = q.unitCents + Math.floor(q.shippingCents / Math.max(q.quantityOffered,1));
-  return {quote:q, reasons:reasons, compliant:reasons.length===0,
-          landedUnitCents:landedUnit, landedTotalCents:landedUnit * rfq.quantity};
+/* ---- API client (contract: same-origin /api, x-role + x-actor) ---- */
+function apiError(message, code, offline){
+  var err = new Error(message); err.code = code || null; err.offline = !!offline; return err;
 }
-function rankedQuotes(){
-  return S.quotes.map(function(q){ return quoteView(S.rfq,q); })
-    .sort(function(a,b){
-      if (a.compliant !== b.compliant) return a.compliant ? -1 : 1;
-      return a.landedUnitCents - b.landedUnitCents;
+function api(path, opts){
+  opts = opts || {};
+  var headers = {"x-role":session.role, "x-actor":session.actor};
+  if (opts.body !== undefined) headers["content-type"] = "application/json";
+  if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
+  return fetch(path, {
+    method: opts.method || "GET",
+    headers: headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
+  }).then(function(res){
+    return res.text().then(function(text){
+      var data = null;
+      try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+      if (!res.ok){
+        var msg = (data && data.error) ? data.error
+          : ("Request failed (" + res.status + ")" + (text && !data ? ": " + text.slice(0,160) : ""));
+        throw apiError(msg, data && data.code, false);
+      }
+      setApiOnline(true);
+      return data;
     });
+  }, function(){
+    setApiOnline(false);
+    throw apiError("Backend API not reachable — deploy the Worker + D1 (see docs/FULLSTACK.md).", "offline", true);
+  });
 }
-function acceptQuote(quoteId, bindingAck){
-  if (!bindingAck) return {error:"Binding acknowledgement is required: acceptance creates a binding trade."};
-  if (S.rfq.status !== "open")
-    return {error:"This RFQ is already " + S.rfq.status + ". Exactly one award is possible — a second award is blocked."};
-  var q = S.quotes.filter(function(x){return x.id===quoteId;})[0];
-  if (!q) return {error:"Quote not found on this RFQ."};
-  if (q.status !== "submitted") return {error:"Quote is " + q.status + "."};
-  var v = quoteView(S.rfq, q);
-  if (!v.compliant) return {error:"Quote is non-compliant: " + v.reasons.join(", ") + ". It cannot win."};
-  q.status = "accepted";
-  S.quotes.forEach(function(x){ if (x.id!==q.id && x.status==="submitted") x.status="rejected"; });
-  S.rfq.status = "awarded";
-  S.trade = {id:"trade-demo-1", dealer:q.dealer, dealerName:q.dealerName,
-    unitCents:v.landedUnitCents, quantity:S.rfq.quantity,
-    totalCents:v.landedTotalCents, status:"confirmed"};
-  S.audit.push({at:nowIso(), actor:"Buyer", event:"Quote accepted from " + q.dealerName +
-    " — binding trade created, total " + fmt(v.landedTotalCents) + " (" + v.landedTotalCents + " cents)"});
-  S.audit.push({at:nowIso(), actor:"System", event:"All other quotes rejected; RFQ awarded"});
-  return {ok:true, trade:S.trade};
+function setApiOnline(on){
+  if (apiOnline === on) { renderBanner(); return; }
+  apiOnline = on;
+  var dot = document.getElementById("apiDot"), stat = document.getElementById("apiStat");
+  if (dot) dot.className = "dot " + (on ? "ok" : "bad");
+  if (stat) stat.textContent = on ? "API live" : "API unreachable";
+  renderBanner();
+  if (typeof updateStatusBar === "function") updateStatusBar();
 }
-function transitionTrade(to){
-  if (!S.trade) return {error:"No trade yet."};
-  var allowed = LEGAL_NEXT[S.trade.status] || [];
-  if (allowed.indexOf(to) < 0)
-    return {error:"Illegal transition " + S.trade.status + " → " + to + ". Settlement steps cannot be skipped."};
-  var from = S.trade.status;
-  S.trade.status = to;
-  S.audit.push({at:nowIso(), actor:"Operations", event:"Settlement: " +
-    SETTLEMENT_LABELS[from] + " → " + SETTLEMENT_LABELS[to]});
-  if (to === "settled"){
-    S.settledDemoObservations.push(S.trade.unitCents);
-    S.audit.push({at:nowIso(), actor:"System",
-      event:"Settled trade emitted one anonymised price observation (no counterparty named)"});
-  }
-  return {ok:true};
+function renderBanner(){
+  var b = document.getElementById("banner");
+  if (!b) return;
+  b.innerHTML = apiOnline === false
+    ? '<div class="banner" role="alert"><b>Backend API not reachable</b> — deploy the Worker + D1 (see docs/FULLSTACK.md). ' +
+      'This page does not fall back to local sample state; nothing shown below is live until the API answers.</div>'
+    : "";
 }
-function demoMark(){
-  var p = S.settledDemoObservations.slice().sort(function(a,b){return a-b;});
-  if (!p.length) return {markCents:null, n:0, confidence:"no data"};
-  var mid = Math.floor(p.length/2);
-  var median = p.length % 2 ? p[mid] : Math.round((p[mid-1]+p[mid])/2);
-  return {markCents:median, n:p.length, confidence:p.length<3 ? "low" : "normal"};
+function checkHealth(){
+  return api("/api/health").then(function(h){
+    var stat = document.getElementById("apiStat");
+    if (stat && h) stat.textContent = "API live" + (h.db ? " · DB connected" : "");
+    return h;
+  }).catch(function(){ return null; });
 }
 
-/* ---- rendering (browser only) ---- */
-function esc(s){ return String(s).replace(/[&<>"']/g, function(c){
-  return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
+/* ---- small helpers ---- */
+function esc(s){
+  return String(s === null || s === undefined ? "" : s).replace(/[&<>"']/g, function(c){
+    return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
+  });
+}
+function fmt(cents){
+  if (cents === null || cents === undefined || isNaN(cents)) return "—";
+  var dollars = cents / 100;
+  return "$" + dollars.toLocaleString("en-US",{
+    minimumFractionDigits: Number.isInteger(dollars) ? 0 : 2,
+    maximumFractionDigits: 2});
+}
+function fmtCents(cents){
+  if (cents === null || cents === undefined || isNaN(cents)) return "—";
+  return Number(cents).toLocaleString("en-US") + " cents";
+}
+function pick(obj, keys, fallback){
+  if (!obj) return fallback;
+  for (var i = 0; i < keys.length; i++)
+    if (obj[keys[i]] !== undefined && obj[keys[i]] !== null) return obj[keys[i]];
+  return fallback;
+}
 function toast(msg, isErr){
   var t = document.getElementById("toast");
   t.textContent = msg; t.className = "toast" + (isErr ? " err" : "");
   t.style.display = "block";
-  setTimeout(function(){ t.style.display = "none"; }, 5200);
+  clearTimeout(toast._h);
+  toast._h = setTimeout(function(){ t.style.display = "none"; }, 5600);
 }
-function rfqCard(showPrivate){
-  var r = S.rfq;
-  return '<div class="card"><div class="row"><h3 style="margin:0">RFQ ' + esc(r.id) +
-    '</h3><span class="badge b-demo">Sample scenario</span>' +
-    '<span class="badge ' + (r.status==="open" ? "b-info" : "b-warn") + '">' + esc(r.status) + '</span></div>' +
-    '<div class="grid" style="margin-top:12px">' +
-    kv("Asset", r.quantity + " × " + r.gpu + " " + r.asset) +
-    kv("Grade minimum", r.gradeMinimum + " (A new · B refurbished · C used)") +
-    kv("Warranty floor", r.warrantyMinMonths + " months") +
-    kv("Max lead time", r.maxLeadDays + " days") +
-    kv("Delivery", showPrivate ? (r.deliveryCity + ", " + r.deliveryState + " — " + r.deliveryStreet)
-                               : (r.deliveryState + " (city/street hidden until award)")) +
-    kv("Config", "RAM ≥ " + r.config.system_memory_gb + " GB · NIC exactly " + r.config.nic_speed_gbps + " Gbps") +
-    '</div></div>';
+function kv(k, v){ return '<div class="kv"><small>' + esc(k) + '</small><b>' + esc(v) + '</b></div>'; }
+function statusBadge(status){
+  var cls = status === "open" ? "b-info" : status === "awarded" ? "b-warn"
+    : status === "settled" ? "b-good" : status === "cancelled" ? "b-bad" : "b-info";
+  return '<span class="badge ' + cls + '">' + esc(status || "—") + '</span>';
 }
-function kv(k,v){ return '<div class="kv"><small>' + esc(k) + '</small><b>' + esc(v) + '</b></div>'; }
-
-function tradeCard(){
-  if (!S.trade) return "";
-  var t = S.trade;
-  var steps = SETTLEMENT_ORDER.map(function(s){
-    var idx = SETTLEMENT_ORDER.indexOf(s), cur = SETTLEMENT_ORDER.indexOf(t.status);
-    var cls = t.status===s ? "now" : (cur>idx ? "done" : "");
-    return '<span class="step ' + cls + '">' + SETTLEMENT_LABELS[s] + '</span>';
-  }).join("");
-  var next = (LEGAL_NEXT[t.status]||[]).map(function(n){
-    return '<button class="btn secondary" data-transition="' + n + '" type="button">Advance: ' +
-      SETTLEMENT_LABELS[n] + '</button>';
-  }).join(" ");
-  return '<div class="card"><h3 style="margin-top:0">Binding trade <span class="badge b-demo">Sample</span></h3>' +
-    '<div class="grid">' + kv("Winner", t.dealerName) +
-    kv("Landed unit price", fmt(t.unitCents) + " / node") +
-    kv("Quantity", t.quantity + " nodes") +
-    kv("Total", fmt(t.totalCents) + "  (" + t.totalCents.toLocaleString() + " cents)") +
-    kv("Settlement status", SETTLEMENT_LABELS[t.status]) + '</div>' +
-    '<div class="steps">' + steps + '</div>' +
-    (next ? '<div class="row">' + next + '</div><p class="muted">Settlement is advanced by Operations in production; here you can step it through. Illegal jumps are rejected.</p>'
-          : '<p class="muted">Trade is ' + esc(t.status) + ' — no further transitions.</p>') +
-    '</div>';
+function loadingHtml(){ return '<div class="loading">Loading from API…</div>'; }
+function emptyHtml(msg){ return '<div class="empty">' + esc(msg) + '</div>'; }
+function errorHtml(err){
+  return '<div class="card"><h3 style="margin-top:0">Could not load</h3><p class="muted">' +
+    esc(err && err.message ? err.message : "Unknown error") + '</p>' +
+    '<button class="btn secondary" type="button" onclick="location.reload()">Retry</button></div>';
 }
-function auditCard(){
-  var items = S.audit.map(function(a){
-    return '<li><span class="muted">' + esc(a.at.slice(0,19).replace("T"," ")) + ' UTC</span> · <b>' +
-      esc(a.actor) + '</b> — ' + esc(a.event) + '</li>';
-  }).join("");
-  return '<div class="card"><h3 style="margin-top:0">Audit timeline (append-only)</h3>' +
-    '<ul class="timeline">' + items + '</ul></div>';
+function newIdempotencyKey(prefix){
+  var rand = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+    : (Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12));
+  return prefix + "-" + rand;
 }
 
-function buyerView(){
-  var rows = rankedQuotes().map(function(v){
-    var q = v.quote;
-    var badge = v.compliant ? '<span class="badge b-good">Compliant</span>'
-      : '<span class="badge b-bad">Non-compliant</span><div class="muted">' + esc(v.reasons.join("; ")) + '</div>';
-    var status = q.status!=="submitted" ? ' <span class="badge b-warn">' + esc(q.status) + '</span>' : "";
-    return '<tr><td><b>' + esc(q.dealerName) + '</b>' + status + '</td>' +
-      '<td>' + fmt(q.unitCents) + '</td><td><b>' + fmt(v.landedUnitCents) + '</b></td>' +
-      '<td>' + fmt(v.landedTotalCents) + '</td>' +
-      '<td>Grade ' + esc(q.grade) + ' · ' + q.leadDays + 'd lead · ' + q.warrantyMonths + ' mo warranty</td>' +
-      '<td>' + badge + '</td>' +
-      '<td><button class="btn" data-accept="' + q.id + '" type="button">Accept</button></td></tr>';
-  }).join("");
-  return rfqCard(true) +
-    '<div class="card"><h3 style="margin-top:0">Blind quotes, ranked by landed cost ' +
-    '<span class="badge b-demo">Sample quotes</span></h3>' +
-    '<p class="muted">Cheapest headline does not win if it breaks the RFQ terms. ' +
-    'Accepting requires the binding acknowledgement and can happen exactly once.</p>' +
-    '<div style="overflow-x:auto"><table><thead><tr><th>Dealer</th><th>Unit price</th>' +
-    '<th>Landed / node</th><th>Landed total</th><th>Terms</th><th>Compliance</th><th></th></tr></thead>' +
-    '<tbody>' + rows + '</tbody></table></div>' +
-    '<label style="margin-top:14px"><input type="checkbox" id="bindingAck" style="width:auto"> ' +
-    'I understand acceptance creates a <b>binding trade</b> at the landed total.</label></div>' +
-    tradeCard() + auditCard();
+/* ---- field accessors (contract snake_case, tolerant of aliases) ---- */
+function rfqGpu(r){ return pick(r, ["gpu","gpu_model","asset"], "GPU"); }
+function rfqQty(r){ return pick(r, ["quantity","qty"], "—"); }
+function rfqGradeMin(r){ return pick(r, ["grade_minimum","gradeMinimum","grade_min"], "—"); }
+function rfqWarrantyMin(r){ return pick(r, ["warranty_min_months","warrantyMinMonths"], "—"); }
+function rfqMaxLead(r){ return pick(r, ["max_lead_days","maxLeadDays"], "—"); }
+function rfqDelivery(r){
+  var city = pick(r, ["delivery_city","deliveryCity"], null);
+  var state = pick(r, ["delivery_state","deliveryState"], null);
+  var street = pick(r, ["delivery_street","deliveryStreet"], null);
+  if (city || street) return [street, city, state].filter(Boolean).join(", ");
+  if (state) return state + " (city/street hidden until award)";
+  return "—";
 }
-
-function dealerView(){
-  var tabs = ["dealer-a","dealer-b","dealer-c"].map(function(d){
-    var name = "Dealer " + d.slice(-1).toUpperCase();
-    return '<button class="tab' + (S.dealerTab===d ? " active" : "") + '" data-dealer="' + d +
-      '" type="button">' + name + '</button>';
-  }).join("");
-  var mine = S.quotes.filter(function(q){ return q.dealer===S.dealerTab; });
-  var body;
-  if (!mine.length){
-    body = '<p class="muted">You have not quoted on this RFQ yet.</p>' +
-      '<div class="formgrid">' +
-      '<div><label>Unit price per node (USD)</label><input id="dq-price" type="number" min="1" placeholder="213000"></div>' +
-      '<div><label>Lead time (days)</label><input id="dq-lead" type="number" min="1" value="30"></div>' +
-      '<div><label>Warranty (months)</label><input id="dq-warranty" type="number" min="0" value="12"></div>' +
-      '<div><label>Grade offered</label><select id="dq-grade"><option>C</option><option>B</option><option>A</option></select></div>' +
-      '</div><button class="btn" id="dq-submit" type="button">Submit blind firm quote</button>';
-  } else {
-    var q = mine[0], v = quoteView(S.rfq, q);
-    body = '<div class="grid">' + kv("Your unit price", fmt(q.unitCents) + " / node") +
-      kv("Your landed price", fmt(v.landedUnitCents) + " / node") +
-      kv("Your terms", "Grade " + q.grade + " · " + q.leadDays + "d · " + q.warrantyMonths + " mo") +
-      kv("Quote status", q.status) + '</div>' +
-      '<p class="muted">Blind market: you cannot see any other dealer price, identity in the ranking, or your rank. ' +
-      'One quote per dealer per RFQ.</p>';
+function tradeWinner(t){ return pick(t, ["dealer_name","dealerName","winner","dealer_id","dealerId"], "—"); }
+function tradeUnitCents(t){ return pick(t, ["landed_unit_cents","unit_cents","unitCents"], null); }
+function tradeTotalCents(t){ return pick(t, ["landed_total_cents","total_cents","totalCents"], null); }
+function auditWhen(a){ return pick(a, ["at","created_at","createdAt","timestamp"], ""); }
+function auditActor(a){ return pick(a, ["actor","actor_id","actorId"], "System"); }
+function auditEvent(a){
+  var ev = pick(a, ["event","message","action"], "");
+  var d = a && a.detail;
+  if (d && typeof d === "object"){
+    var bits = [];
+    if (d.gpu) bits.push(d.quantity ? d.quantity + " × " + d.gpu : d.gpu);
+    if (d.dealer_name) bits.push(d.dealer_name);
+    if (d.total_cents !== undefined) bits.push(fmt(d.total_cents) + " total");
+    if (d.from && d.to) bits.push(d.from + " → " + d.to);
+    else if (d.to) bits.push("→ " + d.to);
+    if (bits.length) ev += " — " + bits.join(", ");
   }
-  return '<div class="tabs">' + tabs + '</div>' + rfqCard(false) +
-    '<div class="card"><h3 style="margin-top:0">Your quote <span class="badge b-demo">Sample</span></h3>' +
-    body + '</div>' + (S.trade && S.trade.dealer===S.dealerTab ? tradeCard() : "") + auditCard();
+  return ev;
+}
+function unwrapRfqs(list){
+  return (list || []).map(function(item){
+    return item && item.rfq ? item.rfq : item;
+  }).filter(Boolean);
+}
+function markOf(market){
+  var m = market && (market.settledMark || market.settled_mark);
+  if (!m) return {mark_cents:null, n:0, confidence:"no data"};
+  return {
+    mark_cents: pick(m, ["mark_cents","markCents","median_cents"], null),
+    n: pick(m, ["n","count","observations"], 0),
+    confidence: pick(m, ["confidence"], "no data")
+  };
 }
 
-function chartCard(){
-  var dm = demoMark();
+
+/* ---- trading-desk helpers ---- */
+function fmtClock(d){ return d.toISOString().slice(11,19) + " UTC"; }
+function countdownText(r){
+  var dl = r && r.quote_deadline_at;
+  if (!dl) return {text:"—", cls:"closed"};
+  var secs = Math.floor((Date.parse(dl) - Date.now()) / 1000);
+  if (secs <= 0) return {text:"closed " + String(dl).slice(0,16).replace("T"," "), cls:"closed"};
+  var d = Math.floor(secs/86400), h = Math.floor(secs%86400/3600), m = Math.floor(secs%3600/60);
+  return {text:(d ? d+"d " : "") + h + "h " + (m<10?"0":"") + m + "m left",
+          cls: secs < 6*3600 ? "urgent" : ""};
+}
+function laneBadge(lane){
+  if (lane === "firm") return '<span class="badge b-firm">FIRM</span>';
+  if (lane === "settled") return '<span class="badge b-settled">SETTLED</span>';
+  return '<span class="badge b-ind">INDICATIVE</span>';
+}
+function loadMarketStrip(){
+  var el = document.getElementById("marketStrip");
+  if (!el) return Promise.resolve();
+  return api("/api/market").then(function(data){
+    var mark = markOf(data || {});
+    var cells = REAL_MARKS.map(function(m){
+      return '<div class="cell"><small>' + esc(m.sku.split(" — ")[0]) + ' ' + esc(m.condition) +
+        ' node</small><b>' + fmt(m.priceCents) + '</b> <span class="lane">INDICATIVE · cited</span></div>';
+    }).join("");
+    var settled = mark.mark_cents !== null && mark.mark_cents !== undefined
+      ? '<b>' + fmt(mark.mark_cents) + '</b>'
+      : '<b>suppressed</b>';
+    cells += '<div class="cell"><small>Settled mark · n=' + mark.n + ' · ' + esc(mark.confidence) +
+      '</small>' + settled + ' <span class="lane">SETTLED only' +
+      (mark.n > 0 && mark.n < 3 ? " · value hidden below n=3" : "") + '</span></div>';
+    cells += '<div class="clock" id="deskClock">' + fmtClock(new Date()) + '</div>';
+    el.innerHTML = cells;
+  }).catch(function(){
+    el.innerHTML = '<div class="cell"><small>Market</small><b>API unreachable</b></div>' +
+      '<div class="clock" id="deskClock">' + fmtClock(new Date()) + '</div>';
+  });
+}
+var PALETTE_COMMANDS = [
+  {code:"DESK", label:"Trading Desk", hash:"#/dashboard"},
+  {code:"RFQ", label:"RFQ Blotter", hash:"#/rfqs"},
+  {code:"NEW", label:"Create RFQ", hash:"#/rfqs/new"},
+  {code:"INTK", label:"Intake — messy data in", hash:"#/intake"},
+  {code:"MKT", label:"Market Board", hash:"#/market"},
+  {code:"RSCH", label:"Research", hash:"#/research"},
+  {code:"TAPE", label:"Activity Tape", hash:"#/activity"},
+  {code:"KYB", label:"Participants", hash:"#/participants"},
+  {code:"SET", label:"Settings", hash:"#/settings"}
+];
+function initPalette(){
+  var pal = document.getElementById("palette"), input = document.getElementById("paletteInput"),
+      list = document.getElementById("paletteList"), sel = 0, shown = PALETTE_COMMANDS;
+  function render(){
+    list.innerHTML = shown.map(function(c, i){
+      return '<button type="button" data-hash="' + c.hash + '" class="' + (i===sel?"sel":"") +
+        '"><span>' + esc(c.label) + '</span><span class="code">' + c.code + ' &lt;GO&gt;</span></button>';
+    }).join("");
+    Array.prototype.forEach.call(list.querySelectorAll("button"), function(b){
+      b.addEventListener("click", function(){ go(b.getAttribute("data-hash")); });
+    });
+  }
+  function go(hash){ pal.className = "palette"; location.hash = hash; }
+  function open(){ pal.className = "palette open"; input.value = ""; shown = PALETTE_COMMANDS; sel = 0; render(); input.focus(); }
+  document.getElementById("cmdkBtn").addEventListener("click", open);
+  pal.addEventListener("click", function(e){ if (e.target === pal) pal.className = "palette"; });
+  document.addEventListener("keydown", function(e){
+    if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === "k"){ e.preventDefault(); open(); }
+    if (e.key === "Escape") pal.className = "palette";
+  });
+  input.addEventListener("input", function(){
+    var q = input.value.toLowerCase();
+    shown = PALETTE_COMMANDS.filter(function(c){
+      return (c.code + " " + c.label).toLowerCase().indexOf(q) !== -1; });
+    sel = 0; render();
+  });
+  input.addEventListener("keydown", function(e){
+    if (e.key === "ArrowDown"){ e.preventDefault(); sel = Math.min(sel+1, shown.length-1); render(); }
+    if (e.key === "ArrowUp"){ e.preventDefault(); sel = Math.max(sel-1, 0); render(); }
+    if (e.key === "Enter" && shown[sel]) go(shown[sel].hash);
+  });
+  setInterval(function(){
+    var c = document.getElementById("deskClock");
+    if (c) c.textContent = fmtClock(new Date());
+  }, 1000);
+}
+function tapeTable(events){
+  if (!events.length) return emptyHtml("No events visible for this role yet.");
+  var rows = events.map(function(x){
+    var a = x.a || x, when = String(auditWhen(a)).slice(0,19).replace("T"," ");
+    return '<tr><td class="when">' + esc(when) + (when ? " UTC" : "") + '</td>' +
+      '<td><b>' + esc(auditActor(a)) + '</b></td><td>' + esc(auditEvent(a)) + '</td>' +
+      '<td>' + (x.rfqId ? '<a href="#/rfqs/' + encodeURIComponent(x.rfqId) + '">' + esc(x.rfqId) + '</a>' : "") + '</td></tr>';
+  }).join("");
+  return '<div style="overflow-x:auto"><table class="tape"><thead><tr><th>Time</th><th>Actor</th>' +
+    '<th>Event</th><th>RFQ</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+}
+
+/* ================================================================== */
+/* Views                                                               */
+/* ================================================================== */
+var viewEl = null;
+function setView(html){ viewEl.innerHTML = html; window.scrollTo(0, 0); }
+
+/* ---------- Dashboard ---------- */
+function dashboardView(){
+  setView(loadingHtml());
+  return Promise.all([
+    api("/api/bootstrap").catch(function(e){ throw e; }),
+    api("/api/health").catch(function(){ return null; }),
+    api("/api/market/history?gpu=H100").catch(function(){ return {series:[]}; })
+  ]).then(function(results){
+    var boot = results[0] || {}, health = results[1];
+    var histSeries = ((results[2] && results[2].series) || []).filter(function(x){
+      return x.source_type === "real" && x.mark_cents; });
+    var histSpark = histSeries.length >= 2
+      ? sparkline(histSeries.map(function(x){ return x.mark_cents; }))
+      : '<small>history: ' + histSeries.length + ' cited point(s) — no line drawn from one point</small>';
+    var details = Array.isArray(boot.rfqs) ? boot.rfqs : [];
+    var tapeEvents = [];
+    details.forEach(function(d){ (d.audit || []).forEach(function(a){ tapeEvents.push({rfqId:(d.rfq||{}).id, a:a}); }); });
+    tapeEvents.sort(function(x,y){ return String(auditWhen(y.a)).localeCompare(String(auditWhen(x.a))); });
+    var rfqs = unwrapRfqs(boot.rfqs);
+    var open = rfqs.filter(function(r){ return r.status === "open"; }).length;
+    var counts = (health && health.counts) || {};
+    var quoteCount = pick(counts, ["quotes","quote_count"], null);
+    var mark = markOf(boot.market || {});
+    var recent = rfqs.slice(0, 5);
+    setView(
+      '<h1>Trading Desk — AI hardware, traded like a physical commodity.</h1>' +
+      '<p class="lead">A verified buyer posts a single request for quote for GPU hardware. ' +
+      'Verified dealers answer blind — no dealer sees a rival\u2019s price. Quotes are normalised to a ' +
+      'comparable landed cost, non-compliant quotes are flagged, and accepting one quote creates a ' +
+      'binding trade tracked to settlement. The price mark comes from settled trades only: a quote is ' +
+      'an opinion, a settled trade is a receipt.</p>' +
+      '<div class="metrics" aria-label="Key metrics">' +
+        '<div class="metric"><span class="klabel">Open RFQs</span><b>' + open + '</b><small>in the database</small></div>' +
+        '<div class="metric"><span class="klabel">Blind quotes</span><b>' + (quoteCount === null ? "—" : quoteCount) + '</b><small>submitted by verified dealers</small></div>' +
+        '<div class="metric"><span class="klabel">Settled-trade mark</span><b>' + (mark.mark_cents === null ? "—" : fmt(mark.mark_cents)) + '</b>' +
+          '<small>n=' + mark.n + ', ' + esc(mark.confidence) + ' confidence' +
+          (mark.n > 0 && mark.n < 3 ? ' · value suppressed below n=3' : '') +
+          ' <span class="badge b-sample">Sample</span></small></div>' +
+        '<div class="metric"><span class="klabel">H100 reference</span><b>' + fmt(H100_REFERENCE_CENTS) + '</b>' +
+          '<small>cited used-node value <span class="badge b-real">Real public data</span></small>' +
+          histSpark + '</div>' +
+      '</div>' +
+      '<div class="how" aria-label="How it works">' +
+        howCard(1, "Buyer posts one RFQ", "Configuration, quantity, grade, warranty, lead time and delivery terms — structured, not a forwarded spreadsheet.") +
+        howCard(2, "Dealers quote blind", "Firm quotes only. No dealer sees a rival\u2019s price, rank, or the buyer\u2019s street address.") +
+        howCard(3, "Award exactly one", "Quotes ranked by landed cost, non-compliant flagged. Acceptance is binding and atomic — a second award is blocked.") +
+        howCard(4, "Settle, then mark", "Payment, shipping, delivery, inspection, settlement. Only settled trades enter the price mark.") +
+      '</div>' +
+      '<div class="card"><h3 style="margin-top:0">60-second walkthrough</h3>' +
+      '<ol class="guide">' +
+      '<li><b>Buyer:</b> open the sample RFQ — the cheapest quote ($205,000) is flagged non-compliant: 90-day lead, no warranty.</li>' +
+      '<li><b>Accept Dealer B</b> ($213,000, compliant) and tick the binding acknowledgement in the confirmation. Try a second award: the server blocks it.</li>' +
+      '<li><b>Advance settlement</b> step by step to Settled. Steps cannot be skipped.</li>' +
+      '<li><b>Market:</b> the settled-trade mark appears (n=1, low confidence), kept separate from cited real data.</li>' +
+      '<li><b>Dealer:</b> switch role above and confirm no rival price, rank, or buyer street address is visible.</li>' +
+      '</ol>' +
+      '<div class="row"><button class="btn" id="guideBtn" type="button">Start walkthrough as Buyer</button>' +
+      '<a class="btn secondary" href="#/rfqs">Browse RFQs</a>' +
+      (session.role === "buyer" ? '<a class="btn secondary" href="#/rfqs/new">Create RFQ</a>' : "") +
+      '</div></div>' +
+      chartCard(mark) +
+      '<div class="card"><div class="spread"><h3 style="margin:0">RFQ blotter</h3>' +
+      '<a href="#/rfqs">View all</a></div>' +
+      (recent.length ? rfqTable(recent) : emptyHtml("No RFQs yet. Create the first one as Buyer.")) +
+      '</div>' +
+      '<div class="desk-grid"><div>' + tradeBlotterCard(details) + '</div><div>' +
+      settlementQueueCard(details) + '</div></div>' +
+      '<div class="card"><h3 style="margin-top:0">Activity tape</h3>' +
+      tapeTable(tapeEvents.slice(0, 12)) + '</div>' +
+      hardwareCard()
+    );
+    var guide = document.getElementById("guideBtn");
+    if (guide) guide.addEventListener("click", function(){
+      setSession("buyer", "buyer-1");
+      var target = rfqs.filter(function(r){ return r.status === "open"; })[0] || rfqs[0];
+      location.hash = target ? "#/rfqs/" + encodeURIComponent(target.id) : "#/rfqs";
+      toast("Walkthrough: compare the quotes, accept Dealer B, tick the binding acknowledgement.");
+    });
+  }).catch(function(err){ setView(errorHtml(err)); });
+}
+function sparkline(values){
+  if (!values || values.length < 2) return "";
+  var w = 180, h = 34, min = Math.min.apply(null, values), max = Math.max.apply(null, values);
+  var pts = values.map(function(v, i){
+    var x = (i / (values.length - 1)) * (w - 6) + 3;
+    var y = max === min ? h / 2 : h - 4 - ((v - min) / (max - min)) * (h - 8);
+    return x.toFixed(1) + "," + y.toFixed(1);
+  }).join(" ");
+  return '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h +
+    '" role="img" aria-label="Reference value trend"><polyline fill="none" stroke="#FF4801" ' +
+    'stroke-width="2" stroke-linejoin="round" points="' + pts + '"/></svg>';
+}
+function howCard(n, title, body){
+  return '<div class="stepcard"><span class="n">' + n + '</span><b>' + esc(title) +
+    '</b><small>' + esc(body) + '</small></div>';
+}
+function chartCard(mark){
   var rowsData = REAL_MARKS.map(function(m){
-    return {label:m.sku.split(" — ")[0] + " used", cents:m.priceCents, demo:false}; });
-  if (dm.markCents !== null)
-    rowsData.push({label:"H100 settled mark (sample)", cents:dm.markCents, demo:true});
+    return {label:m.sku.split(" — ")[0] + " used", cents:m.priceCents, sample:false};
+  });
+  if (mark && mark.mark_cents !== null && mark.mark_cents !== undefined)
+    rowsData.push({label:"H100 settled mark (sample)", cents:mark.mark_cents, sample:true});
   var max = Math.max.apply(null, rowsData.map(function(r){ return r.cents; }));
   var bars = rowsData.map(function(r){
     return '<div class="bar-row"><span>' + esc(r.label) + '</span>' +
-      '<div class="bar-track"><div class="bar-fill' + (r.demo ? " demo" : "") +
+      '<div class="bar-track"><div class="bar-fill' + (r.sample ? " sample" : "") +
       '" style="width:' + Math.max(4, Math.round(r.cents / max * 100)) + '%"></div></div>' +
       '<b>' + fmt(r.cents) + '</b></div>';
   }).join("");
   return '<div class="card"><h3 style="margin-top:0">Price index view — 8-GPU node values ' +
     '<span class="badge b-real">Real public data</span>' +
-    (dm.markCents !== null ? ' <span class="badge b-demo">Sample settled mark</span>' : '') + '</h3>' +
-    '<p class="muted">Reference values from the cited source below. The sample settled-trade ' +
-    'mark, once a sample trade settles, is drawn separately and never mixed into real data.</p>' +
+    (mark && mark.mark_cents !== null && mark.mark_cents !== undefined
+      ? ' <span class="badge b-sample">Sample settled mark</span>' : '') + '</h3>' +
+    '<p class="muted">Reference values from the cited source in the Market view. The sample ' +
+    'settled-trade mark, once a sample trade settles, is drawn separately and never mixed into real data.</p>' +
     bars + '</div>';
 }
 function hardwareCard(){
@@ -476,13 +1087,581 @@ function hardwareCard(){
   return '<div class="card"><h3 style="margin-top:0">Hardware reference — why configuration is validated ' +
     '<span class="badge b-real">Real public data</span></h3>' +
     '<p class="muted">Form factor changes the specification: an NVL72 is a 72-GPU rack-scale ' +
-    'NVLink domain, not an 8-GPU node, and power/cooling is a hard facility constraint. ' +
-    'The RFQ validator rejects form-factor and GPU-memory claims that contradict this catalog.</p>' +
+    'NVLink domain, not an 8-GPU node, and power/cooling is a hard facility constraint.</p>' +
     '<div style="overflow-x:auto"><table><thead><tr><th>GPU / system</th><th>Memory</th>' +
     '<th>Interconnect</th><th>Power</th><th>Source</th></tr></thead><tbody>' + rows +
     '</tbody></table></div></div>';
 }
+function sideBadge(side){
+  var sell = String(side || "buy").toLowerCase() === "sell";
+  return '<span class="badge ' + (sell ? "b-warn" : "b-info") + '">' + (sell ? "Sell" : "Buy") + '</span>';
+}
+function rfqTable(rfqs){
+  var rows = rfqs.map(function(r){
+    var cd = countdownText(r);
+    return '<tr><td><a href="#/rfqs/' + encodeURIComponent(r.id) + '"><b>' + esc(r.id) + '</b></a>' +
+      '<div class="muted">' + esc(String(r.created_at || "").slice(0,16).replace("T"," ")) + '</div></td>' +
+      '<td>' + sideBadge(r.side) + '</td>' +
+      '<td><b>' + esc(rfqGpu(r)) + '</b> ' + esc(r.asset_type || "node") + '</td>' +
+      '<td class="num">' + esc(rfqQty(r)) + '</td>' +
+      '<td>Grade ' + esc(rfqGradeMin(r)) + ' min · ' + esc(rfqWarrantyMin(r)) + ' mo · ≤' +
+        esc(rfqMaxLead(r)) + 'd</td>' +
+      '<td>' + esc(rfqDelivery(r)) + '</td>' +
+      '<td><span class="countdown ' + cd.cls + '">' + esc(cd.text) + '</span></td>' +
+      '<td>' + statusBadge(r.status) + '</td></tr>';
+  }).join("");
+  return '<div style="overflow-x:auto"><table class="blotter"><thead><tr><th>RFQ / posted UTC</th><th>Side</th>' +
+    '<th>Asset</th><th class="num">Qty</th><th>Terms</th><th>Delivery</th><th>Quote deadline</th><th>Status</th></tr></thead><tbody>' + rows +
+    '</tbody></table></div>';
+}
+function tradeBlotterCard(details){
+  var trades = (details || []).filter(function(d){ return d && d.trade; });
+  if (!trades.length)
+    return '<div class="card"><h3 style="margin-top:0">Trade blotter</h3>' +
+      emptyHtml("No binding trades visible for this role yet. Accept a compliant firm quote to print the first trade.") + '</div>';
+  var rows = trades.map(function(d){
+    var t = d.trade, r = d.rfq || {};
+    return '<tr><td><a href="#/rfqs/' + encodeURIComponent(t.rfq_id) + '"><b>' + esc(t.id) + '</b></a>' +
+      '<div class="muted">' + esc(String(t.created_at || "").slice(0,16).replace("T"," ")) + ' UTC</div></td>' +
+      '<td><b>' + esc(rfqGpu(r)) + '</b> × ' + esc(pick(t,["quantity","qty"],"—")) + '</td>' +
+      '<td>' + esc(tradeWinner(t)) + '</td>' +
+      '<td class="num"><b>' + fmt(tradeUnitCents(t)) + '</b></td>' +
+      '<td class="num"><b>' + fmt(tradeTotalCents(t)) + '</b></td>' +
+      '<td>' + laneBadge(t.status === "settled" ? "settled" : "firm") + ' ' + statusBadge(t.status) + '</td></tr>';
+  }).join("");
+  return '<div class="card"><h3 style="margin-top:0">Trade blotter <span class="badge b-sample">Sample</span></h3>' +
+    '<div style="overflow-x:auto"><table class="blotter"><thead><tr><th>Trade / time</th><th>Asset</th>' +
+    '<th>Counterparty</th><th class="num">Landed / node</th><th class="num">Total</th><th>State</th></tr></thead>' +
+    '<tbody>' + rows + '</tbody></table></div></div>';
+}
+function settlementQueueCard(details){
+  var open = (details || []).filter(function(d){
+    return d && d.trade && ["settled","cancelled"].indexOf(d.trade.status) === -1; });
+  if (!open.length)
+    return '<div class="card"><h3 style="margin-top:0">Settlement queue</h3>' +
+      emptyHtml("Queue clear — no trade is waiting on payment, shipment, delivery or inspection.") + '</div>';
+  var rows = open.map(function(d){
+    var t = d.trade;
+    var age = t.created_at ? Math.max(0, Math.floor((Date.now() - Date.parse(t.created_at)) / 3600000)) : null;
+    var next = (t.legal_next || []).map(function(n){ return SETTLEMENT_LABELS[n] || n; }).join(" / ");
+    return '<tr><td><a href="#/rfqs/' + encodeURIComponent(t.rfq_id) + '"><b>' + esc(t.id) + '</b></a></td>' +
+      '<td>' + statusBadge(t.status) + '</td>' +
+      '<td class="num">' + (age === null ? "—" : age + "h") + '</td>' +
+      '<td>' + esc(next || "—") + '</td></tr>';
+  }).join("");
+  return '<div class="card"><h3 style="margin-top:0">Settlement queue</h3>' +
+    '<p class="muted">Physical stages, gated like a cargo: payment → shipment → delivery → inspection evidence → settled. No stage skipped.</p>' +
+    '<div style="overflow-x:auto"><table class="blotter"><thead><tr><th>Trade</th><th>Stage</th>' +
+    '<th class="num">Age</th><th>Next legal step</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
+}
+
+/* ---------- RFQ list ---------- */
+function rfqListView(){
+  setView(loadingHtml());
+  return api("/api/rfqs").then(function(data){
+    var rfqs = unwrapRfqs(Array.isArray(data) ? data : data.rfqs);
+    setView(
+      '<div class="spread"><h1 style="margin-bottom:0">RFQ Blotter</h1>' +
+      (session.role === "buyer"
+        ? '<a class="btn" href="#/rfqs/new">Create RFQ</a>'
+        : '<span class="muted">Acting as ' + esc(actorLabel()) + ' — switch to Buyer to create an RFQ.</span>') +
+      '</div>' +
+      '<p class="lead">Every RFQ below is stored in the backend database. ' +
+      (session.role === "dealer"
+        ? "As a dealer you see delivery state only, and only your own quote inside each RFQ."
+        : session.role === "market"
+          ? "As Market you see public terms only — no private quotes or addresses."
+          : "As buyer you see all blind quotes ranked by landed cost inside each RFQ.") + '</p>' +
+      '<div class="card">' +
+      '<div class="toolbar">' +
+        '<div class="grow"><label for="rfqSearch">Search</label>' +
+        '<input id="rfqSearch" type="search" placeholder="Search by RFQ id, GPU, delivery…"></div>' +
+        '<div><label for="rfqStatusF">Status</label><select id="rfqStatusF">' +
+        '<option value="">All statuses</option><option value="open">Open</option>' +
+        '<option value="awarded">Awarded</option><option value="settled">Settled</option>' +
+        '<option value="cancelled">Cancelled</option></select></div>' +
+        '<div><label for="rfqSideF">Side</label><select id="rfqSideF">' +
+        '<option value="">Buy + Sell</option><option value="buy">Buy</option>' +
+        '<option value="sell">Sell</option></select></div>' +
+      '</div><div id="rfqListBody"></div></div>'
+    );
+    function applyFilters(){
+      var q = (document.getElementById("rfqSearch").value || "").toLowerCase();
+      var st = document.getElementById("rfqStatusF").value;
+      var sd = document.getElementById("rfqSideF").value;
+      var rows = rfqs.filter(function(r){
+        if (st && r.status !== st) return false;
+        if (sd && String(r.side || "buy").toLowerCase() !== sd) return false;
+        if (q && JSON.stringify(r).toLowerCase().indexOf(q) === -1) return false;
+        return true;
+      });
+      document.getElementById("rfqListBody").innerHTML = rows.length ? rfqTable(rows)
+        : emptyHtml(rfqs.length ? "No RFQs match the current search and filters."
+          : session.role === "market"
+            ? "Individual RFQs are private to participants. Public prices are in the Market view."
+            : "No RFQs yet." + (session.role === "buyer" ? " Create the first one." : ""));
+    }
+    ["rfqSearch","rfqStatusF","rfqSideF"].forEach(function(id){
+      document.getElementById(id).addEventListener("input", applyFilters);
+      document.getElementById(id).addEventListener("change", applyFilters);
+    });
+    applyFilters();
+  }).catch(function(err){ setView(errorHtml(err)); });
+}
+
+/* ---------- Create RFQ ---------- */
+function createRfqView(){
+  if (session.role !== "buyer"){
+    setView('<div class="card"><h3 style="margin-top:0">Buyer only</h3>' +
+      '<p class="muted">You are acting as ' + esc(actorLabel()) +
+      '. Switch to Buyer in the top bar to create an RFQ.</p>' +
+      '<a class="btn secondary" href="#/rfqs">Back to RFQs</a></div>');
+    return Promise.resolve();
+  }
+  var gpuOpts = GPUS.map(function(g){
+    return '<option value="' + g + '"' + (g === "H100" ? " selected" : "") + '>' + g + ' — 8-GPU node</option>';
+  }).join("");
+  setView(
+    '<h1>Create RFQ</h1>' +
+    '<p class="lead">Structured terms are what make dealer quotes comparable. ' +
+    'Dealers will see the delivery state only; city and street stay private until award.</p>' +
+    '<form id="rfqForm" class="card" novalidate>' +
+    '<div class="formgrid">' +
+      field("Side", '<select id="f-side"><option value="buy" selected>Buy — I want to purchase</option>' +
+        '<option value="sell">Sell — I want to sell / liquidate</option></select>') +
+      field("GPU", '<select id="f-gpu">' + gpuOpts + '</select>') +
+      field("Quantity (nodes)", '<input id="f-qty" type="number" min="1" max="1000" step="1" value="4">', "qty") +
+      field("Grade minimum", '<select id="f-grade"><option value="A">A — new / sealed</option>' +
+        '<option value="B">B — refurbished / like-new</option>' +
+        '<option value="C" selected>C — used / tested</option></select>') +
+      field("Warranty floor (months)", '<input id="f-warranty" type="number" min="0" max="120" step="1" value="12">', "warranty") +
+      field("Max lead time (days)", '<input id="f-lead" type="number" min="1" max="365" step="1" value="45">', "lead") +
+      field("Delivery city", '<input id="f-city" type="text" placeholder="Dallas" autocomplete="address-level2">', "city") +
+      field("Delivery state", '<input id="f-state" type="text" placeholder="TX" maxlength="2" style="text-transform:uppercase">', "state") +
+      field("Delivery street", '<input id="f-street" type="text" placeholder="1 Example Way" autocomplete="street-address">', "street") +
+    '</div>' +
+    '<div class="row"><button class="btn" id="rfqSubmit" type="submit">Post RFQ to dealers</button>' +
+    '<a class="btn secondary" href="#/rfqs">Cancel</a></div>' +
+    '<p class="muted">Posting creates the RFQ in the database and writes an audit event. ' +
+    'It does not bind you to any quote — only accepting a quote creates a binding trade.</p>' +
+    '</form>'
+  );
+  document.getElementById("rfqForm").addEventListener("submit", function(ev){
+    ev.preventDefault();
+    var body = {
+      side: document.getElementById("f-side").value,
+      gpu: document.getElementById("f-gpu").value,
+      quantity: parseInt(document.getElementById("f-qty").value, 10),
+      grade_minimum: document.getElementById("f-grade").value,
+      warranty_min_months: parseInt(document.getElementById("f-warranty").value, 10),
+      max_lead_days: parseInt(document.getElementById("f-lead").value, 10),
+      delivery_city: document.getElementById("f-city").value.trim(),
+      delivery_state: document.getElementById("f-state").value.trim().toUpperCase(),
+      delivery_street: document.getElementById("f-street").value.trim()
+    };
+    var valid = true;
+    valid = checkField("qty", body.quantity >= 1, "Enter a quantity of at least 1.") && valid;
+    valid = checkField("warranty", body.warranty_min_months >= 0, "Enter 0 or more months.") && valid;
+    valid = checkField("lead", body.max_lead_days >= 1, "Enter at least 1 day.") && valid;
+    valid = checkField("city", !!body.delivery_city, "Delivery city is required.") && valid;
+    valid = checkField("state", /^[A-Z]{2}$/.test(body.delivery_state), "Use the 2-letter state code, e.g. TX.") && valid;
+    valid = checkField("street", !!body.delivery_street, "Delivery street is required (kept private until award).") && valid;
+    if (!valid) { toast("Fix the highlighted fields and try again.", true); return; }
+    var btn = document.getElementById("rfqSubmit");
+    btn.disabled = true; btn.textContent = "Posting…";
+    api("/api/rfqs", {method:"POST", body:body}).then(function(data){
+      var rfq = (data && (data.rfq || data)) || {};
+      toast("RFQ posted" + (rfq.id ? " — " + rfq.id : "") + ". Dealers can now quote blind.");
+      location.hash = rfq.id ? "#/rfqs/" + encodeURIComponent(rfq.id) : "#/rfqs";
+    }).catch(function(err){
+      btn.disabled = false; btn.textContent = "Post RFQ to dealers";
+      toast(err.message, true);
+    });
+  });
+  return Promise.resolve();
+}
+function field(label, control, errKey){
+  return '<div><label>' + esc(label) + '</label>' + control +
+    (errKey ? '<div class="field-err" id="err-' + errKey + '"></div>' : "") + '</div>';
+}
+function checkField(key, ok, msg){
+  var el = document.getElementById("err-" + key);
+  if (el){ el.textContent = ok ? "" : msg; el.style.display = ok ? "none" : "block"; }
+  return ok;
+}
+
+/* ---------- RFQ detail ---------- */
+function rfqDetailView(id){
+  if (session.role === "market"){
+    setView('<div class="card"><h3 style="margin-top:0">Private while live</h3>' +
+      '<p class="muted">The Market role cannot view individual RFQs or quotes — the API withholds them. ' +
+      'Public price data and the settled-trade mark are in the Market view.</p>' +
+      '<a class="btn" href="#/market">Open Market</a></div>');
+    return Promise.resolve();
+  }
+  setView(loadingHtml());
+  return api("/api/rfqs/" + encodeURIComponent(id)).then(function(data){
+    renderRfqDetail(id, data || {});
+  }).catch(function(err){ setView(errorHtml(err)); });
+}
+function rfqTermsCard(r){
+  return '<div class="card"><div class="row"><h3 style="margin:0">RFQ ' + esc(r.id) + '</h3>' +
+    '<span class="badge b-sample">Sample scenario</span>' + statusBadge(r.status) + '</div>' +
+    '<div class="grid" style="margin-top:12px">' +
+    kv("Asset", rfqQty(r) + " × " + rfqGpu(r) + " 8-GPU node") +
+    kv("Grade minimum", rfqGradeMin(r) + " (A new · B refurbished · C used)") +
+    kv("Warranty floor", rfqWarrantyMin(r) + " months") +
+    kv("Max lead time", rfqMaxLead(r) + " days") +
+    kv("Delivery", rfqDelivery(r)) +
+    kv("Buyer", pick(r, ["buyer_name","buyerName","buyer_id","buyerId"], "Verified buyer")) +
+    '</div></div>';
+}
+function quoteCompliance(q){
+  if (q.compliant)
+    return '<span class="badge b-good">Compliant</span>';
+  var reasons = (q.reasons || []).join("; ");
+  return '<span class="badge b-bad">Non-compliant</span>' +
+    (reasons ? '<div class="muted">' + esc(reasons) + '</div>' : "");
+}
+function buyerQuotesCard(rfq, quotes){
+  var sorted = quotes.slice().sort(function(a, b){
+    if (!!a.compliant !== !!b.compliant) return a.compliant ? -1 : 1;
+    return (a.landed_unit_cents || 0) - (b.landed_unit_cents || 0);
+  });
+  if (!sorted.length)
+    return '<div class="card"><h3 style="margin-top:0">Blind quotes</h3>' +
+      emptyHtml("No quotes yet. Dealers quote blind — switch to a Dealer role above to submit one, then come back as Buyer.") + '</div>';
+  var canAward = rfq.status === "open";
+  var best = (sorted.filter(function(q){ return q.compliant; })[0] || {}).landed_unit_cents || null;
+  var rows = sorted.map(function(q, qi){
+    var status = q.status && q.status !== "submitted"
+      ? ' <span class="badge b-warn">' + esc(q.status) + '</span>' : "";
+    var acceptBtn = canAward
+      ? '<button class="btn small" type="button" data-accept="' + esc(q.id) + '"' +
+        (q.compliant ? "" : " disabled title=\"Non-compliant quotes cannot win\"") + '>Accept</button>'
+      : '<span class="muted">—</span>';
+    var vsBest = best && q.landed_unit_cents
+      ? ((q.landed_unit_cents - best) / best * 100) : null;
+    var barW = best && q.landed_unit_cents ? Math.min(100, Math.round(best / q.landed_unit_cents * 100)) : 0;
+    return '<tr><td class="num">' + (qi + 1) + '</td><td><b>' + esc(q.dealer_name || q.dealer_id || "Dealer") + '</b>' + status +
+      '<div>' + laneBadge("firm") + '</div></td>' +
+      '<td class="num">' + fmt(q.unit_cents) + '</td>' +
+      '<td class="num">' + fmt(q.shipping_cents) + '</td>' +
+      '<td class="num"><b>' + fmt(q.landed_unit_cents) + '</b>' +
+      '<div class="ladder-bar"><div class="' + (q.compliant ? "" : "noncomp") + '" style="width:' + barW + '%"></div></div>' +
+      '<div class="muted">' + (vsBest === null ? "" : vsBest <= 0.01 ? "best compliant" : "+" + vsBest.toFixed(1) + "% vs best") + '</div></td>' +
+      '<td class="num"><b>' + fmt(q.landed_total_cents) + '</b><div class="muted">' + fmtCents(q.landed_total_cents) + '</div></td>' +
+      '<td>Grade ' + esc(q.grade) + ' · ' + esc(q.lead_days) + 'd lead · ' + esc(q.warranty_months) + ' mo warranty</td>' +
+      '<td>' + quoteCompliance(q) + '</td>' +
+      '<td>' + acceptBtn + '</td></tr>';
+  }).join("");
+  return '<div class="card"><h3 style="margin-top:0">Quote ladder — blind firm quotes ranked by landed cost ' +
+    '<span class="badge b-sample">Sample quotes</span></h3>' +
+    '<p class="muted">Cheapest headline does not win if it breaks the RFQ terms. ' +
+    'Accepting opens a binding confirmation and can happen exactly once — the server rejects a second award.</p>' +
+    '<div style="overflow-x:auto"><table class="blotter"><thead><tr><th class="num">#</th><th>Dealer</th><th class="num">Unit price</th><th class="num">Shipping</th>' +
+    '<th class="num">Landed / node</th><th class="num">Landed total</th><th>Terms</th><th>Compliance</th><th></th></tr></thead>' +
+    '<tbody>' + rows + '</tbody></table></div></div>';
+}
+function dealerQuoteCard(rfq, quotes){
+  var mine = quotes.filter(function(q){
+    return (q.dealer_id || q.dealerId) === session.actor;
+  })[0] || quotes[0];
+  var blindNote = '<p class="muted">Blind market: you cannot see any other dealer\u2019s price, ' +
+    'identity in the ranking, or your rank. The buyer\u2019s city and street stay hidden until award. ' +
+    'One firm quote per dealer per RFQ.</p>';
+  if (mine){
+    return '<div class="card"><h3 style="margin-top:0">Your quote <span class="badge b-sample">Sample</span></h3>' +
+      '<div class="grid">' +
+      kv("Your unit price", fmt(mine.unit_cents) + " / node") +
+      kv("Your shipping", fmt(mine.shipping_cents)) +
+      kv("Your landed price", fmt(mine.landed_unit_cents) + " / node") +
+      kv("Your landed total", fmt(mine.landed_total_cents)) +
+      kv("Your terms", "Grade " + mine.grade + " · " + mine.lead_days + "d · " + mine.warranty_months + " mo") +
+      kv("Quote status", mine.status || "submitted") +
+      '</div>' + '<p style="margin:12px 0 0">' + quoteCompliance(mine) + '</p>' + blindNote + '</div>';
+  }
+  if (rfq.status !== "open"){
+    return '<div class="card"><h3 style="margin-top:0">Your quote</h3>' +
+      emptyHtml("This RFQ is " + rfq.status + " — quoting is closed, and you did not quote on it.") +
+      blindNote + '</div>';
+  }
+  return '<div class="card"><h3 style="margin-top:0">Submit a blind firm quote</h3>' + blindNote +
+    '<form id="quoteForm" novalidate><div class="formgrid">' +
+    field("Unit price per node (USD)", '<input id="q-price" type="number" min="1" step="any" placeholder="213000">', "qprice") +
+    field("Shipping total (USD)", '<input id="q-shipping" type="number" min="0" step="any" value="0">', "qship") +
+    field("Grade offered", '<select id="q-grade"><option value="A">A — new</option>' +
+      '<option value="B">B — refurbished</option><option value="C" selected>C — used</option></select>') +
+    field("Lead time (days)", '<input id="q-lead" type="number" min="1" step="1" value="30">', "qlead") +
+    field("Warranty (months)", '<input id="q-warranty" type="number" min="0" step="1" value="12">', "qwarranty") +
+    '</div><button class="btn" id="quoteSubmit" type="submit">Submit blind firm quote</button>' +
+    '<p class="muted">Firm means firm: if the buyer accepts, the landed total becomes a binding trade.</p>' +
+    '</form></div>';
+}
+function tradeCard(trade){
+  if (!trade) return "";
+  var steps = SETTLEMENT_ORDER.map(function(s){
+    var idx = SETTLEMENT_ORDER.indexOf(s), cur = SETTLEMENT_ORDER.indexOf(trade.status);
+    var cls = trade.status === s ? "now" : (cur > idx && cur !== -1 ? "done" : "");
+    return '<span class="step ' + cls + '">' + esc(SETTLEMENT_LABELS[s] || s) + '</span>';
+  }).join("");
+  var next = (trade.legal_next || LEGAL_NEXT[trade.status] || []).map(function(n){
+    return '<button class="btn secondary small" type="button" data-transition="' + esc(n) + '">' +
+      'Advance: ' + esc(SETTLEMENT_LABELS[n] || n) + '</button>';
+  }).join(" ");
+  var total = tradeTotalCents(trade), unit = tradeUnitCents(trade);
+  return '<div class="card" id="tradeCard"><h3 style="margin-top:0">Binding trade ' +
+    '<span class="badge b-sample">Sample</span> ' + statusBadge(trade.status) + '</h3>' +
+    '<div class="grid">' +
+    kv("Winner", tradeWinner(trade)) +
+    kv("Landed unit price", fmt(unit) + " / node") +
+    kv("Quantity", pick(trade, ["quantity","qty"], "—") + " nodes") +
+    kv("Total", fmt(total) + "  (" + fmtCents(total) + ")") +
+    kv("Settlement status", SETTLEMENT_LABELS[trade.status] || trade.status || "—") +
+    '</div>' +
+    '<div class="steps" aria-label="Settlement progress">' + steps + '</div>' +
+    (next
+      ? '<div class="row">' + next + '</div>' +
+        '<p class="muted">Only legal next steps are offered, and the server rejects illegal jumps. ' +
+        'Inspection must pass before settlement; only a settled trade enters the price mark.</p>'
+      : '<p class="muted">Trade is ' + esc(trade.status) + ' — no further transitions.' +
+        (trade.status === "settled" ? ' Its price is now one anonymised observation in the Market mark.' : '') + '</p>') +
+    '</div>';
+}
+function auditCard(audit, title){
+  var items = (audit || []).map(function(a){
+    var when = String(auditWhen(a)).slice(0, 19).replace("T", " ");
+    return '<li><span class="muted">' + esc(when) + (when ? " UTC" : "") + '</span> · <b>' +
+      esc(auditActor(a)) + '</b> — ' + esc(auditEvent(a)) + '</li>';
+  }).join("");
+  return '<div class="card"><h3 style="margin-top:0">' + esc(title || "Audit timeline (append-only)") + '</h3>' +
+    (items ? '<ul class="timeline">' + items + '</ul>'
+           : emptyHtml("No audit events yet.")) + '</div>';
+}
+function renderRfqDetail(id, data){
+  var rfq = data.rfq || {};
+  var quotes = data.quotes || [];
+  var trade = data.trade || null;
+  var audit = data.audit || [];
+  var body = '<p style="margin:18px 0 0"><a href="#/rfqs">← All RFQs</a></p>' +
+    '<h1 style="margin-top:8px">' + esc(rfqQty(rfq)) + ' × ' + esc(rfqGpu(rfq)) + ' nodes</h1>' +
+    '<p class="lead">Acting as <b>' + esc(actorLabel()) + '</b>. ' +
+    (session.role === "buyer" ? "You see every blind quote, ranked by landed cost."
+      : session.role === "dealer" ? "You see the terms and only your own quote — the market stays blind."
+      : "Market role sees public terms only; private quotes and addresses are withheld by the API.") + '</p>' +
+    rfqTermsCard(rfq);
+  if (session.role === "buyer") body += buyerQuotesCard(rfq, quotes);
+  else if (session.role === "dealer") body += dealerQuoteCard(rfq, quotes);
+  else body += '<div class="card"><h3 style="margin-top:0">Quotes</h3>' +
+    emptyHtml("Private while the RFQ is live. The Market view shows the settled-trade mark, never individual quotes.") + '</div>';
+  body += tradeCard(trade) + auditCard(audit);
+  setView(body);
+  bindDetailEvents(id, rfq, quotes, trade);
+}
+function bindDetailEvents(id, rfq, quotes, trade){
+  Array.prototype.forEach.call(document.querySelectorAll("[data-accept]"), function(btn){
+    btn.addEventListener("click", function(){
+      var q = quotes.filter(function(x){ return String(x.id) === btn.getAttribute("data-accept"); })[0];
+      if (q) openAwardModal(id, rfq, q);
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-transition]"), function(btn){
+    btn.addEventListener("click", function(){
+      if (!trade) return;
+      btn.disabled = true;
+      api("/api/trades/" + encodeURIComponent(trade.id) + "/transition",
+          {method:"POST", body:{to:btn.getAttribute("data-transition")}})
+        .then(function(){
+          toast("Settlement advanced to " +
+            (SETTLEMENT_LABELS[btn.getAttribute("data-transition")] || btn.getAttribute("data-transition")) + ".");
+          return rfqDetailView(id).then(scrollToTrade);
+        })
+        .catch(function(err){ btn.disabled = false; toast(err.message, true); });
+    });
+  });
+  var form = document.getElementById("quoteForm");
+  if (form) form.addEventListener("submit", function(ev){
+    ev.preventDefault();
+    var price = parseFloat(document.getElementById("q-price").value);
+    var shipping = parseFloat(document.getElementById("q-shipping").value || "0");
+    var lead = parseInt(document.getElementById("q-lead").value, 10);
+    var warranty = parseInt(document.getElementById("q-warranty").value, 10);
+    var valid = true;
+    valid = checkField("qprice", price > 0, "Enter a positive unit price in dollars.") && valid;
+    valid = checkField("qship", shipping >= 0, "Shipping cannot be negative.") && valid;
+    valid = checkField("qlead", lead >= 1, "Enter at least 1 day.") && valid;
+    valid = checkField("qwarranty", warranty >= 0, "Enter 0 or more months.") && valid;
+    if (!valid) { toast("Fix the highlighted fields and try again.", true); return; }
+    var btn = document.getElementById("quoteSubmit");
+    btn.disabled = true; btn.textContent = "Submitting…";
+    api("/api/rfqs/" + encodeURIComponent(id) + "/quotes", {method:"POST", body:{
+      unit_cents: Math.round(price * 100),
+      shipping_cents: Math.round(shipping * 100),
+      grade: document.getElementById("q-grade").value,
+      lead_days: lead,
+      warranty_months: warranty
+    }}).then(function(){
+      toast("Blind firm quote submitted and stored. Other dealers still cannot see it.");
+      return rfqDetailView(id);
+    }).catch(function(err){
+      btn.disabled = false; btn.textContent = "Submit blind firm quote";
+      toast(err.message, true);
+    });
+  });
+}
+function scrollToTrade(){
+  var tc = document.getElementById("tradeCard");
+  if (tc) tc.scrollIntoView({behavior:"smooth", block:"start"});
+}
+
+/* ---------- Award confirmation modal ---------- */
+var modalState = null;
+function openAwardModal(rfqId, rfq, quote){
+  modalState = {rfqId:rfqId, quote:quote, idempotencyKey:newIdempotencyKey("award"),
+                lastFocus:document.activeElement};
+  var box = document.getElementById("modalBox");
+  box.innerHTML =
+    '<h3 id="modalTitle">Confirm binding award</h3>' +
+    '<p class="muted">Accepting this quote creates a <b>binding trade</b> immediately. ' +
+    'Every other quote on this RFQ is rejected, and a second award is blocked by the server.</p>' +
+    '<div class="grid">' +
+    kv("Winner", quote.dealer_name || quote.dealer_id || "Dealer") +
+    kv("Asset", rfqQty(rfq) + " × " + rfqGpu(rfq) + " nodes") +
+    kv("Landed / node", fmt(quote.landed_unit_cents)) +
+    kv("Landed total", fmt(quote.landed_total_cents) + " (" + fmtCents(quote.landed_total_cents) + ")") +
+    kv("Terms", "Grade " + quote.grade + " · " + quote.lead_days + "d lead · " + quote.warranty_months + " mo warranty") +
+    kv("Delivery", rfqDelivery(rfq)) +
+    '</div>' +
+    '<label class="check" for="bindingAck"><input type="checkbox" id="bindingAck">' +
+    '<span>I understand acceptance creates a <b>binding trade</b> at the landed total above.</span></label>' +
+    '<div class="row" style="justify-content:flex-end">' +
+    '<button class="btn secondary" type="button" id="modalCancel">Cancel</button>' +
+    '<button class="btn" type="button" id="modalConfirm" disabled>Accept — create binding trade</button>' +
+    '</div>';
+  document.getElementById("modalBack").className = "modal-back open";
+  var ack = document.getElementById("bindingAck");
+  var confirm = document.getElementById("modalConfirm");
+  ack.addEventListener("change", function(){ confirm.disabled = !ack.checked; });
+  document.getElementById("modalCancel").addEventListener("click", closeAwardModal);
+  confirm.addEventListener("click", function(){
+    if (!ack.checked || !modalState) return;
+    confirm.disabled = true; confirm.textContent = "Awarding…";
+    api("/api/rfqs/" + encodeURIComponent(modalState.rfqId) + "/award", {
+      method:"POST",
+      body:{quote_id:modalState.quote.id, binding_ack:true},
+      idempotencyKey:modalState.idempotencyKey
+    }).then(function(data){
+      var trade = data && (data.trade || data);
+      var total = trade ? tradeTotalCents(trade) : modalState.quote.landed_total_cents;
+      closeAwardModal();
+      toast("Binding trade created: " + fmt(total) + " total. All other quotes rejected.");
+      return rfqDetailView(rfqId).then(scrollToTrade);
+    }).catch(function(err){
+      confirm.disabled = !ack.checked;
+      confirm.textContent = "Accept — create binding trade";
+      toast(err.message, true);
+    });
+  });
+  ack.focus();
+}
+function closeAwardModal(){
+  document.getElementById("modalBack").className = "modal-back";
+  if (modalState && modalState.lastFocus && modalState.lastFocus.focus)
+    modalState.lastFocus.focus();
+  modalState = null;
+}
+
+/* ---------- Market ---------- */
 function marketView(){
+  setView(loadingHtml());
+  return Promise.all([api("/api/market"),
+    api("/api/market/history").catch(function(){ return {series:[]}; })]).then(function(res){
+    var data = res[0] || {}, hist = (res[1] && res[1].series) || [];
+    var observations = data.observations || [];
+    var mark = markOf(data);
+    setView(
+      '<h1>Market Board</h1>' +
+      '<p class="lead">Two kinds of numbers live here and they are never mixed: cited public ' +
+      'reference data, and the settled-trade mark from this desk. A quote is an opinion; ' +
+      'a settled trade is a receipt.</p>' +
+      chartCard(mark) +
+      historyBoardCard(hist) +
+      settledMarkCard(mark) +
+      observationsCard(observations) +
+      citedReferenceCard() +
+      rentalCard() +
+      hardwareCard() +
+      '<div class="card"><h3 style="margin-top:0">Methodology</h3>' +
+      '<p class="muted">The settled-trade mark is the median landed unit price of trades that reached ' +
+      '<b>Settled</b> on this desk — inspection passed, payment secured, hardware delivered. ' +
+      'Firm quotes, however competitive, never enter the mark. Each settled trade contributes one ' +
+      'anonymised observation; counterparties are never shown. The observation count (n) and confidence ' +
+      'travel with the mark so a thin sample cannot masquerade as a deep market. Cited public values are ' +
+      'appraisals, asking prices and rental list medians from the named sources — useful context, ' +
+      'not executed-trade evidence.</p></div>'
+    );
+  }).catch(function(err){ setView(errorHtml(err)); });
+}
+function historyBoardCard(hist){
+  var bySku = {};
+  (hist || []).forEach(function(x){
+    var k = x.sku + "|" + x.source_type;
+    if (!bySku[k]) bySku[k] = {sku:x.sku, lane:x.source_type, pts:[]};
+    bySku[k].pts.push(x);
+  });
+  var rows = Object.keys(bySku).sort().map(function(k){
+    var g = bySku[k], last = g.pts[g.pts.length - 1];
+    var vals = g.pts.filter(function(x){ return x.mark_cents; }).map(function(x){ return x.mark_cents; });
+    var chg = vals.length >= 2 ? (vals[vals.length-1] - vals[0]) / vals[0] * 100 : null;
+    return '<tr><td><b>' + esc(g.sku) + '</b></td>' +
+      '<td>' + laneBadge(g.lane === "real" ? "indicative" : "settled") + '</td>' +
+      '<td class="num"><b>' + (last.mark_cents ? fmt(last.mark_cents) : "suppressed") + '</b>' +
+      '<div class="muted">n=' + last.n + ' · ' + esc(last.date) + '</div></td>' +
+      '<td class="num">' + (chg === null ? "—" : (chg >= 0 ? "▲ +" : "▼ ") + chg.toFixed(1) + "%") + '</td>' +
+      '<td>' + (vals.length >= 2 ? sparkline(vals) : '<span class="muted">one point — no line</span>') + '</td></tr>';
+  }).join("");
+  return '<div class="card"><h3 style="margin-top:0">Intelligence board — history by lane</h3>' +
+    '<p class="muted">Sparklines and change come only from stored history points. ' +
+    'Cited lanes are indicative; settled lanes publish value only at n≥3.</p>' +
+    (rows ? '<div style="overflow-x:auto"><table class="blotter"><thead><tr><th>Series</th><th>Lane</th>' +
+      '<th class="num">Last</th><th class="num">Change</th><th>History</th></tr></thead><tbody>' + rows +
+      '</tbody></table></div>' : emptyHtml("No history series returned by the API yet.")) + '</div>';
+}
+function settledMarkCard(mark){
+  return '<div class="card"><h3 style="margin-top:0">Settled-trade price mark — H100 node ' +
+    '<span class="badge b-sample">Sample</span></h3>' +
+    (mark.mark_cents === null || mark.mark_cents === undefined
+      ? '<p class="muted">No settled sample trade yet (n=0, confidence: no data). Award a quote as Buyer ' +
+        'and step settlement to “Settled” — only then does a mark appear. Quotes never enter the mark.</p>'
+      : '<div class="grid">' + kv("Mark (median settled)", fmt(mark.mark_cents) + " / node") +
+        kv("Observations (n)", String(mark.n)) + kv("Confidence", mark.confidence) +
+        kv("Counterparties", "never shown") + '</div>') +
+    '</div>';
+}
+function observationsCard(observations){
+  if (!observations.length)
+    return '<div class="card"><h3 style="margin-top:0">Market observations from the API</h3>' +
+      emptyHtml("The API returned no stored observations yet. Cited public reference data is shown below.") + '</div>';
+  var rows = observations.map(function(o){
+    var cents = pick(o, ["price_cents","value_cents","mark_cents","cents"], null);
+    var url = pick(o, ["url","source_url","sourceUrl"], null);
+    var source = pick(o, ["source","source_name"], "—");
+    var when = pick(o, ["observed_date","observed_at","date","as_of","accessed_date","created_at"], "");
+    return '<tr><td>' + esc([o.gpu, o.configuration, o.metric].filter(Boolean).join(" · ") ||
+      pick(o, ["sku","asset","label"], "—")) +
+      (o.note ? '<div class="muted">' + esc(o.note) + '</div>' : "") + '</td>' +
+      '<td>' + esc(pick(o, ["condition","grade"], "—")) + '</td>' +
+      '<td><b>' + fmt(cents) + '</b></td>' +
+      '<td class="muted">' + esc(source) + (when ? " · " + esc(String(when).slice(0,10)) : "") +
+      (url ? ' · <a href="' + esc(url) + '" target="_blank" rel="noopener">source</a>' : "") + '</td></tr>';
+  }).join("");
+  return '<div class="card"><h3 style="margin-top:0">Market observations from the API ' +
+    '<span class="badge b-real">Real public data</span></h3>' +
+    '<p class="muted">Stored in the backend database by the data pipeline; every row carries its source and date.</p>' +
+    '<div style="overflow-x:auto"><table><thead><tr><th>Configuration</th><th>Condition</th>' +
+    '<th>Value</th><th>Source</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
+}
+function citedReferenceCard(){
   var markRows = REAL_MARKS.map(function(m){
     return '<tr><td>' + esc(m.sku) + '</td><td>' + esc(m.condition) + '</td><td><b>' +
       fmt(m.priceCents) + '</b></td><td class="muted">' + esc(m.source) +
@@ -498,114 +1677,1133 @@ function marketView(){
       '</b></td><td class="muted">' + esc(m.source) + ' · <a href="' + esc(m.url) +
       '" target="_blank" rel="noopener">source</a></td></tr>';
   }).join("");
-  var rentalRows = REAL_RENTAL.map(function(m){
-    return '<tr><td>' + esc(m.gpu) + '</td><td><b>' + esc(m.median) + '</b></td><td>' +
-      m.providers + ' providers</td></tr>';
-  }).join("");
-  var dm = demoMark();
-  return chartCard() + hardwareCard() +
-    '<div class="card"><h3 style="margin-top:0">Public hardware reference values ' +
+  return '<div class="card"><h3 style="margin-top:0">Public hardware reference values ' +
     '<span class="badge b-real">Real public data</span></h3>' +
     '<p class="muted">Appraisal/reference values from the named source and date — not live quotes. ' +
     'Different sources disagree; that is exactly why a settled-trade mark matters.</p>' +
     '<div style="overflow-x:auto"><table><thead><tr><th>Configuration</th><th>Condition</th>' +
     '<th>Reference value</th><th>Source</th></tr></thead><tbody>' +
-    markRows + rangeRows + askRows + '</tbody></table></div></div>' +
-    '<div class="card"><h3 style="margin-top:0">Rental list-price medians ' +
+    markRows + rangeRows + askRows + '</tbody></table></div></div>';
+}
+function rentalCard(){
+  var rows = REAL_RENTAL.map(function(m){
+    return '<tr><td>' + esc(m.gpu) + '</td><td><b>' + esc(m.median) + '</b></td><td>' +
+      m.providers + ' providers</td></tr>';
+  }).join("");
+  return '<div class="card"><h3 style="margin-top:0">Rental list-price medians ' +
     '<span class="badge b-real">Real public data</span></h3>' +
     '<p class="muted">' + esc(RENTAL_SOURCE) + ' · <a href="' + esc(RENTAL_URL) +
     '" target="_blank" rel="noopener">source</a>. Rental list prices — not hardware values, not executed trades.</p>' +
     '<div style="overflow-x:auto"><table><thead><tr><th>GPU</th><th>Median list price</th>' +
-    '<th>Basis</th></tr></thead><tbody>' + rentalRows + '</tbody></table></div></div>' +
-    '<div class="card"><h3 style="margin-top:0">Settled-trade price mark — H100 SXM5 node, grade C ' +
-    '<span class="badge b-demo">Sample</span></h3>' +
-    (dm.markCents === null
-      ? '<p class="muted">No settled sample trade yet (n=0, confidence: no data). Award a quote as Buyer and step settlement to “Settled” — only then does a mark appear. Quotes never enter the mark.</p>'
-      : '<div class="grid">' + kv("Mark (median settled)", fmt(dm.markCents) + " / node") +
-        kv("Observations (n)", String(dm.n)) + kv("Confidence", dm.confidence) +
-        kv("Counterparties", "never shown") + '</div>') +
-    '</div>' + auditCard();
+    '<th>Basis</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
 }
 
-function render(){
-  ["buyer","dealer","market"].forEach(function(r){
-    document.getElementById("role-" + r).className =
-      "role" + (S.role===r ? " active" : "");
+/* ---------- Research: problem -> live evidence -> product ---------- */
+var RESEARCH_FACTS = [
+  {k:"$107.6B", label:"NVIDIA Data Center revenue, quarter ended 2026-10-25",
+   note:"One vendor, one quarter. The installed base being financed, refreshed and resold is now measured in hundreds of billions.",
+   source:"NVIDIA earnings release 2026-11-17, via revenue tracker accessed 2026-12-26",
+   url:"https://aimunin.com/en/data/nvidia-datacenter-revenue/", tag:"Verified"},
+  {k:">$20B", label:"GPU-backed lending facilities announced",
+   note:"Reported total; pricing follows the customer contract more than the chip, because chip residual value has no observable market price.",
+   source:"Wing VC, How the GPU Became Collateral, accessed 2026-12-26",
+   url:"https://www.wing.vc/content/how-the-gpu-became-collateral", tag:"Reported"},
+  {k:"$195k vs $196k", label:"Used H100 8-GPU node: appraisal vs median ask",
+   note:"Two public numbers for a similar node from different lanes — appraisal and asking price are not an executed price. Live rows below come from the API.",
+   source:"American Compute Oct 2026 Rack Report; FastGPU listings read 2026-12-25/26",
+   url:"https://www.amcompute.com/appraisals/h100", tag:"Real public data"}
+];
+function researchView(){
+  setView(loadingHtml());
+  return Promise.all([
+    api("/api/market"),
+    api("/api/market/history").catch(function(){ return {series:[]}; })
+  ]).then(function(res){
+    var data = res[0] || {}, hist = (res[1] && res[1].series) || [];
+    var obs = data.observations || [];
+    var mark = markOf(data);
+    var suppressed = !!(data.settledMark && data.settledMark.suppressed);
+    var nodeObs = obs.filter(function(o){ return o.unit === "usd_per_node" && o.value_cents; });
+    var factCards = RESEARCH_FACTS.map(function(f){
+      return '<div class="metric"><span class="klabel">' + esc(f.label) + '</span><b>' + esc(f.k) + '</b>' +
+        '<small>' + esc(f.note) + '</small><small>' + esc(f.source) +
+        ' · <a href="' + esc(f.url) + '" target="_blank" rel="noopener">source</a> ' +
+        '<span class="badge b-real">' + esc(f.tag) + '</span></small></div>';
+    }).join("");
+    var boardRows = nodeObs.map(function(o){
+      return '<tr><td>' + esc(o.gpu) + '</td><td>' + esc(o.configuration || "") + '</td><td>' +
+        esc(o.condition || "—") + '</td><td><b>' + fmt(o.value_cents) + '</b></td><td class="muted">' +
+        esc(o.metric || "") + '</td><td class="muted">' + esc(o.source || "") + ' · ' +
+        esc(String(o.observed_date || o.accessed_date || "").slice(0,10)) +
+        (o.source_url ? ' · <a href="' + esc(o.source_url) + '" target="_blank" rel="noopener">source</a>' : "") +
+        '</td></tr>';
+    }).join("");
+    var histRows = hist.map(function(h){
+      return '<tr><td>' + esc(h.date) + '</td><td>' + esc(h.sku) + '</td><td>' +
+        (h.mark_cents === null ? '<span class="muted">suppressed (n&lt;3)</span>' : '<b>' + fmt(h.mark_cents) + '</b>') +
+        '</td><td>n=' + h.n + '</td><td><span class="badge ' +
+        (h.source_type === "real" ? 'b-real">Real public data' : 'b-sample">Sample settled') +
+        '</span></td></tr>';
+    }).join("");
+    var pains = [
+      ["Traded by phone and spreadsheet","Demand is invisible, specs arrive as free text, quotes cannot be compared.","Messy intake (email, Excel, PDF, phone note) pinned to one RFQ schema","#/intake"],
+      ["Quotes are opinions","Indicative ranges, no deadline, no binding force; cheapest headline often hides non-compliant terms.","Blind firm quotes, landed-cost ranking, non-compliance flagged with reasons","#/rfqs"],
+      ["No reference price","Asks, appraisals and rental rates are confused with executed hardware prices.","Settled-only mark with n and confidence; suppressed below n=3","#/market"],
+      ["Collateral marked by appraisal","Lenders advance against claimed value because residual value is unobservable.","Fleet valuation from live marks with advance-rate haircut, below","#/research"],
+      ["Settlement on trust","Wire-and-hope, inspection terms vague, disputes with no record.","Binding award, settlement state machine, ledger, append-only audit","#/activity"]
+    ].map(function(r){
+      return '<tr><td><b>' + esc(r[0]) + '</b><div class="muted">' + esc(r[1]) + '</div></td><td>' +
+        esc(r[2]) + '</td><td><a href="' + r[3] + '">Open</a></td></tr>';
+    }).join("");
+    var fleetOptions = nodeObs.map(function(o){
+      return '<option value="' + o.value_cents + '">' + esc(o.gpu + " " + (o.condition || "") +
+        " node — " + fmt(o.value_cents)) + '</option>';
+    }).join("");
+    setView(
+      '<h1>Research: a hundreds-of-billions asset class with no venue and no reference price</h1>' +
+      '<p class="lead">AI hardware — bare GPUs, 8-GPU nodes, rack-scale systems — still changes hands ' +
+      'through phone calls, forwarded spreadsheets and long email threads. Same-looking nodes get quoted ' +
+      'tens of thousands apart because configuration, condition, warranty and delivery were never pinned. ' +
+      'This page is the research behind the product; every market number below is fetched live from the API.</p>' +
+      '<div class="metrics">' + factCards + '</div>' +
+      '<div class="card"><h3 style="margin-top:0">Live market board <span class="badge b-real">Real public data</span></h3>' +
+      '<p class="muted">Stored observations served by <code>GET /api/market</code> just now — cited appraisals and asks, ' +
+      'labelled by lane. None of these is an executed-trade mark.</p>' +
+      (boardRows ? '<div style="overflow-x:auto"><table><thead><tr><th>GPU</th><th>Configuration</th><th>Condition</th>' +
+        '<th>Value / node</th><th>Lane</th><th>Source</th></tr></thead><tbody>' + boardRows + '</tbody></table></div>'
+        : emptyHtml("API returned no node observations.")) + '</div>' +
+      '<div class="card"><h3 style="margin-top:0">Ask vs settled: three numbers, never mixed</h3>' +
+      '<p class="muted">An <b>ask</b> is what a seller hopes for. An <b>appraisal</b> is an opinion about value. ' +
+      'A <b>settled trade</b> is a receipt: inspection passed, payment secured, hardware delivered. ' +
+      'Only settled trades enter this desk’s mark, and the value is suppressed below n=3 so one trade ' +
+      'cannot republish a counterparty’s price.</p><div class="grid">' +
+      kv("Settled mark (live API)", mark.mark_cents === null
+        ? (suppressed ? "suppressed — n=" + mark.n + " (<3)" : "no settled trades yet")
+        : fmt(mark.mark_cents) + " / node") +
+      kv("Observations (n)", String(mark.n)) + kv("Confidence", mark.confidence) +
+      kv("Counterparties", "never shown") + '</div>' +
+      (histRows ? '<div style="overflow-x:auto;margin-top:12px"><table><thead><tr><th>Date</th><th>Series</th>' +
+        '<th>Mark</th><th>n</th><th>Basis</th></tr></thead><tbody>' + histRows + '</tbody></table></div>' : "") +
+      '</div>' +
+      '<div class="card"><h3 style="margin-top:0">Fleet valuation — live marks, honest haircut</h3>' +
+      '<p class="muted">Pick a node value from the live board, set fleet size and advance rate. ' +
+      'This is arithmetic on cited values, not a lending offer.</p>' +
+      '<div class="grid">' +
+      '<label>Node value (live API)<select id="fvNode">' + fleetOptions + '</select></label>' +
+      '<label>Nodes<input id="fvQty" type="number" min="1" max="100000" value="100"></label>' +
+      '<label>Advance rate <span id="fvRateLabel">65%</span>' +
+      '<input id="fvRate" type="range" min="30" max="85" value="65"></label></div>' +
+      '<div class="grid" style="margin-top:12px">' +
+      '<div class="kv"><small>Fleet value</small><b id="fvValue">—</b></div>' +
+      '<div class="kv"><small>Advance at rate</small><b id="fvAdvance">—</b></div>' +
+      '<div class="kv"><small>Haircut</small><b id="fvHaircut">—</b></div></div></div>' +
+      '<div class="card"><h3 style="margin-top:0">Each pain, mapped to the product</h3>' +
+      '<div style="overflow-x:auto"><table><thead><tr><th>Problem</th><th>Product answer</th><th></th></tr></thead>' +
+      '<tbody>' + pains + '</tbody></table></div></div>' +
+      '<div class="card"><h3 style="margin-top:0">Data honesty</h3><p class="muted">' +
+      'External facts carry source and access date and are labelled verified or reported; analyst market-size ' +
+      'estimates conflict by definition and are not quoted as fact. Cited values, asks and rental medians are ' +
+      'context, never executed-trade evidence. Sample trades are labelled Sample and never mixed with real data. ' +
+      'Methodology and exclusions: docs/RESEARCH.md and docs/DATA_SOURCES.md in the repository.</p></div>'
+    );
+    function fleetCalc(){
+      var node = Number((document.getElementById("fvNode") || {}).value || 0);
+      var qty = Math.max(1, Number((document.getElementById("fvQty") || {}).value || 1));
+      var rate = Number((document.getElementById("fvRate") || {}).value || 65);
+      var total = node * qty;
+      document.getElementById("fvRateLabel").textContent = rate + "%";
+      document.getElementById("fvValue").textContent = fmt(total);
+      document.getElementById("fvAdvance").textContent = fmt(Math.round(total * rate / 100));
+      document.getElementById("fvHaircut").textContent = fmt(total - Math.round(total * rate / 100));
+    }
+    ["fvNode","fvQty","fvRate"].forEach(function(id){
+      var el = document.getElementById(id);
+      if (el) el.addEventListener("input", fleetCalc);
+    });
+    if (nodeObs.length) fleetCalc();
+  }).catch(function(err){ setView(errorHtml(err)); });
+}
+
+/* ---------- Audit ---------- */
+function auditView(){
+  if (session.role === "market"){
+    setView('<h1>Activity Tape</h1><div class="card"><h3 style="margin-top:0">Participants only</h3>' +
+      '<p class="muted">The audit record names counterparties, so the API withholds it from the Market role. ' +
+      'Switch to Buyer or a Dealer above to see the record for RFQs you are part of.</p></div>');
+    return Promise.resolve();
+  }
+  setView(loadingHtml());
+  return api("/api/rfqs").then(function(data){
+    var rfqs = unwrapRfqs(Array.isArray(data) ? data : data.rfqs);
+    if (!rfqs.length){
+      setView('<h1>Activity Tape</h1><div class="card">' +
+        emptyHtml("No RFQs yet, so no audit events. Create an RFQ as Buyer to start the record.") + '</div>');
+      return null;
+    }
+    return Promise.all(rfqs.slice(0, 25).map(function(r){
+      return api("/api/rfqs/" + encodeURIComponent(r.id))
+        .then(function(d){ return {rfq:r, audit:(d && d.audit) || []}; })
+        .catch(function(){ return {rfq:r, audit:[]}; });
+    })).then(function(groups){
+      var all = [];
+      groups.forEach(function(g){
+        g.audit.forEach(function(a){ all.push({rfqId:g.rfq.id, a:a}); });
+      });
+      all.sort(function(x, y){
+        return String(auditWhen(x.a)).localeCompare(String(auditWhen(y.a)));
+      });
+      var items = all.map(function(x){
+        var when = String(auditWhen(x.a)).slice(0, 19).replace("T", " ");
+        return '<li><span class="muted">' + esc(when) + (when ? " UTC" : "") + '</span> · ' +
+          '<a href="#/rfqs/' + encodeURIComponent(x.rfqId) + '">' + esc(x.rfqId) + '</a> · <b>' +
+          esc(auditActor(x.a)) + '</b> — ' + esc(auditEvent(x.a)) + '</li>';
+      }).join("");
+      setView('<h1>Activity Tape</h1>' +
+        '<p class="lead">Append-only record of every RFQ, quote, award and settlement step, ' +
+        'as stored by the backend. Acting as <b>' + esc(actorLabel()) +
+        '</b> — the API filters what each role may see.</p>' +
+        '<div class="card"><h3 style="margin-top:0">Audit timeline (append-only)</h3>' +
+        (items ? '<ul class="timeline">' + items + '</ul>'
+               : emptyHtml("No audit events visible for this role yet.")) + '</div>');
+    });
+  }).catch(function(err){ setView(errorHtml(err)); });
+}
+
+/* ---------- Participants ---------- */
+function participantsView(){
+  setView(loadingHtml());
+  function render(list){
+    var rows = (list || []).map(function(pt){
+      var verified = /verified/i.test(String(pt.kyb_status || pt.status || ""));
+      return '<tr><td><b>' + esc(pt.name || pt.id) + '</b><div class="muted mono">' + esc(pt.id) + '</div></td>' +
+        '<td>' + esc(pt.role || "—") + '</td>' +
+        '<td>' + (verified ? '<span class="badge b-good">✓ KYB verified</span>'
+                           : '<span class="badge b-warn">' + esc(pt.kyb_status || "pending") + '</span>') + '</td></tr>';
+    }).join("");
+    setView('<h1>Participants</h1>' +
+      '<p class="lead">Verified counterparties on this desk. Only KYB-verified participants can ' +
+      'post RFQs or submit firm quotes; the API rejects everyone else.</p>' +
+      '<div class="card">' + (rows
+        ? '<div style="overflow-x:auto"><table><thead><tr><th>Participant</th><th>Role</th>' +
+          '<th>Verification</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+        : emptyHtml("No participants returned by the API.")) + '</div>');
+  }
+  return api("/api/participants").then(function(d){
+    render(Array.isArray(d) ? d : (d && d.participants));
+  }).catch(function(){
+    return api("/api/bootstrap").then(function(d){ render(d && d.participants); })
+      .catch(function(err){ setView(errorHtml(err)); });
   });
-  var view = document.getElementById("view");
-  if (!S.role){
-    view.innerHTML = '<div class="card"><p style="margin:0">Pick a role above to enter the desk. ' +
-      'Suggested 2-minute path: <b>Buyer</b> → compare quotes → tick the binding acknowledgement → ' +
-      'accept Dealer B → advance settlement to Settled → <b>Market view</b> to see the mark. ' +
-      'Then try <b>Dealer</b> and confirm no rival price is visible.</p></div>';
+}
+
+/* ---------- Activity (recent events, falls back to audit) ---------- */
+function activityView(){
+  if (session.role === "market") return auditView();
+  return api("/api/activity").then(function(d){
+    var events = Array.isArray(d) ? d : (d && (d.activity || d.events)) || null;
+    if (!events) throw apiError("no activity endpoint", "not_found", false);
+    var items = events.map(function(a){
+      var when = String(auditWhen(a)).slice(0, 19).replace("T", " ");
+      return '<li><span class="muted">' + esc(when) + (when ? " UTC" : "") + '</span> · <b>' +
+        esc(auditActor(a)) + '</b> — ' + esc(auditEvent(a)) + '</li>';
+    }).join("");
+    setView('<h1>Activity Tape</h1><p class="lead">Most recent events across the desk, newest first. Role-filtered by the API.</p>' +
+      '<div class="card">' + tapeTable(events) + '</div>');
+  }).catch(function(){ return auditView(); });
+}
+
+/* ---------- Settings ---------- */
+function settingsView(){
+  setView('<h1>Settings</h1>' +
+    '<p class="lead">Workspace controls for this desk.</p>' +
+    '<div class="card"><h3>Session</h3>' +
+    '<div class="grid">' + kv("Acting as", actorLabel()) +
+    kv("Role", session.role) + kv("Actor id", session.actor) +
+    kv("API", apiOnline === false ? "unreachable" : "live") + '</div>' +
+    '<p class="muted">Switch role from the account menu in the top bar. The API enforces ' +
+    'what each role can see and do — dealers never see rival quotes or the buyer street address.</p></div>' +
+    '<div class="card"><h3>Sample data</h3>' +
+    '<p class="muted">Reset restores the seeded sample scenario in the database ' +
+    '(one open H100 RFQ, three blind quotes) and clears trades, audit and sample observations. ' +
+    'Cited real public data is kept.</p>' +
+    '<button class="btn secondary" type="button" id="settingsReset">Reset sample data</button></div>' +
+    '<div class="card"><h3>Data labels</h3>' +
+    '<p class="muted"><span class="badge b-real">Real public data</span> published market data with source and date. ' +
+    '<span class="badge b-sample">Sample</span> seeded scenario data — not a real quote or trade. ' +
+    'The two are never mixed in any mark or chart.</p></div>');
+  document.getElementById("settingsReset").addEventListener("click", function(){
+    document.getElementById("resetBtn").click();
+  });
+  return Promise.resolve();
+}
+
+
+/* ---------- Intake: messy multi-format acceptance ---------- */
+/* Phone notes, email, CSV/Excel, PDF and screenshots arrive as text   */
+/* extracted in the browser, shown verbatim and editable, then sent   */
+/* to POST /api/intake. The server extracts structured fields and     */
+/* runs guardrails (PII redaction, injection flags, price sanity,     */
+/* schema validation). Nothing is created until a human confirms.     */
+var intakeQueue = [];       /* local files awaiting submit */
+var intakeReview = null;    /* last intake response being reviewed */
+var intakeSeq = 0;
+var INTAKE_SAMPLES = [
+  {label:"Phone note", source_type:"phone_note", intent:"rfq",
+   text:"Phone note 12/26 - spoke w/ ops lead at a neocloud (call back 415-555-0132, ops@example.com). They need 4x H100 8-GPU nodes, used OK grade C or better, 12 months warranty min, delivered Austin TX within 45 days. Budget around $210k/node landed. Street address to follow after award."},
+  {label:"Dealer email", source_type:"email", intent:"quote",
+   text:"From: sales@dealer-example.com\nSubject: H100 quote\n\nHi, firm quote: 4 units H100 SXM5 8-GPU node, grade C tested, $213,000 per node, shipping included, 30 day lead, 12 month warranty. Quote firm for 7 days. Call me at (212) 555-0147 to confirm."},
+  {label:"CSV inventory", source_type:"csv", intent:"inventory",
+   text:"gpu,quantity,grade,unit_price_usd,location_state,warranty_months\nH100,6,C,208000,TX,12\nA100,8,B,92000,VA,6\nH200,2,B,305000,OR,12"}
+];
+var INTAKE_FIELD_DEFS = {
+  side:{label:"Side", type:"select", options:["buy","sell"]},
+  gpu:{label:"GPU", type:"select", options:GPUS},
+  quantity:{label:"Quantity (nodes)", type:"number"},
+  grade_minimum:{label:"Grade minimum", type:"select", options:["A","B","C"]},
+  grade:{label:"Grade", type:"select", options:["A","B","C"]},
+  warranty_min_months:{label:"Warranty floor (months)", type:"number"},
+  warranty_months:{label:"Warranty (months)", type:"number"},
+  max_lead_days:{label:"Max lead time (days)", type:"number"},
+  lead_days:{label:"Lead time (days)", type:"number"},
+  delivery_city:{label:"Delivery city", type:"text"},
+  delivery_state:{label:"Delivery state", type:"text"},
+  delivery_street:{label:"Delivery street", type:"text"},
+  location_state:{label:"Location state", type:"text"},
+  rfq_id:{label:"RFQ id", type:"text"},
+  unit_cents:{label:"Unit price (USD)", type:"money"},
+  shipping_cents:{label:"Shipping total (USD)", type:"money"},
+  unit_price_cents:{label:"Unit price (USD)", type:"money"},
+  price_cents:{label:"Price (USD)", type:"money"}
+};
+var INTAKE_REQUIRED = {
+  rfq:["gpu","quantity","grade_minimum","warranty_min_months","max_lead_days","delivery_city","delivery_state"],
+  quote:["rfq_id","unit_cents","grade","lead_days","warranty_months"],
+  inventory:["gpu","quantity","grade"]
+};
+function intakeStatusBadge(status){
+  var s = String(status || "draft").toLowerCase();
+  var cls = /confirm|created|accepted|complete/.test(s) ? "b-good"
+    : /reject|error|fail|blocked/.test(s) ? "b-bad"
+    : /review|pending|draft|needs/.test(s) ? "b-warn" : "b-info";
+  return '<span class="badge ' + cls + '">' + esc(status || "draft") + '</span>';
+}
+function confChip(conf, field){
+  var v = null;
+  if (conf && typeof conf === "object") v = pick(conf, [field], null);
+  else if (typeof conf === "number") v = conf;
+  if (v === null || v === undefined) return "";
+  var pct = v <= 1 ? Math.round(v * 100) : Math.round(v);
+  var cls = pct >= 85 ? "b-good" : pct >= 60 ? "b-warn" : "b-bad";
+  return ' <span class="badge ' + cls + '" title="Extraction confidence">' + pct + '%</span>';
+}
+function asList(v){
+  if (!v) return [];
+  if (Array.isArray(v)) return v;
+  if (typeof v === "object") return Object.keys(v).map(function(k){
+    return k + ": " + (typeof v[k] === "object" ? JSON.stringify(v[k]) : v[k]);
+  });
+  return [String(v)];
+}
+function countByType(v){
+  /* pii_found / redactions_applied: number | {type:count} | [{type,count}] | [..] */
+  if (v === null || v === undefined) return {total:0, rows:[]};
+  if (typeof v === "number") return {total:v, rows:[]};
+  if (Array.isArray(v)){
+    var rows = v.map(function(x){
+      if (x && typeof x === "object")
+        return {type:String(pick(x, ["type","kind","label"], "item")),
+                count:Number(pick(x, ["count","n"], 1)) || 1};
+      return {type:String(x), count:1};
+    });
+    return {total:rows.reduce(function(a,r){ return a + r.count; }, 0), rows:rows};
+  }
+  if (typeof v === "object"){
+    var orows = Object.keys(v).map(function(k){
+      return {type:k, count:Number(v[k]) || 0};
+    }).filter(function(r){ return r.count > 0; });
+    return {total:orows.reduce(function(a,r){ return a + r.count; }, 0), rows:orows};
+  }
+  return {total:0, rows:[]};
+}
+function detectSourceType(filename, mime){
+  var ext = String(filename || "").split(".").pop().toLowerCase();
+  if (ext === "csv" || ext === "tsv") return "csv";
+  if (ext === "eml" || ext === "msg") return "email";
+  if (ext === "pdf") return "pdf_text";
+  if (["png","jpg","jpeg","gif","webp","bmp","tiff"].indexOf(ext) !== -1 ||
+      /^image\//.test(mime || "")) return "image_ocr_text";
+  if (ext === "xlsx" || ext === "xls") return "spreadsheet";
+  return "text";
+}
+function intakeView(){
+  setView(
+    '<h1>Intake</h1>' +
+    '<p class="lead">Real deals arrive messy — phone notes, dealer email, Excel inventory, ' +
+    'PDF term sheets, screenshots. Drop them here: text is extracted in your browser and shown ' +
+    'verbatim for editing, then the server extracts structured fields behind guardrails — ' +
+    'PII detection and redaction, prompt-injection flags, price sanity against the market, and ' +
+    'hard schema validation. Nothing becomes an RFQ or quote until you review and confirm.</p>' +
+    '<div class="card"><h3 style="margin-top:0">Add source material</h3>' +
+    '<div class="toolbar">' +
+      '<div><label for="intakeIntent">Intent</label><select id="intakeIntent">' +
+      '<option value="auto">Auto-detect</option><option value="rfq">RFQ</option>' +
+      '<option value="quote">Quote</option><option value="inventory">Inventory</option></select></div>' +
+      '<div class="grow"><label>Try a messy sample <span class="badge b-sample">Sample</span></label>' +
+      '<div class="row" id="intakeSamples">' +
+      INTAKE_SAMPLES.map(function(s, i){
+        return '<button class="btn secondary small" type="button" data-sample="' + i + '">' +
+          esc(s.label) + '</button>';
+      }).join("") + '</div></div>' +
+    '</div>' +
+    '<div class="dropzone" id="dropZone" tabindex="0" role="button" ' +
+      'aria-label="Drop files here or press Enter to choose files">' +
+      '<b>Drop files here</b><span class="muted">.txt .md .csv .tsv .eml .pdf .xlsx .xls .png .jpg — multiple files queue up</span>' +
+      '<button class="btn secondary small" type="button" id="pickFiles">Choose files</button>' +
+      '<input type="file" id="fileInput" multiple hidden ' +
+      'accept=".txt,.md,.csv,.tsv,.eml,.pdf,.xlsx,.xls,.png,.jpg,.jpeg,.gif,.webp,text/*,image/*,application/pdf">' +
+    '</div>' +
+    '<label for="pasteText" style="margin-top:14px">…or paste text (phone note, email, OCR output)</label>' +
+    '<textarea id="pasteText" rows="6" placeholder="Paste the messy original here. PII is detected and redacted server-side before anything is stored."></textarea>' +
+    '<div class="row" style="margin-top:10px">' +
+      '<div><label for="pasteSource">Source type</label><select id="pasteSource">' +
+      '<option value="text">Text</option><option value="phone_note">Phone note</option>' +
+      '<option value="email">Email</option><option value="csv">CSV</option>' +
+      '<option value="pdf_text">PDF text</option><option value="image_ocr_text">Screenshot / OCR</option>' +
+      '</select></div>' +
+      '<button class="btn secondary" type="button" id="addPaste" style="align-self:flex-end">Add pasted text to queue</button>' +
+    '</div></div>' +
+    '<div class="card"><div class="spread"><h3 style="margin:0">Queue</h3>' +
+    '<button class="btn" type="button" id="submitQueue" disabled>Scan &amp; extract</button></div>' +
+    '<p class="muted">Extracted text is shown exactly as read — edit it before submitting. ' +
+    'If extraction fails, the item says so; nothing is invented.</p>' +
+    '<div id="queueBody"></div></div>' +
+    '<div id="reviewBody"></div>' +
+    '<div class="card"><div class="spread"><h3 style="margin:0">Intake history</h3>' +
+    '<button class="btn secondary small" type="button" id="refreshHistory">Refresh</button></div>' +
+    '<div id="historyBody"><div class="loading">Loading intake history…</div></div></div>'
+  );
+  bindIntakeEvents();
+  renderIntakeQueue();
+  if (intakeReview) renderIntakeReview(intakeReview);
+  loadIntakeHistory();
+  return Promise.resolve();
+}
+function bindIntakeEvents(){
+  var dz = document.getElementById("dropZone");
+  var input = document.getElementById("fileInput");
+  document.getElementById("pickFiles").addEventListener("click", function(ev){
+    ev.stopPropagation(); input.click();
+  });
+  dz.addEventListener("click", function(){ input.click(); });
+  dz.addEventListener("keydown", function(ev){
+    if (ev.key === "Enter" || ev.key === " "){ ev.preventDefault(); input.click(); }
+  });
+  ["dragenter","dragover"].forEach(function(name){
+    dz.addEventListener(name, function(ev){ ev.preventDefault(); dz.classList.add("over"); });
+  });
+  ["dragleave","drop"].forEach(function(name){
+    dz.addEventListener(name, function(ev){ ev.preventDefault(); dz.classList.remove("over"); });
+  });
+  dz.addEventListener("drop", function(ev){
+    addIntakeFiles(Array.prototype.slice.call(ev.dataTransfer.files || []));
+  });
+  input.addEventListener("change", function(){
+    addIntakeFiles(Array.prototype.slice.call(input.files || []));
+    input.value = "";
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-sample]"), function(btn){
+    btn.addEventListener("click", function(){
+      var s = INTAKE_SAMPLES[Number(btn.getAttribute("data-sample"))];
+      intakeQueue.push({id:++intakeSeq, filename:"sample-" + s.label.toLowerCase().replace(/\s+/g,"-"),
+        source_type:s.source_type, intent:s.intent, text:s.text, status:"ready",
+        message:"Sample messy input — edit freely before submitting.", sample:true});
+      document.getElementById("intakeIntent").value = s.intent;
+      renderIntakeQueue();
+      toast("Sample " + s.label + " added to the queue.");
+    });
+  });
+  document.getElementById("addPaste").addEventListener("click", function(){
+    var text = document.getElementById("pasteText").value.trim();
+    if (!text){ toast("Paste some text first.", true); return; }
+    intakeQueue.push({id:++intakeSeq, filename:"pasted-text",
+      source_type:document.getElementById("pasteSource").value,
+      intent:document.getElementById("intakeIntent").value,
+      text:text, status:"ready", message:"Pasted text, shown verbatim."});
+    document.getElementById("pasteText").value = "";
+    renderIntakeQueue();
+  });
+  document.getElementById("submitQueue").addEventListener("click", submitIntakeQueue);
+  document.getElementById("refreshHistory").addEventListener("click", loadIntakeHistory);
+}
+function addIntakeFiles(files){
+  if (!files.length) return;
+  var intent = document.getElementById("intakeIntent").value;
+  files.forEach(function(file){
+    var item = {id:++intakeSeq, filename:file.name,
+      source_type:detectSourceType(file.name, file.type), intent:intent,
+      text:"", status:"extracting", message:"Extracting text in browser…", file:file};
+    if (/^image\//.test(file.type)) item.thumb = URL.createObjectURL(file);
+    intakeQueue.push(item);
+    extractFileText(item).then(function(result){
+      item.text = result.text || "";
+      item.status = result.text ? "ready" : "error";
+      item.message = result.message;
+      if (result.source_type) item.source_type = result.source_type;
+      renderIntakeQueue();
+    }).catch(function(err){
+      item.status = "error";
+      item.message = "Extraction failed: " + err.message +
+        " Paste the text manually below — nothing was invented.";
+      renderIntakeQueue();
+    });
+  });
+  renderIntakeQueue();
+}
+function renderIntakeQueue(){
+  var body = document.getElementById("queueBody");
+  if (!body) return;
+  var submit = document.getElementById("submitQueue");
+  var ready = intakeQueue.filter(function(i){ return i.status === "ready" && i.text.trim(); });
+  if (submit){
+    submit.disabled = !ready.length;
+    submit.textContent = ready.length
+      ? "Scan & extract " + ready.length + " item" + (ready.length > 1 ? "s" : "")
+      : "Scan & extract";
+  }
+  if (!intakeQueue.length){
+    body.innerHTML = emptyHtml("Queue is empty. Drop a file, paste text, or try a sample.");
     return;
   }
-  view.innerHTML = S.role==="buyer" ? buyerView()
-                 : S.role==="dealer" ? dealerView() : marketView();
-  bindViewEvents();
-}
-function bindViewEvents(){
-  Array.prototype.forEach.call(document.querySelectorAll("[data-accept]"), function(btn){
+  body.innerHTML = intakeQueue.map(function(item){
+    var badge = item.status === "ready" ? '<span class="badge b-good">ready</span>'
+      : item.status === "extracting" ? '<span class="badge b-info">extracting…</span>'
+      : item.status === "submitting" ? '<span class="badge b-info">scanning…</span>'
+      : '<span class="badge b-bad">needs text</span>';
+    return '<div class="queue-item" data-qid="' + item.id + '">' +
+      '<div class="spread"><div class="row">' +
+      (item.thumb ? '<img class="thumb" src="' + item.thumb + '" alt="Uploaded image preview">' : "") +
+      '<b>' + esc(item.filename) + '</b> ' + badge +
+      (item.sample ? ' <span class="badge b-sample">Sample</span>' : "") +
+      '<span class="muted">' + esc(item.source_type) + ' · intent ' + esc(item.intent || "auto") + '</span></div>' +
+      '<button class="btn secondary small" type="button" data-remove="' + item.id + '">Remove</button></div>' +
+      (item.message ? '<p class="muted" style="margin:6px 0">' + esc(item.message) + '</p>' : "") +
+      (item.progress ? '<div class="progress" role="progressbar" aria-valuenow="' +
+        Math.round(item.progress * 100) + '"><div style="width:' +
+        Math.round(item.progress * 100) + '%"></div></div>' : "") +
+      '<label>Extracted text (editable — this exact text is submitted)</label>' +
+      '<textarea rows="5" data-qtext="' + item.id + '" ' +
+      (item.status === "extracting" ? "disabled" : "") + '>' + esc(item.text) + '</textarea>' +
+      '</div>';
+  }).join("");
+  Array.prototype.forEach.call(body.querySelectorAll("[data-remove]"), function(btn){
     btn.addEventListener("click", function(){
-      var ack = document.getElementById("bindingAck");
-      var res = acceptQuote(btn.getAttribute("data-accept"), ack && ack.checked);
-      if (res.error) toast(res.error, true);
-      else toast("Binding trade created: " + fmt(res.trade.totalCents) + " total. All other quotes rejected.");
-      render();
+      var id = Number(btn.getAttribute("data-remove"));
+      intakeQueue = intakeQueue.filter(function(i){ return i.id !== id; });
+      renderIntakeQueue();
     });
   });
-  Array.prototype.forEach.call(document.querySelectorAll("[data-transition]"), function(btn){
-    btn.addEventListener("click", function(){
-      var res = transitionTrade(btn.getAttribute("data-transition"));
-      if (res.error) toast(res.error, true);
-      else toast("Settlement advanced to " + SETTLEMENT_LABELS[S.trade.status] + ".");
-      render();
+  Array.prototype.forEach.call(body.querySelectorAll("[data-qtext]"), function(ta){
+    ta.addEventListener("input", function(){
+      var item = intakeQueue.filter(function(i){
+        return i.id === Number(ta.getAttribute("data-qtext")); })[0];
+      if (item){
+        item.text = ta.value;
+        if (item.text.trim() && item.status === "error") item.status = "ready";
+        var submit = document.getElementById("submitQueue");
+        var ready = intakeQueue.filter(function(i){ return i.status === "ready" && i.text.trim(); });
+        if (submit) submit.disabled = !ready.length;
+      }
     });
-  });
-  Array.prototype.forEach.call(document.querySelectorAll("[data-dealer]"), function(btn){
-    btn.addEventListener("click", function(){ S.dealerTab = btn.getAttribute("data-dealer"); render(); });
-  });
-  var submit = document.getElementById("dq-submit");
-  if (submit) submit.addEventListener("click", function(){
-    var dollars = parseFloat(document.getElementById("dq-price").value);
-    if (!dollars || dollars <= 0){ toast("Enter a positive unit price in dollars.", true); return; }
-    if (S.rfq.status !== "open"){ toast("RFQ is " + S.rfq.status + "; quotes are closed.", true); return; }
-    var name = "Dealer " + S.dealerTab.slice(-1).toUpperCase();
-    S.quotes.push({id:"q-" + S.dealerTab + "-" + Date.now(), dealer:S.dealerTab, dealerName:name,
-      unitCents:Math.round(dollars*100), shippingCents:0, quantityOffered:S.rfq.quantity,
-      grade:document.getElementById("dq-grade").value,
-      leadDays:parseInt(document.getElementById("dq-lead").value,10)||30,
-      warrantyMonths:parseInt(document.getElementById("dq-warranty").value,10)||0,
-      config:{system_memory_gb:2048, nic_speed_gbps:400}, status:"submitted"});
-    S.audit.push({at:nowIso(), actor:name, event:"Blind firm quote submitted"});
-    toast("Blind quote submitted. Switch to Buyer to compare — other dealers still cannot see it.");
-    render();
   });
 }
-if (typeof document !== "undefined"){
-  ["buyer","dealer","market"].forEach(function(r){
-    document.getElementById("role-" + r).addEventListener("click", function(){
-      S.role = r; render();
-      document.getElementById("view").scrollIntoView({behavior:"smooth", block:"start"});
+function submitIntakeQueue(){
+  var ready = intakeQueue.filter(function(i){ return i.status === "ready" && i.text.trim(); });
+  if (!ready.length) return;
+  var btn = document.getElementById("submitQueue");
+  btn.disabled = true; btn.textContent = "Scanning…";
+  var chain = Promise.resolve();
+  ready.forEach(function(item){
+    chain = chain.then(function(){
+      item.status = "submitting"; renderIntakeQueue();
+      var body = {source_type:item.source_type, filename:item.filename,
+                  content_text:item.text};
+      if (item.intent && item.intent !== "auto") body.intent = item.intent;
+      return api("/api/intake", {method:"POST", body:body}).then(function(data){
+        intakeQueue = intakeQueue.filter(function(i){ return i.id !== item.id; });
+        intakeReview = data;
+        renderIntakeQueue();
+        renderIntakeReview(data);
+        toast("Intake scanned — review the extracted fields and guardrails before confirming.");
+        var rb = document.getElementById("reviewBody");
+        if (rb) rb.scrollIntoView({behavior:"smooth", block:"start"});
+      }).catch(function(err){
+        item.status = "error";
+        item.message = "Server rejected intake: " + err.message;
+        renderIntakeQueue();
+        toast(err.message, true);
+      });
     });
+  });
+  chain.then(function(){ loadIntakeHistory(); renderIntakeQueue(); });
+}
+function guardrailPanel(g){
+  g = g || {};
+  var pii = countByType(g.pii_found);
+  var red = countByType(g.redactions_applied);
+  var inj = asList(g.injection_flags);
+  var sanity = asList(g.price_sanity);
+  var schema = asList(g.schema_errors);
+  function rows(list, emptyMsg){
+    if (!list.length) return '<p class="muted" style="margin:4px 0">' + esc(emptyMsg) + '</p>';
+    return '<ul class="guard-list">' + list.map(function(x){
+      return '<li>' + esc(typeof x === "object" ? JSON.stringify(x) : x) + '</li>';
+    }).join("") + '</ul>';
+  }
+  function typeRows(c){
+    if (!c.rows.length) return "";
+    return '<ul class="guard-list">' + c.rows.map(function(r){
+      return '<li>' + esc(r.type) + ' × ' + r.count + '</li>';
+    }).join("") + '</ul>';
+  }
+  return '<div class="guard-grid">' +
+    '<div class="kv"><small>PII found</small><b>' + pii.total + '</b>' + typeRows(pii) + '</div>' +
+    '<div class="kv"><small>Redactions applied</small><b>' + red.total + '</b>' + typeRows(red) + '</div>' +
+    '<div class="kv"><small>Injection flags</small><b>' + inj.length + '</b>' +
+      rows(inj, "No prompt-injection patterns flagged.") + '</div>' +
+    '<div class="kv"><small>Price sanity</small>' +
+      (sanity.length ? rows(sanity, "") : '<b>—</b><p class="muted" style="margin:4px 0">No price anomalies reported.</p>') + '</div>' +
+    '<div class="kv"><small>Schema errors</small><b>' + schema.length + '</b>' +
+      rows(schema, "Fields validate against the schema.") + '</div>' +
+    '</div>';
+}
+function renderIntakeReview(data){
+  var host = document.getElementById("reviewBody");
+  if (!host || !data) return;
+  var ex = data.extraction || {};
+  var fields = ex.fields || {};
+  var kind = String(ex.kind || "rfq").toLowerCase();
+  var missing = asList(ex.missing_fields);
+  var questions = asList(ex.questions);
+  var required = INTAKE_REQUIRED[kind] || [];
+  var keys = Object.keys(fields);
+  required.forEach(function(k){ if (keys.indexOf(k) === -1) keys.push(k); });
+  missing.forEach(function(k){ if (keys.indexOf(k) === -1) keys.push(k); });
+  var overall = (ex.confidence && typeof ex.confidence === "number")
+    ? confChip(ex.confidence, null) : "";
+  var fieldHtml = keys.map(function(k){
+    var def = INTAKE_FIELD_DEFS[k] || {label:k.replace(/_/g, " "), type:"text"};
+    var val = fields[k];
+    var isMissing = missing.indexOf(k) !== -1 || val === null || val === undefined || val === "";
+    var control;
+    if (def.type === "select"){
+      control = '<select data-field="' + esc(k) + '"><option value="">—</option>' +
+        def.options.map(function(o){
+          return '<option value="' + esc(o) + '"' +
+            (String(val) === String(o) ? " selected" : "") + '>' + esc(o) + '</option>';
+        }).join("") + '</select>';
+    } else if (def.type === "money"){
+      var dollars = (val === null || val === undefined) ? "" : (Number(val) / 100);
+      control = '<input data-field="' + esc(k) + '" type="number" min="0" step="any" value="' +
+        esc(dollars) + '" placeholder="USD">';
+    } else if (def.type === "number"){
+      control = '<input data-field="' + esc(k) + '" type="number" step="1" value="' +
+        esc(val === null || val === undefined ? "" : val) + '">';
+    } else {
+      control = '<input data-field="' + esc(k) + '" type="text" value="' +
+        esc(val === null || val === undefined ? "" : val) + '">';
+    }
+    return '<div class="' + (isMissing ? "field-missing" : "") + '">' +
+      '<label>' + esc(def.label) + confChip(ex.confidence, k) +
+      (required.indexOf(k) !== -1 ? ' <span class="badge b-info">required</span>' : "") +
+      (isMissing ? ' <span class="badge b-warn">missing</span>' : "") + '</label>' +
+      control + '</div>';
+  }).join("");
+  host.innerHTML =
+    '<div class="card" id="reviewCard"><div class="spread">' +
+    '<h3 style="margin:0">Review extraction — ' + esc(kind.toUpperCase()) + overall + '</h3>' +
+    intakeStatusBadge(data.status) + '</div>' +
+    '<p class="muted">Intake <span class="mono">' + esc(data.intake_id || data.id || "—") + '</span>. ' +
+    'Fields below are editable; confidence chips show extraction certainty per field. ' +
+    'Confirming creates the ' + esc(kind) + ' in the database — discarding creates nothing.</p>' +
+    (questions.length
+      ? '<div class="banner" style="background:var(--warn-soft);border-color:#FF9650">' +
+        '<b style="color:var(--warn)">Needs answers:</b><ul class="guard-list">' +
+        questions.map(function(q){
+          return '<li>' + esc(typeof q === "object"
+            ? (q.question || JSON.stringify(q)) : q) + '</li>';
+        }).join("") + '</ul></div>' : "") +
+    '<form id="reviewForm" novalidate><div class="formgrid">' + fieldHtml + '</div>' +
+    '<h3>Guardrails</h3>' + guardrailPanel(data.guardrails) +
+    (data.redacted_preview
+      ? '<h3>Redacted preview (what is stored)</h3><pre class="preview">' +
+        esc(data.redacted_preview) + '</pre>' : "") +
+    '<div class="row" style="margin-top:14px">' +
+    '<button class="btn" type="submit" id="confirmIntake">Confirm — create ' + esc(kind) + '</button>' +
+    '<button class="btn secondary" type="button" id="discardIntake">Discard draft</button>' +
+    '</div><p class="muted" id="confirmHint"></p></form></div>';
+  function collect(){
+    var out = {};
+    Array.prototype.forEach.call(host.querySelectorAll("[data-field]"), function(el){
+      var k = el.getAttribute("data-field");
+      var def = INTAKE_FIELD_DEFS[k] || {type:"text"};
+      var v = el.value.trim();
+      if (v === "") return;
+      if (def.type === "money") out[k] = Math.round(parseFloat(v) * 100);
+      else if (def.type === "number") out[k] = parseInt(v, 10);
+      else out[k] = v;
+    });
+    return out;
+  }
+  function validate(){
+    var out = collect();
+    var missingReq = required.filter(function(k){
+      return out[k] === undefined || out[k] === "" || (typeof out[k] === "number" && isNaN(out[k]));
+    });
+    var btn = document.getElementById("confirmIntake");
+    btn.disabled = missingReq.length > 0;
+    document.getElementById("confirmHint").textContent = missingReq.length
+      ? "Fill required fields to confirm: " + missingReq.join(", ") + "."
+      : "All required fields present. Confirming writes to the database and audit record.";
+    return out;
+  }
+  Array.prototype.forEach.call(host.querySelectorAll("[data-field]"), function(el){
+    el.addEventListener("input", validate);
+    el.addEventListener("change", validate);
+  });
+  validate();
+  document.getElementById("discardIntake").addEventListener("click", function(){
+    intakeReview = null;
+    host.innerHTML = "";
+    toast("Draft discarded from review. Nothing was created.");
+    loadIntakeHistory();
+  });
+  document.getElementById("reviewForm").addEventListener("submit", function(ev){
+    ev.preventDefault();
+    var fieldsOut = validate();
+    var btn = document.getElementById("confirmIntake");
+    if (btn.disabled) return;
+    var intakeId = data.intake_id || data.id;
+    btn.disabled = true; btn.textContent = "Creating…";
+    api("/api/intake/" + encodeURIComponent(intakeId) + "/confirm",
+        {method:"POST", body:{fields:fieldsOut}}).then(function(created){
+      created = created || {};
+      var rfq = created.rfq || (created.created && created.created.rfq) || null;
+      var quote = created.quote || (created.created && created.created.quote) || null;
+      var rfqId = (rfq && rfq.id) || created.rfq_id ||
+        (quote && (quote.rfq_id || quote.rfqId)) || fieldsOut.rfq_id || null;
+      intakeReview = null;
+      host.innerHTML = "";
+      loadIntakeHistory();
+      if (quote && !rfq){
+        toast("Quote created from intake" + (rfqId ? " on " + rfqId : "") + ".");
+        if (rfqId) location.hash = "#/rfqs/" + encodeURIComponent(rfqId);
+      } else if (rfqId){
+        toast("RFQ created from intake — " + rfqId + ".");
+        location.hash = "#/rfqs/" + encodeURIComponent(rfqId);
+      } else {
+        toast("Intake confirmed and created.");
+      }
+    }).catch(function(err){
+      btn.disabled = false;
+      btn.textContent = "Confirm — create " + kind;
+      toast(err.message, true);
+    });
+  });
+}
+function loadIntakeHistory(){
+  var host = document.getElementById("historyBody");
+  if (!host) return Promise.resolve();
+  return api("/api/intake").then(function(data){
+    var list = Array.isArray(data) ? data
+      : (data && (data.intakes || data.items || data.history)) || [];
+    if (!list.length){
+      host.innerHTML = emptyHtml("No intakes yet. Submit messy source material above.");
+      return;
+    }
+    var rows = list.map(function(it){
+      var ex = it.extraction || {};
+      var conf = ex.confidence;
+      var confTxt = typeof conf === "number"
+        ? Math.round(conf <= 1 ? conf * 100 : conf) + "%" : "—";
+      var id = it.intake_id || it.id;
+      return '<tr><td><a href="#/intake/' + encodeURIComponent(id) + '" data-intake="' +
+        esc(id) + '"><b>' + esc(id) + '</b></a>' +
+        (it.filename ? '<div class="muted">' + esc(it.filename) + '</div>' : "") + '</td>' +
+        '<td>' + esc(it.source_type || "—") + '</td>' +
+        '<td>' + esc(String(ex.kind || it.kind || "—").toUpperCase()) + '</td>' +
+        '<td>' + confTxt + '</td>' +
+        '<td>' + intakeStatusBadge(it.status) + '</td>' +
+        '<td class="muted">' + esc(String(it.created_at || "").slice(0, 19).replace("T", " ")) + '</td></tr>';
+    }).join("");
+    host.innerHTML = '<div style="overflow-x:auto"><table><thead><tr><th>Intake</th>' +
+      '<th>Source</th><th>Kind</th><th>Confidence</th><th>Status</th><th>Created</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table></div>';
+    Array.prototype.forEach.call(host.querySelectorAll("[data-intake]"), function(a){
+      a.addEventListener("click", function(ev){
+        ev.preventDefault();
+        openIntakeReview(a.getAttribute("data-intake"));
+      });
+    });
+  }).catch(function(err){
+    host.innerHTML = '<p class="muted">History unavailable: ' + esc(err.message) + '</p>';
+  });
+}
+function openIntakeReview(id){
+  return api("/api/intake/" + encodeURIComponent(id)).then(function(data){
+    intakeReview = data;
+    if (!document.getElementById("reviewBody")){
+      location.hash = "#/intake";
+      return;
+    }
+    renderIntakeReview(data);
+    var rb = document.getElementById("reviewBody");
+    if (rb) rb.scrollIntoView({behavior:"smooth", block:"start"});
+  }).catch(function(err){ toast(err.message, true); });
+}
+function intakeDetailView(id){
+  /* Deep link: render intake shell, then load this intake into review. */
+  return intakeView().then(function(){ return openIntakeReview(id); });
+}
+
+/* ---- client-side text extraction (never faked) ---- */
+function extractFileText(item){
+  var file = item.file;
+  var ext = String(file.name).split(".").pop().toLowerCase();
+  if (["txt","md","csv","tsv","eml","log","json"].indexOf(ext) !== -1 ||
+      /^text\//.test(file.type)){
+    return file.text().then(function(text){
+      return {text:text, message:"Read " + text.length + " characters verbatim from " + file.name + "."};
+    });
+  }
+  if (ext === "xlsx") return extractXlsxText(item);
+  if (ext === "xls")
+    return Promise.resolve({text:"", message:"Legacy .xls binary format cannot be parsed in the browser. " +
+      "Open it in Excel and Save As .xlsx or .csv, then drop that file — or paste the cells as text."});
+  if (ext === "pdf") return extractPdfText(item);
+  if (/^image\//.test(file.type) ||
+      ["png","jpg","jpeg","gif","webp","bmp","tiff"].indexOf(ext) !== -1)
+    return extractImageText(item);
+  return file.text().then(function(text){
+    var printable = text.replace(/[^\x20-\x7E\n\r\t]/g, "");
+    if (printable.length < text.length * 0.7)
+      return {text:"", message:"This file does not look like text. Paste its contents manually."};
+    return {text:text, message:"Read as text (" + text.length + " characters)."};
+  });
+}
+function loadScriptOnce(src){
+  return new Promise(function(resolve, reject){
+    if (document.querySelector('script[src="' + src + '"]')) return resolve();
+    var s = document.createElement("script");
+    s.src = src; s.async = true;
+    s.onload = function(){ resolve(); };
+    s.onerror = function(){ reject(new Error("could not load " + src)); };
+    document.head.appendChild(s);
+  });
+}
+function extractPdfText(item){
+  var CDN = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.2.67/build/pdf.min.mjs";
+  var WORKER = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.2.67/build/pdf.worker.min.mjs";
+  item.message = "Loading PDF parser from CDN…"; renderIntakeQueue();
+  return import(CDN).then(function(pdfjs){
+    pdfjs.GlobalWorkerOptions.workerSrc = WORKER;
+    return item.file.arrayBuffer().then(function(buf){
+      return pdfjs.getDocument({data:buf}).promise;
+    });
+  }).then(function(doc){
+    var pages = [];
+    var chain = Promise.resolve();
+    for (var p = 1; p <= doc.numPages; p++){
+      (function(pageNo){
+        chain = chain.then(function(){
+          return doc.getPage(pageNo).then(function(page){
+            return page.getTextContent().then(function(tc){
+              pages.push(tc.items.map(function(i){ return i.str; }).join(" "));
+              item.progress = pageNo / doc.numPages;
+              item.message = "Extracting PDF page " + pageNo + " of " + doc.numPages + "…";
+              renderIntakeQueue();
+            });
+          });
+        });
+      })(p);
+    }
+    return chain.then(function(){
+      item.progress = null;
+      var text = pages.join("\n\n").trim();
+      return {text:text, source_type:"pdf_text",
+        message:text ? "Extracted text from " + doc.numPages + " PDF page(s) via pdf.js (CDN). Review it below."
+                     : "PDF contained no extractable text (likely scanned images). Paste OCR text manually."};
+    });
+  }).catch(function(err){
+    item.progress = null;
+    return {text:"", message:"PDF extraction unavailable (" + err.message + "). " +
+      "pdf.js loads from a CDN and needs network access. Paste the PDF text manually below."};
+  });
+}
+function extractImageText(item){
+  var CDN = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+  item.message = "Loading OCR engine from CDN…"; renderIntakeQueue();
+  return loadScriptOnce(CDN).then(function(){
+    if (!window.Tesseract) throw new Error("OCR engine did not initialise");
+    return window.Tesseract.recognize(item.file, "eng", {
+      logger:function(m){
+        if (m && typeof m.progress === "number"){
+          item.progress = m.progress;
+          item.message = "OCR " + (m.status || "working") + " — " +
+            Math.round(m.progress * 100) + "%";
+          renderIntakeQueue();
+        }
+      }
+    });
+  }).then(function(result){
+    item.progress = null;
+    var text = (result && result.data && result.data.text || "").trim();
+    return {text:text, source_type:"image_ocr_text",
+      message:text ? "OCR extracted " + text.length + " characters via Tesseract.js (CDN). " +
+                     "OCR misreads numbers — check prices and quantities carefully."
+                   : "OCR found no readable text in this image. Paste the text manually."};
+  }).catch(function(err){
+    item.progress = null;
+    return {text:"", message:"OCR unavailable (" + err.message + "). " +
+      "Tesseract.js loads from a CDN and needs network access. Paste the screenshot text manually below."};
+  });
+}
+/* Minimal XLSX reader: unzip (central directory) + sheet XML -> TSV. */
+function extractXlsxText(item){
+  return item.file.arrayBuffer().then(function(buf){
+    return unzipEntries(buf).then(function(entries){
+      var shared = [];
+      var parseShared = entries["xl/sharedStrings.xml"]
+        ? entries["xl/sharedStrings.xml"].then(function(xml){
+            var doc = new DOMParser().parseFromString(xml, "text/xml");
+            shared = Array.prototype.map.call(doc.getElementsByTagName("si"), function(si){
+              return Array.prototype.map.call(si.getElementsByTagName("t"), function(t){
+                return t.textContent; }).join("");
+            });
+          })
+        : Promise.resolve();
+      return parseShared.then(function(){
+        var sheetName = Object.keys(entries).filter(function(n){
+          return /^xl\/worksheets\/sheet\d+\.xml$/.test(n);
+        }).sort()[0];
+        if (!sheetName) throw new Error("no worksheet found in workbook");
+        return entries[sheetName].then(function(xml){
+          var doc = new DOMParser().parseFromString(xml, "text/xml");
+          var lines = Array.prototype.map.call(doc.getElementsByTagName("row"), function(row){
+            return Array.prototype.map.call(row.getElementsByTagName("c"), function(c){
+              var t = c.getAttribute("t");
+              var v = c.getElementsByTagName("v")[0];
+              var is = c.getElementsByTagName("is")[0];
+              if (t === "s" && v) return shared[Number(v.textContent)] || "";
+              if (t === "inlineStr" && is)
+                return Array.prototype.map.call(is.getElementsByTagName("t"), function(x){
+                  return x.textContent; }).join("");
+              return v ? v.textContent : "";
+            }).join("\t");
+          }).filter(function(l){ return l.replace(/\t/g, "").trim(); });
+          var text = lines.join("\n");
+          return {text:text, source_type:"spreadsheet",
+            message:text ? "Parsed first worksheet of " + item.filename + " in the browser (" +
+                           lines.length + " rows, tab-separated). Other sheets are not read."
+                         : "Worksheet was empty. Paste the cells as text instead."};
+        });
+      });
+    });
+  }).catch(function(err){
+    return {text:"", message:"Could not parse this .xlsx in the browser (" + err.message + "). " +
+      "Export it as CSV from Excel and drop that file, or paste the cells as text."};
+  });
+}
+function unzipEntries(buf){
+  var view = new DataView(buf);
+  var bytes = new Uint8Array(buf);
+  var eocd = -1;
+  for (var i = buf.byteLength - 22; i >= 0 && i >= buf.byteLength - 65558; i--){
+    if (view.getUint32(i, true) === 0x06054b50){ eocd = i; break; }
+  }
+  if (eocd === -1) return Promise.reject(new Error("not a valid zip/xlsx file"));
+  var count = view.getUint16(eocd + 10, true);
+  var offset = view.getUint32(eocd + 16, true);
+  var entries = {};
+  var jobs = [];
+  for (var n = 0; n < count; n++){
+    if (view.getUint32(offset, true) !== 0x02014b50) break;
+    var method = view.getUint16(offset + 10, true);
+    var compSize = view.getUint32(offset + 20, true);
+    var nameLen = view.getUint16(offset + 28, true);
+    var extraLen = view.getUint16(offset + 30, true);
+    var commentLen = view.getUint16(offset + 32, true);
+    var localOffset = view.getUint32(offset + 42, true);
+    var name = new TextDecoder().decode(bytes.subarray(offset + 46, offset + 46 + nameLen));
+    offset += 46 + nameLen + extraLen + commentLen;
+    if (!/\.xml$/.test(name)) continue;
+    (function(name, method, compSize, localOffset){
+      var lNameLen = view.getUint16(localOffset + 26, true);
+      var lExtraLen = view.getUint16(localOffset + 28, true);
+      var dataStart = localOffset + 30 + lNameLen + lExtraLen;
+      var comp = bytes.subarray(dataStart, dataStart + compSize);
+      if (method === 0){
+        entries[name] = Promise.resolve(new TextDecoder().decode(comp));
+      } else if (method === 8 && typeof DecompressionStream !== "undefined"){
+        var stream = new Blob([comp]).stream()
+          .pipeThrough(new DecompressionStream("deflate-raw"));
+        entries[name] = new Response(stream).text();
+      } else {
+        entries[name] = Promise.reject(new Error("unsupported compression method " + method));
+      }
+      jobs.push(entries[name].catch(function(){ return ""; }));
+    })(name, method, compSize, localOffset);
+  }
+  return Promise.all(jobs).then(function(){ return entries; });
+}
+
+
+/* ================================================================== */
+/* Router + chrome                                                     */
+/* ================================================================== */
+function currentRoute(){
+  var hash = location.hash.replace(/^#/, "") || "/dashboard";
+  var parts = hash.split("/").filter(Boolean);
+  if (!parts.length || parts[0] === "dashboard") return {name:"dashboard"};
+  if (parts[0] === "rfqs" && parts.length === 1) return {name:"rfqs"};
+  if (parts[0] === "rfqs" && parts[1] === "new") return {name:"rfq-new"};
+  if (parts[0] === "rfqs" && parts[1]) return {name:"rfq-detail", id:decodeURIComponent(parts[1])};
+  if (parts[0] === "intake" && parts.length === 1) return {name:"intake"};
+  if (parts[0] === "intake" && parts[1]) return {name:"intake-detail", id:decodeURIComponent(parts[1])};
+  if (parts[0] === "market") return {name:"market"};
+  if (parts[0] === "research") return {name:"research"};
+  if (parts[0] === "audit" || parts[0] === "activity") return {name:"activity"};
+  if (parts[0] === "participants") return {name:"participants"};
+  if (parts[0] === "settings") return {name:"settings"};
+  return {name:"dashboard"};
+}
+var CRUMBS = {dashboard:["Trading Desk"], rfqs:["Trading","RFQ Blotter"], "rfq-new":["Trading","RFQs","Create RFQ"],
+  "rfq-detail":["Trading","RFQs","Detail"], market:["Intelligence","Market Board"], research:["Intelligence","Research"],
+  intake:["Trading","Intake"], "intake-detail":["Trading","Intake","Review"], activity:["Intelligence","Activity Tape"], participants:["Workspace","Participants"],
+  settings:["Workspace","Settings"]};
+function renderRoute(){
+  var route = currentRoute();
+  var crumbs = document.getElementById("crumbs");
+  if (crumbs){
+    var trail = (CRUMBS[route.name] || ["Dashboard"]).slice();
+    if ((route.name === "rfq-detail" || route.name === "intake-detail") && route.id) trail[2] = route.id;
+    crumbs.innerHTML = trail.map(function(c, i){
+      return (i ? '<span class="sep">/</span>' : "") +
+        (i === trail.length - 1 ? "<b>" + esc(c) + "</b>" : "<span>" + esc(c) + "</span>");
+    }).join("");
+  }
+  Array.prototype.forEach.call(document.querySelectorAll("#navlinks a"), function(a){
+    var key = a.getAttribute("data-route");
+    var active = key === route.name ||
+      (key === "rfqs" && route.name === "rfq-detail") ||
+      (key === "intake" && route.name === "intake-detail");
+    a.className = active ? "active" : "";
+  });
+  if (route.name === "dashboard") return dashboardView();
+  if (route.name === "rfqs") return rfqListView();
+  if (route.name === "rfq-new") return createRfqView();
+  if (route.name === "rfq-detail") return rfqDetailView(route.id);
+  if (route.name === "intake") return intakeView();
+  if (route.name === "intake-detail") return intakeDetailView(route.id);
+  if (route.name === "market") return marketView();
+  if (route.name === "research") return researchView();
+  if (route.name === "activity") return activityView();
+  if (route.name === "participants") return participantsView();
+  if (route.name === "settings") return settingsView();
+  return dashboardView();
+}
+
+/* ---- Bloomberg-style command line, status bar, function shortcuts ---- */
+var ROUTE_CODES = {dashboard:"DESK", rfqs:"RFQ", "rfq-new":"NEW", "rfq-detail":"RFQ",
+  intake:"INTK", "intake-detail":"INTK", market:"MKT", research:"RSCH",
+  activity:"TAPE", participants:"KYB", settings:"SET"};
+function updateStatusBar(){
+  var r = document.getElementById("sbRoute"), a = document.getElementById("sbApi"),
+      ro = document.getElementById("sbRole"), c = document.getElementById("sbClock");
+  if (r) r.textContent = ROUTE_CODES[currentRoute().name] || "DESK";
+  if (a){ a.textContent = apiOnline === null ? "checking…" : apiOnline ? "live" : "unreachable";
+          a.className = apiOnline ? "ok" : apiOnline === false ? "bad" : ""; }
+  if (ro) ro.textContent = actorLabel();
+  if (c) c.textContent = fmtClock(new Date());
+}
+function runFunctionCode(raw){
+  var q = String(raw || "").trim().toUpperCase().replace(/<GO>$/,"").trim();
+  if (!q) return false;
+  var hit = null;
+  PALETTE_COMMANDS.forEach(function(c){ if (c.code === q) hit = c; });
+  if (!hit) PALETTE_COMMANDS.forEach(function(c){
+    if (!hit && (c.code.indexOf(q) === 0 || c.label.toUpperCase().indexOf(q) !== -1)) hit = c; });
+  if (hit){ location.hash = hit.hash; return true; }
+  toast("Unknown function \"" + q + "\" — try DESK, RFQ, MKT, INTK, TAPE, RSCH, KYB, SET.", true);
+  return false;
+}
+function initCommandLine(){
+  var form = document.getElementById("cmdForm"), input = document.getElementById("cmdInput");
+  if (form && input) form.addEventListener("submit", function(ev){
+    ev.preventDefault();
+    if (runFunctionCode(input.value)) input.value = "";
+  });
+  document.addEventListener("keydown", function(ev){
+    var tag = (document.activeElement && document.activeElement.tagName) || "";
+    var typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" ||
+      (document.activeElement && document.activeElement.isContentEditable);
+    if (ev.key === "/" && !typing && input){ ev.preventDefault(); input.focus(); input.select(); return; }
+    if (typing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    var n = parseInt(ev.key, 10);
+    if (n >= 1 && n <= PALETTE_COMMANDS.length) location.hash = PALETTE_COMMANDS[n-1].hash;
+  });
+  setInterval(updateStatusBar, 1000);
+  updateStatusBar();
+}
+function init(){
+  viewEl = document.getElementById("view");
+  var sel = document.getElementById("roleSel");
+  sel.value = session.role + ":" + session.actor;
+  if (sel.value !== session.role + ":" + session.actor) setSession("buyer", "buyer-1");
+  sel.addEventListener("change", function(){
+    var parts = sel.value.split(":");
+    setSession(parts[0], parts[1]);
+    toast("Now acting as " + actorLabel() + ". The API enforces what this role can see and do.");
+    loadMarketStrip();
+    renderRoute();
   });
   document.getElementById("resetBtn").addEventListener("click", function(){
-    var role = S.role; S = seedState(); S.role = role; render();
-    toast("Reset to the seeded scenario.");
+    var btn = this;
+    btn.disabled = true;
+    api("/api/reset", {method:"POST", body:{}}).then(function(){
+      toast("Sample data reset in the database.");
+      checkHealth();
+      return renderRoute();
+    }).catch(function(err){ toast(err.message, true); })
+      .then(function(){ btn.disabled = false; });
   });
-  var guide = document.getElementById("guideBtn");
-  if (guide) guide.addEventListener("click", function(){
-    S.role = "buyer"; render();
-    document.getElementById("view").scrollIntoView({behavior:"smooth", block:"start"});
-    toast("Walkthrough: compare the quotes, tick the binding acknowledgement, accept Dealer B.");
+  document.getElementById("modalBack").addEventListener("click", function(ev){
+    if (ev.target === this) closeAwardModal();
   });
-  render();
+  document.addEventListener("keydown", function(ev){
+    if (!modalState) return;
+    if (ev.key === "Escape") closeAwardModal();
+    if (ev.key === "Tab"){
+      var focusables = document.querySelectorAll(
+        "#modalBox button:not([disabled]), #modalBox input, #modalBox a[href]");
+      if (!focusables.length) return;
+      var first = focusables[0], last = focusables[focusables.length - 1];
+      if (ev.shiftKey && document.activeElement === first){ ev.preventDefault(); last.focus(); }
+      else if (!ev.shiftKey && document.activeElement === last){ ev.preventDefault(); first.focus(); }
+    }
+  });
+  window.addEventListener("hashchange", function(){ renderRoute(); loadMarketStrip(); });
+  initPalette();
+  initCommandLine();
+  checkHealth();
+  loadMarketStrip();
+  renderRoute();
 }
+if (typeof document !== "undefined" && document.getElementById("view")) init();
 if (typeof module !== "undefined" && module.exports){
-  module.exports = {seedState:seedState, quoteView:quoteView, rankedQuotes:rankedQuotes,
-    acceptQuote:acceptQuote, transitionTrade:transitionTrade, demoMark:demoMark,
-    getState:function(){ return S; }, setState:function(s){ S = s; },
-    REAL_MARKS:REAL_MARKS, fmt:fmt};
+  module.exports = {fmt:fmt, fmtCents:fmtCents, markOf:markOf, currentRoute:currentRoute,
+    intakeView:intakeView, renderIntakeReview:renderIntakeReview, detectSourceType:detectSourceType,
+    countByType:countByType, INTAKE_SAMPLES:INTAKE_SAMPLES,
+    REAL_MARKS:REAL_MARKS, LEGAL_NEXT:LEGAL_NEXT, researchView:researchView, RESEARCH_FACTS:RESEARCH_FACTS};
 }
 </script>
 </body>

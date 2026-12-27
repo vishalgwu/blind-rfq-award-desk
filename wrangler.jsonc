@@ -1,0 +1,38 @@
+{
+  // Blind RFQ Award Desk — one Cloudflare Worker serves the static front
+  // end (./web) and the /api/* JSON API backed by D1. Free plan only.
+  // One-time setup (docs/FULLSTACK.md): create the D1 database named
+  // "blind-rfq-award-desk" in the Cloudflare dashboard, paste its
+  // database_id below, run db/schema.sql against it, then redeploy.
+  "name": "blind-rfq-award-desk",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  // Non-secret config only. Secrets (never here, never in git; set with
+  // `npx wrangler secret put <NAME>` or dashboard -> Worker -> Settings
+  // -> Variables and Secrets): ADMIN_TOKEN (required to enable the
+  // operator-only POST /api/reset; unset = reset disabled) and
+  // OPENAI_API_KEY (optional; unset = deterministic intake extraction).
+  // Vars below mirror every non-secret env.* read in src/worker.js;
+  // values equal the code defaults, stated explicitly for operators.
+  "vars": {
+    "OPENAI_MODEL": "gpt-4o-mini",
+    "INTAKE_MAX_CHARS": "200000",
+    "INTAKE_LLM_TIMEOUT_MS": "8000",
+    "CONFIDENCE_AUTO_THRESHOLD": "0.95",
+    "CONFIDENCE_REVIEW_FLOOR": "0.90"
+  },
+  "assets": {
+    "directory": "./web",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "blind-rfq-award-desk",
+      // TODO(one-time setup): replace with the real D1 database_id from
+      // Cloudflare dashboard -> Storage & databases -> D1 -> blind-rfq-award-desk.
+      "database_id": "4ed9d848-c8f4-4638-bd09-43149926d972"
+    }
+  ]
+}

@@ -1,0 +1,468 @@
+-- Blind RFQ Award Desk — D1 (SQLite) schema + seed.
+-- Run once against the D1 database (dashboard console or wrangler, see
+-- docs/FULLSTACK.md). Safe to re-run: tables use IF NOT EXISTS and seed
+-- rows use INSERT OR IGNORE. Money is always integer cents.
+-- Sample scenario rows are flagged is_sample = 1 and labelled "Sample"
+-- in the UI; market_observations kind='cited' rows are real public data
+-- with source + date on every number (docs/DATA_SOURCES.md).
+
+CREATE TABLE IF NOT EXISTS participants (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    role       TEXT NOT NULL CHECK (role IN ('buyer','dealer')),
+    kyb_status TEXT NOT NULL CHECK (kyb_status IN ('verified','pending','rejected')),
+    joined_at  TEXT NOT NULL DEFAULT '2026-12-26T00:00:00.000Z'
+);
+
+-- KYB onboarding applications: pending participants created via
+-- POST /api/participants/apply. Contact email is operator-visible only,
+-- never in the public directory, and redacted in audit.
+CREATE TABLE IF NOT EXISTS participant_applications (
+    participant_id TEXT PRIMARY KEY REFERENCES participants(id),
+    region         TEXT NOT NULL,
+    contact_email  TEXT NOT NULL,
+    applied_at     TEXT NOT NULL,
+    decided_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_applications_email
+  ON participant_applications(contact_email);
+
+CREATE TABLE IF NOT EXISTS rfqs (
+    id                  TEXT PRIMARY KEY,
+    buyer_id            TEXT NOT NULL REFERENCES participants(id),  -- RFQ creator (buyer on buy side, fleet holder on sell side)
+    side                TEXT NOT NULL DEFAULT 'buy' CHECK (side IN ('buy','sell')),
+    gpu                 TEXT NOT NULL CHECK (gpu IN ('A100','H100','H200','B200','B300','MI300X','MI325X','MI355X','GAUDI3')),
+    quantity            INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND 1000),
+    grade_minimum       TEXT NOT NULL CHECK (grade_minimum IN ('A','B','C')),
+    warranty_min_months INTEGER NOT NULL DEFAULT 0 CHECK (warranty_min_months BETWEEN 0 AND 120),
+    max_lead_days       INTEGER NOT NULL CHECK (max_lead_days BETWEEN 0 AND 730),
+    delivery_city       TEXT NOT NULL CHECK (length(delivery_city) <= 100),  -- creator-only; never sent to dealers/bidders
+    delivery_state      TEXT NOT NULL CHECK (length(delivery_state) = 2),  -- USPS code for US delivery; mirrors delivery_country for non-US (API never presents it as a state)
+    delivery_country    TEXT NOT NULL DEFAULT 'US' CHECK (length(delivery_country) = 2),  -- ISO 3166-1 alpha-2; dealers see country + region only
+    delivery_region     TEXT CHECK (delivery_region IS NULL OR length(delivery_region) <= 100),  -- state/province/territory text; required for non-US (Worker-enforced)
+    delivery_street     TEXT NOT NULL CHECK (length(delivery_street) <= 200),  -- creator-only; never sent to dealers/bidders
+    status              TEXT NOT NULL DEFAULT 'open'
+                        CHECK (status IN ('open','awarded','cancelled','expired')),
+    is_sample           INTEGER NOT NULL DEFAULT 0,
+    created_at          TEXT NOT NULL,
+    quote_deadline_at   TEXT,  -- firm quotes due by; default created+48h
+    asset_type          TEXT NOT NULL DEFAULT 'node'
+                        CHECK (asset_type IN ('bare','node','rack')),
+    catalog_sku         TEXT,  -- slug from src/catalog.json, validated in Worker
+    ram_gb_min          INTEGER CHECK (ram_gb_min IS NULL OR ram_gb_min BETWEEN 0 AND 8192),
+    nic_gbps            INTEGER CHECK (nic_gbps IS NULL OR nic_gbps IN (25,50,100,200,400,800,1600)),
+    cooling             TEXT CHECK (cooling IS NULL OR cooling IN
+                          ('air','liquid_direct','liquid_rear_door','hybrid'))
+);
+CREATE INDEX IF NOT EXISTS idx_rfqs_open_deadline
+  ON rfqs(status, quote_deadline_at);
+
+CREATE TABLE IF NOT EXISTS quotes (
+    id             TEXT PRIMARY KEY,
+    rfq_id         TEXT NOT NULL REFERENCES rfqs(id),
+    dealer_id      TEXT NOT NULL REFERENCES participants(id),
+    unit_cents     INTEGER NOT NULL CHECK (unit_cents BETWEEN 1 AND 1000000000000),
+    shipping_cents INTEGER NOT NULL DEFAULT 0 CHECK (shipping_cents BETWEEN 0 AND 1000000000000),
+    grade          TEXT NOT NULL CHECK (grade IN ('A','B','C')),
+    lead_days      INTEGER NOT NULL CHECK (lead_days BETWEEN 0 AND 730),
+    warranty_months INTEGER NOT NULL CHECK (warranty_months BETWEEN 0 AND 120),
+    status         TEXT NOT NULL DEFAULT 'submitted'
+                   CHECK (status IN ('submitted','accepted','rejected','expired')),
+    is_sample      INTEGER NOT NULL DEFAULT 0,
+    created_at     TEXT NOT NULL,
+    expires_at     TEXT,  -- optional; past expiry = non-compliant 'expired'
+    UNIQUE (rfq_id, dealer_id)  -- one live quote per bidder per RFQ
+);
+CREATE INDEX IF NOT EXISTS idx_quotes_rfq ON quotes(rfq_id);
+
+CREATE TABLE IF NOT EXISTS trades (
+    id           TEXT PRIMARY KEY,
+    rfq_id       TEXT NOT NULL UNIQUE REFERENCES rfqs(id),   -- one trade per RFQ
+    quote_id     TEXT NOT NULL UNIQUE REFERENCES quotes(id),
+    buyer_id     TEXT NOT NULL REFERENCES participants(id),
+    dealer_id    TEXT NOT NULL REFERENCES participants(id),
+    unit_cents   INTEGER NOT NULL CHECK (unit_cents > 0),    -- landed, per node
+    quantity     INTEGER NOT NULL CHECK (quantity > 0),
+    total_cents  INTEGER NOT NULL CHECK (total_cents > 0),   -- server-derived
+    status       TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN (
+                   'confirmed','payment_secured','shipped','delivered',
+                   'inspection_passed','inspection_failed','disputed',
+                   'settled','cancelled')),
+    created_at   TEXT NOT NULL,
+    settled_at   TEXT,
+    platform_fee_bps   INTEGER NOT NULL DEFAULT 0 CHECK (platform_fee_bps BETWEEN 0 AND 1000),
+    platform_fee_cents INTEGER NOT NULL DEFAULT 0 CHECK (platform_fee_cents >= 0)
+);
+
+-- Inspection evidence: serial manifest + checklist recorded by a trade
+-- party before inspection_passed. Notes are PII-redacted before storage.
+CREATE TABLE IF NOT EXISTS trade_inspections (
+    id             TEXT PRIMARY KEY,
+    trade_id       TEXT NOT NULL REFERENCES trades(id),
+    inspector_id   TEXT NOT NULL REFERENCES participants(id),
+    serials_json   TEXT NOT NULL DEFAULT '[]',
+    checklist_json TEXT NOT NULL DEFAULT '{}',
+    result         TEXT NOT NULL CHECK (result IN ('pass','fail')),
+    notes_redacted TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_inspections_trade
+  ON trade_inspections(trade_id, created_at, id);
+
+-- Double-entry settlement ledger. Every journal_id group must balance:
+-- SUM(debit_cents) = SUM(credit_cents). Checked by /api/health.
+CREATE TABLE IF NOT EXISTS ledger_entries (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    journal_id   TEXT NOT NULL,
+    trade_id     TEXT NOT NULL REFERENCES trades(id),
+    account      TEXT NOT NULL,
+    debit_cents  INTEGER NOT NULL DEFAULT 0 CHECK (debit_cents >= 0),
+    credit_cents INTEGER NOT NULL DEFAULT 0 CHECK (credit_cents >= 0),
+    memo         TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    CHECK (debit_cents = 0 OR credit_cents = 0)
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_trade ON ledger_entries(trade_id);
+CREATE INDEX IF NOT EXISTS idx_ledger_journal ON ledger_entries(journal_id);
+
+-- Append-only audit trail: one row per state change.
+CREATE TABLE IF NOT EXISTS audit_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    rfq_id      TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id   TEXT NOT NULL,
+    actor_id    TEXT,
+    event       TEXT NOT NULL,
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_rfq ON audit_events(rfq_id);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    actor_id      TEXT NOT NULL,
+    key           TEXT NOT NULL,
+    endpoint      TEXT NOT NULL,
+    request_hash  TEXT NOT NULL,
+    status_code   INTEGER NOT NULL,
+    response_json TEXT NOT NULL,
+    PRIMARY KEY (actor_id, key, endpoint)
+);
+
+-- kind='cited'   : real public reference/ask/rental figures, source+date.
+-- kind='settled' : anonymised landed unit price from a settled Sample
+--                  trade; the price mark is the median of these only.
+CREATE TABLE IF NOT EXISTS market_observations (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind             TEXT NOT NULL CHECK (kind IN ('cited','settled')),
+    source           TEXT NOT NULL,
+    source_url       TEXT NOT NULL DEFAULT '',
+    metric           TEXT NOT NULL,
+    gpu              TEXT NOT NULL,
+    configuration    TEXT NOT NULL,
+    condition        TEXT NOT NULL,
+    value_cents      INTEGER,
+    value_low_cents  INTEGER,
+    value_high_cents INTEGER,
+    unit             TEXT NOT NULL,
+    observed_date    TEXT NOT NULL,
+    accessed_date    TEXT NOT NULL,
+    note             TEXT NOT NULL DEFAULT ''
+);
+-- Cited rows dedupe on identity; settled rows are one per trade and must
+-- never collide (same GPU/condition/day settles many times).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_observations_cited_unique
+  ON market_observations (source, metric, gpu, configuration, condition,
+    observed_date, unit) WHERE kind = 'cited';
+
+-- ------------------------------------------------------------ seed: people
+INSERT OR IGNORE INTO participants (id, name, role, kyb_status, joined_at) VALUES
+  ('buyer-1',  'Northwind AI', 'buyer',  'verified', '2026-11-02T00:00:00.000Z'),
+  ('dealer-a', 'Dealer A',     'dealer', 'verified', '2026-11-05T00:00:00.000Z'),
+  ('dealer-b', 'Dealer B',     'dealer', 'verified', '2026-11-09T00:00:00.000Z'),
+  ('dealer-c', 'Dealer C',     'dealer', 'verified', '2026-11-16T00:00:00.000Z');
+
+-- ------------------------------------------- seed: Sample scenario (labelled)
+-- Buyer wants 4 x 8-GPU H100 nodes, used (grade C) or better, 12-month
+-- warranty floor, delivery within 45 days to Austin, TX (street private).
+INSERT OR IGNORE INTO rfqs (id, buyer_id, gpu, quantity, grade_minimum,
+  warranty_min_months, max_lead_days, delivery_city, delivery_state,
+  delivery_street, status, is_sample, created_at, quote_deadline_at,
+  asset_type, catalog_sku) VALUES
+  ('rfq-sample-1', 'buyer-1', 'H100', 4, 'C', 12, 45,
+   'Austin', 'TX', '1200 Sample Industrial Pkwy', 'open', 1,
+   '2026-12-26T00:00:00.000Z',
+   strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'),
+   'node', 'h100-sxm5-node-8');
+
+-- Dealer A: cheapest headline ($205k) but 90-day lead, no warranty -> non-compliant.
+-- Dealer B: $213k, 30-day lead, 12-month warranty -> best compliant landed cost.
+-- Dealer C: $218k, compliant.
+INSERT OR IGNORE INTO quotes (id, rfq_id, dealer_id, unit_cents,
+  shipping_cents, grade, lead_days, warranty_months, status, is_sample,
+  created_at) VALUES
+  ('quote-sample-a', 'rfq-sample-1', 'dealer-a', 20500000, 0, 'C', 90, 0,
+   'submitted', 1, '2026-12-26T00:00:00.000Z'),
+  ('quote-sample-b', 'rfq-sample-1', 'dealer-b', 21300000, 0, 'C', 30, 12,
+   'submitted', 1, '2026-12-26T00:00:00.000Z'),
+  ('quote-sample-c', 'rfq-sample-1', 'dealer-c', 21800000, 0, 'B', 40, 12,
+   'submitted', 1, '2026-12-26T00:00:00.000Z');
+
+INSERT OR IGNORE INTO audit_events (rfq_id, entity_type, entity_id, actor_id,
+  event, detail_json, created_at) VALUES
+  ('rfq-sample-1', 'rfq', 'rfq-sample-1', 'system', 'scenario_seeded',
+   '{"sample":true}', '2026-12-26T00:00:00.000Z');
+
+-- Sell-side Sample: Dealer A offers a fleet of 8 x A100 nodes (grade B);
+-- verified participants bid blind to buy it. Dealer B $92k/node and
+-- Dealer C $95k/node are live compliant bids; Northwind's $90k bid is
+-- cheapest but expired 2026-12-20, so it is non-compliant ('expired').
+INSERT OR IGNORE INTO rfqs (id, buyer_id, side, gpu, quantity, grade_minimum,
+  warranty_min_months, max_lead_days, delivery_city, delivery_state,
+  delivery_street, status, is_sample, created_at, quote_deadline_at,
+  asset_type, catalog_sku) VALUES
+  ('rfq-sample-sell-1', 'dealer-a', 'sell', 'A100', 8, 'B', 6, 30,
+   'Dallas', 'TX', '4400 Sample Fleet Way', 'open', 1,
+   '2026-12-26T01:00:00.000Z',
+   strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours'),
+   'node', 'a100-80gb-node-8');
+
+INSERT OR IGNORE INTO quotes (id, rfq_id, dealer_id, unit_cents,
+  shipping_cents, grade, lead_days, warranty_months, status, is_sample,
+  created_at, expires_at) VALUES
+  ('quote-sample-sell-b', 'rfq-sample-sell-1', 'dealer-b', 9200000, 0, 'B',
+   14, 6, 'submitted', 1, '2026-12-26T01:00:00.000Z', NULL),
+  ('quote-sample-sell-c', 'rfq-sample-sell-1', 'dealer-c', 9500000, 0, 'B',
+   21, 12, 'submitted', 1, '2026-12-26T01:00:00.000Z', NULL),
+  ('quote-sample-sell-buyer', 'rfq-sample-sell-1', 'buyer-1', 9000000, 0, 'B',
+   10, 6, 'submitted', 1, '2026-12-18T01:00:00.000Z',
+   '2026-12-20T00:00:00.000Z');
+
+INSERT OR IGNORE INTO audit_events (rfq_id, entity_type, entity_id, actor_id,
+  event, detail_json, created_at) VALUES
+  ('rfq-sample-sell-1', 'rfq', 'rfq-sample-sell-1', 'system',
+   'scenario_seeded', '{"sample":true,"side":"sell"}',
+   '2026-12-26T01:00:00.000Z');
+
+-- ------------------------------- seed: cited real market data (labelled real)
+-- Generated from src/market_seed.json, which is derived only from values
+-- cited in docs/DATA_SOURCES.md (accessed 2026-12-26). Reference values,
+-- median asks and rental list-price medians — not executed trades.
+INSERT OR IGNORE INTO market_observations (kind, source, source_url,
+  metric, gpu, configuration, condition, value_cents, value_low_cents,
+  value_high_cents, unit, observed_date, accessed_date, note) VALUES
+  ('cited', 'American Compute', 'https://www.amcompute.com/appraisals/a100', 'reference_value', 'A100', 'HGX 8x80GB node', 'used', 9520000, NULL, NULL, 'usd_per_node', '2026-08-31', '2026-12-26', 'Oct 2026 Rack Report, data through Aug 2026; appraisal/reference, not a live quote'),
+  ('cited', 'American Compute', 'https://www.amcompute.com/appraisals/h100', 'reference_value', 'H100', 'HGX 8x80GB node', 'used', 19500000, NULL, NULL, 'usd_per_node', '2026-08-31', '2026-12-26', 'Oct 2026 Rack Report, data through Aug 2026'),
+  ('cited', 'American Compute', 'https://www.amcompute.com/appraisals/h200', 'reference_value', 'H200', 'HGX 8x141GB node', 'used', 34850000, NULL, NULL, 'usd_per_node', '2026-08-31', '2026-12-26', 'Limited sample per source'),
+  ('cited', 'American Compute', 'https://www.amcompute.com/appraisals/b200', 'reference_value', 'B200', 'HGX 8-GPU node', 'new', NULL, 36000000, 47000000, 'usd_per_node', '2026-08-31', '2026-12-26', 'Indicative range, not a point price'),
+  ('cited', 'American Compute', 'https://www.amcompute.com/appraisals/b300', 'reference_value', 'B300', 'HGX 8-GPU node', 'new', NULL, 40000000, 52000000, 'usd_per_node', '2026-08-31', '2026-12-26', 'Volume $400k-$450k / single-unit $490k-$520k per source; stored as full range'),
+  ('cited', 'FastGPU', 'https://fastgpu.co/gpu-server-prices/h100-sxm', 'median_ask', 'H100', '8-GPU server', 'new', 21500000, 18300000, 29900000, 'usd_per_node', '2026-12-26', '2026-12-26', 'Median seller asking price; asks are not transaction prices; tax/shipping extra'),
+  ('cited', 'FastGPU', 'https://fastgpu.co/gpu-server-prices/h100-sxm', 'median_ask', 'H100', '8-GPU server', 'used', 19600000, 16300000, 21500000, 'usd_per_node', '2026-12-26', '2026-12-26', 'Median seller asking price; asks are not transaction prices; tax/shipping extra'),
+  ('cited', 'gpucompare.com', 'https://gpucompare.com/price-index', 'rental_median', 'A100', 'A100 80GB SXM4', 'n/a', 224, NULL, NULL, 'usd_per_gpu_hour', '2026-12-26', '2026-12-26', 'Rental list-price median, 16 providers; not a hardware value'),
+  ('cited', 'gpucompare.com', 'https://gpucompare.com/price-index', 'rental_median', 'H100', 'H100 SXM5', 'n/a', 448, NULL, NULL, 'usd_per_gpu_hour', '2026-12-26', '2026-12-26', 'Rental list-price median, 24 providers; not a hardware value'),
+  ('cited', 'gpucompare.com', 'https://gpucompare.com/price-index', 'rental_median', 'H200', 'H200 SXM5', 'n/a', 540, NULL, NULL, 'usd_per_gpu_hour', '2026-12-26', '2026-12-26', 'Rental list-price median, 19 providers; not a hardware value'),
+  ('cited', 'gpucompare.com', 'https://gpucompare.com/price-index', 'rental_median', 'B200', 'B200', 'n/a', 929, NULL, NULL, 'usd_per_gpu_hour', '2026-12-26', '2026-12-26', 'Rental list-price median, 13 providers; not a hardware value'),
+  ('cited', 'gpucompare.com', 'https://gpucompare.com/price-index', 'rental_median', 'B300', 'B300', 'n/a', 1055, NULL, NULL, 'usd_per_gpu_hour', '2026-12-26', '2026-12-26', 'Rental list-price median, 14 providers; not a hardware value');
+
+-- Multi-format intake: messy submissions (phone notes, email, CSV/Excel
+-- exports, PDF/screenshot extracted text) scanned through PII redaction,
+-- prompt-injection guardrails and deterministic (+ optional LLM)
+-- extraction. ONLY redacted content is stored. A human confirms before
+-- anything becomes an RFQ/quote; intake never auto-awards.
+CREATE TABLE IF NOT EXISTS intake_submissions (
+    id                    TEXT PRIMARY KEY,
+    actor_id              TEXT NOT NULL REFERENCES participants(id),
+    source_type           TEXT NOT NULL CHECK (source_type IN (
+                            'text','phone_note','email','csv','excel_csv',
+                            'pdf_text','image_text','json','toml')),
+    filename              TEXT,
+    content_hash          TEXT NOT NULL,  -- SHA-256 of redacted content
+    redacted_content      TEXT NOT NULL,  -- PII-masked; raw never stored
+    status                TEXT NOT NULL CHECK (status IN (
+                            'draft','needs_review','rejected','confirming','confirmed')),
+    extraction_json       TEXT NOT NULL DEFAULT '{}',
+    guardrails_json       TEXT NOT NULL DEFAULT '{}',
+    confirmed_entity_type TEXT,
+    confirmed_entity_id   TEXT,
+    created_at            TEXT NOT NULL,
+    confirmed_at          TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_intake_actor ON intake_submissions(actor_id);
+CREATE INDEX IF NOT EXISTS idx_intake_hash ON intake_submissions(actor_id, content_hash);
+-- One confirmed entity per intake, enforced in the database as well as
+-- by the atomic draft/needs_review -> confirming claim in the Worker.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_intake_confirmed_entity
+  ON intake_submissions(confirmed_entity_id)
+  WHERE confirmed_entity_id IS NOT NULL;
+
+-- Agent identity: every automated surface (web/cli/api/email/phone/mcp)
+-- acts under its own UID, owned by a verified participant, with narrow
+-- scopes. Agents can NEVER bind an award or release settlement — those
+-- remain human-only. Only the SHA-256 hash of the agent token is stored.
+CREATE TABLE IF NOT EXISTS agents (
+    agent_uid            TEXT PRIMARY KEY,
+    owner_participant_id TEXT NOT NULL REFERENCES participants(id),
+    name                 TEXT NOT NULL,
+    surface              TEXT NOT NULL CHECK (surface IN
+                           ('web','cli','api','email','phone','mcp')),
+    scopes_json          TEXT NOT NULL DEFAULT '["read","intake:create"]',
+    token_hash           TEXT NOT NULL,  -- SHA-256 hex; raw shown once
+    status               TEXT NOT NULL DEFAULT 'active'
+                         CHECK (status IN ('active','revoked')),
+    created_at           TEXT NOT NULL,
+    last_seen_at         TEXT,
+    revoked_at           TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_agents_owner ON agents(owner_participant_id);
+
+-- Immutable agent action log: append-only, hash-chained. Each entry
+-- commits to the previous entry_hash, so tampering with history breaks
+-- verification (GET /api/audit/verify). Triggers block UPDATE/DELETE.
+CREATE TABLE IF NOT EXISTS agent_actions (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_uid          TEXT NOT NULL REFERENCES agents(agent_uid),
+    owner_id           TEXT NOT NULL REFERENCES participants(id),
+    action             TEXT NOT NULL,
+    entity_type        TEXT,
+    entity_id          TEXT,
+    payload_hash       TEXT NOT NULL,  -- SHA-256 of canonical payload
+    confidence         REAL,
+    threshold_decision TEXT NOT NULL CHECK (threshold_decision IN
+                         ('auto','human_review','rejected')),
+    outcome            TEXT NOT NULL DEFAULT 'ok',
+    prev_hash          TEXT NOT NULL,
+    entry_hash         TEXT NOT NULL UNIQUE,
+    created_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_actions_agent
+  ON agent_actions(agent_uid, id);
+CREATE TRIGGER IF NOT EXISTS agent_actions_no_update
+BEFORE UPDATE ON agent_actions
+BEGIN SELECT RAISE(ABORT, 'agent_actions is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS agent_actions_no_delete
+BEFORE DELETE ON agent_actions
+BEGIN SELECT RAISE(ABORT, 'agent_actions is immutable'); END;
+
+-- ------------------------------------------------------------- latency
+-- Hardcoded-query indexes: every hot WHERE / JOIN / ORDER BY in
+-- src/worker.js has a covering index below, so list/detail/activity/
+-- market reads are index seeks, not table scans (verified with
+-- EXPLAIN QUERY PLAN in tests + bench/bench_api.mjs). After bulk loads
+-- on a real D1 database run ANALYZE once so the planner has statistics.
+CREATE INDEX IF NOT EXISTS idx_participants_role
+  ON participants(role, id);
+CREATE INDEX IF NOT EXISTS idx_rfqs_status_created
+  ON rfqs(status, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_rfqs_side_status_created
+  ON rfqs(side, status, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_rfqs_gpu_status_created
+  ON rfqs(gpu, status, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_rfqs_creator_created
+  ON rfqs(buyer_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_quotes_rfq_created
+  ON quotes(rfq_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_quotes_dealer_rfq
+  ON quotes(dealer_id, rfq_id);
+CREATE INDEX IF NOT EXISTS idx_quotes_rfq_status
+  ON quotes(rfq_id, status);
+CREATE INDEX IF NOT EXISTS idx_trades_status
+  ON trades(status);
+CREATE INDEX IF NOT EXISTS idx_trades_buyer_status
+  ON trades(buyer_id, status);
+CREATE INDEX IF NOT EXISTS idx_trades_dealer_status
+  ON trades(dealer_id, status);
+CREATE INDEX IF NOT EXISTS idx_ledger_account
+  ON ledger_entries(account);
+CREATE INDEX IF NOT EXISTS idx_audit_rfq_id
+  ON audit_events(rfq_id, id);
+CREATE INDEX IF NOT EXISTS idx_audit_actor_id
+  ON audit_events(actor_id, id);
+CREATE INDEX IF NOT EXISTS idx_audit_entity
+  ON audit_events(entity_type, entity_id, id);
+CREATE INDEX IF NOT EXISTS idx_observations_kind_gpu
+  ON market_observations(kind, gpu, unit, observed_date);
+CREATE INDEX IF NOT EXISTS idx_observations_kind_date
+  ON market_observations(kind, observed_date);
+CREATE INDEX IF NOT EXISTS idx_intake_actor_created
+  ON intake_submissions(actor_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_intake_actor_status_created
+  ON intake_submissions(actor_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_actions_owner_decision
+  ON agent_actions(owner_id, threshold_decision, id DESC);
+
+-- Feedback loop + policy engine. Policies are versioned and never edited
+-- in place: a new version supersedes the old active row, which is
+-- retained for audit. Every intake/agent decision records the policy
+-- versions applied (policy_decisions + guardrails.policy in the API).
+CREATE TABLE IF NOT EXISTS policies (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    rule_json  TEXT NOT NULL,
+    version    INTEGER NOT NULL CHECK (version >= 1),
+    status     TEXT NOT NULL DEFAULT 'active'
+               CHECK (status IN ('active','draft','superseded')),
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (name, version)
+);
+CREATE INDEX IF NOT EXISTS idx_policies_name ON policies(name, status);
+
+CREATE TABLE IF NOT EXISTS policy_decisions (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_type          TEXT NOT NULL,
+    entity_id            TEXT NOT NULL,
+    actor_id             TEXT,
+    agent_uid            TEXT,
+    policy_versions_json TEXT NOT NULL DEFAULT '{}',
+    decision_json        TEXT NOT NULL DEFAULT '[]',
+    created_at           TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_policy_decisions_entity
+  ON policy_decisions(entity_type, entity_id);
+
+-- Human/agent feedback on extractions and entities. Notes and corrected
+-- fields are PII-redacted before storage, same as intake. Corrections
+-- feed stats, calibration, drift and eval-case export (learning loop);
+-- nothing here auto-changes a policy — humans approve new versions.
+CREATE TABLE IF NOT EXISTS feedback (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id              TEXT NOT NULL REFERENCES participants(id),
+    agent_uid             TEXT,
+    entity_type           TEXT NOT NULL CHECK (entity_type IN
+                            ('intake','extraction','quote','rfq','trade',
+                             'agent_action')),
+    entity_id             TEXT NOT NULL,
+    verdict               TEXT NOT NULL CHECK (verdict IN
+                            ('correct','corrected','wrong',
+                             'policy_violation')),
+    corrected_fields_json TEXT NOT NULL DEFAULT '{}',
+    note_redacted         TEXT NOT NULL DEFAULT '',
+    policy_tags_json      TEXT NOT NULL DEFAULT '[]',
+    confidence            REAL,
+    kind                  TEXT,
+    source_type           TEXT,
+    policy_version        TEXT,
+    created_at            TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_feedback_actor ON feedback(actor_id, id);
+CREATE INDEX IF NOT EXISTS idx_feedback_entity
+  ON feedback(entity_type, entity_id);
+
+INSERT OR IGNORE INTO policies (id, name, rule_json, version, status,
+  created_by, created_at) VALUES
+  ('pol-confidence-threshold-v1', 'confidence_threshold',
+   '{"auto":0.95,"review_floor":0.90}', 1, 'active', 'system',
+   '2026-12-26T00:00:00.000Z'),
+  ('pol-price-sanity-v1', 'price_sanity',
+   '{"min_ratio":0.2,"max_ratio":3}', 1, 'active', 'system',
+   '2026-12-26T00:00:00.000Z'),
+  ('pol-export-control-review-v1', 'export_control_review',
+   '{"destinations":["HK","CN","RU","BY","IR","KP","SY","CU","MM"],"action":"human_review"}',
+   1, 'active', 'system', '2026-12-26T00:00:00.000Z'),
+  ('pol-pii-redaction-v1', 'pii_redaction',
+   '{"mandatory":true}', 1, 'active', 'system',
+   '2026-12-26T00:00:00.000Z'),
+  ('pol-agent-cannot-bind-v1', 'agent_cannot_bind',
+   '{"agent_can_bind":false}', 1, 'active', 'system',
+   '2026-12-26T00:00:00.000Z'),
+  ('pol-mark-suppression-v1', 'mark_suppression',
+   '{"min_n":3}', 1, 'active', 'system', '2026-12-26T00:00:00.000Z');
