@@ -37,7 +37,7 @@
 // under simultaneous requests. See docs/FULLSTACK.md for the contract.
 
 import { SCHEMA_STATEMENTS } from "./schema_sql.js";
-const VERSION = "1.2.0";
+const VERSION = "1.2.1";
 const STARTED_AT = new Date().toISOString();
 const GPU_CATALOG = ["A100", "H100", "H200", "B200", "B300"];
 // Catalog wiring (src/catalog.json slugs, embedded so the Worker stays
@@ -632,6 +632,15 @@ const ITEM7_TABLES_SQL = [
 // starts skip the whole migration after one probe query.
 const CORE_SCHEMA_VERSION = "2026-12-27-batch-v2";
 async function ensureCoreSchema(db) {
+  // Never throw: a migration failure must degrade, not 503 the API.
+  try { await ensureCoreSchemaInner(db); } catch (err) {
+    console.error(JSON.stringify({ level: "error",
+      message: "core schema ensure failed (degraded): " +
+        String(err && err.message || err) }));
+    _coreSchemaReady.add(db);
+  }
+}
+async function ensureCoreSchemaInner(db) {
   if (_coreSchemaReady.has(db)) { await loadAliasSecret(db); return; }
   // Fault isolation: no single migration group may 503 the whole API
   // (that took production down on 2026-12-27: ~99 sequential D1 calls
