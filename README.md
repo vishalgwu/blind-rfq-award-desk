@@ -18,7 +18,7 @@
   Two live websites, one database: buyers and dealers trade on the first;
   the company owner controls everything from the second.
   <br>
-  <strong>3 buyers · 5 dealers · 26 requests · 88 blind quotes · 56 cited real prices</strong>
+  <strong>v1.2.1 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 162 Node tests</strong>
 </p>
 
 <p align="center">
