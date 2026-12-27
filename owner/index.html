@@ -162,29 +162,32 @@ function renderLogin(error) {
     <div class="brand" style="padding:0 0 8px">
       <img src="logo.svg" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
-    <h1>Company control room</h1>
-    <p class="sub">Separate from the buyer &amp; dealer site. The owner
-      sees the whole company and approves new companies. The owner
-      cannot bid, award, or move settlement.</p>
+    <h1>Log in as Owner</h1>
+    <p class="sub">Company control room — separate from the buyer
+      &amp; dealer site. The owner sees the whole company and approves
+      new companies. The owner cannot bid, award, or move settlement.</p>
     ${error ? `<div class="err">${esc(error)}</div>` : ""}
+    <div class="sample"><b>Sample owner account</b> (for review)<br>
+      Email: <code>owner@awarddesk.example</code><br>
+      Password: <code>Owner-Sample-2026!</code><br>
+      <button class="btn" id="one-click" style="margin-top:12px">
+        Log in as Owner</button></div>
     <form id="login-form">
       <label for="email">Email</label>
-      <input id="email" type="email" autocomplete="username" required>
+      <input id="email" type="email" autocomplete="username" required
+        value="owner@awarddesk.example">
       <label for="password">Password</label>
-      <input id="password" type="password"
-        autocomplete="current-password" required>
+      <input id="password" type="text"
+        autocomplete="current-password" required
+        value="Owner-Sample-2026!">
       <p style="margin:22px 0 0"><button class="btn" type="submit">
-        Log in as owner</button></p>
+        Log in as Owner</button></p>
     </form>
-    <div class="sample"><b>Sample owner account</b> (for review)<br>
-      <code>owner@awarddesk.example</code><br>
-      <code>Owner-Sample-2026!</code><br>
-      <button class="btn ghost small" id="fill" style="margin-top:10px">
-        Fill sample login</button></div>
   </div></div>`;
-  $("#fill").onclick = () => {
+  $("#one-click").onclick = () => {
     $("#email").value = "owner@awarddesk.example";
     $("#password").value = "Owner-Sample-2026!";
+    $("#login-form").requestSubmit();
   };
   $("#login-form").onsubmit = async (ev) => {
     ev.preventDefault();
