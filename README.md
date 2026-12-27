@@ -232,6 +232,51 @@ emails. The **Upload file** page accepts all of them and:
 - asks a human to review anything below 95% confidence;
 - never invents a missing field, and never awards on its own.
 
+## AI architecture — agents inside the project
+
+AI helps read messy input and draft work. AI never makes a trade
+binding: a human always gives the final binding acknowledgement.
+
+```mermaid
+flowchart TD
+    A["Messy input<br/>Excel · PDF · screenshot · email · JSON"] --> B["Intake agent<br/>limits + file sniffing"]
+    B --> C["Guardrails<br/>PII / secret redaction before storage<br/>prompt-injection scan"]
+    C --> D["Deterministic extraction<br/>hardcoded parsers + PDF reader<br/>missing fields stay missing"]
+    C -. "only if OPENAI_API_KEY secret is set" .-> E["Optional LLM<br/>OpenAI gpt-4o-mini<br/>redacted text · strict schema · temp 0"]
+    D --> F["Validation + confidence score"]
+    E --> F
+    F -->|"≥ 0.95"| G["Auto-eligible draft"]
+    F -->|"0.90 – 0.95"| H["Human review queue"]
+    F -->|"< 0.90"| I["Human review mandatory<br/>agent cannot confirm"]
+    G --> J["Human confirms"]
+    H --> J
+    I --> J
+    J --> K["RFQ / quote created<br/>never auto-awarded"]
+    K --> L["Human binding acknowledgement<br/>only a human can award / settle"]
+    M["Agent identity<br/>UID + scoped token"] --> N["Immutable hash-chain log<br/>every agent action recorded"]
+    N --> O["Feedback + calibration<br/>versioned policies"]
+    O --> F
+    P["Participant API keys<br/>hash-only · cannot bind"] --> K
+    K --> Q["Signed webhook outbox"]
+```
+
+| Code agent / layer | What it does | Hard limit |
+|---|---|---|
+| **Intake agent** | Accepts Excel, PDF, screenshots, email text and JSON; enforces size/type limits, then extracts GPU, quantity, condition, price and terms | Creates drafts only; never awards |
+| **Deterministic extraction** | Hardcoded parsers and a server-side PDF reader run first, with no API key needed | Never invents a missing field; scanned PDFs are flagged for review/OCR |
+| **Optional LLM** | OpenAI `gpt-4o-mini` (`OPENAI_MODEL`) can assist extraction on redacted text only, strict schema, temperature 0, timed out safely | Off unless `OPENAI_API_KEY` is set as a Worker secret; conflicts are reported, never silently overwritten |
+| **Guardrails** | PII and secret redaction **before storage** (emails, phones, cards, platform tokens, keys), prompt-injection scan, price-sanity and export-control policy checks | Injection flags force human review; redacted text is the only text an LLM can see |
+| **Confidence + human-in-the-loop** | Every extraction is scored: **≥ 0.95** auto-eligible draft, **0.90–0.95** human review, **< 0.90** human review mandatory | Below 0.95 an agent cannot confirm; a human answers the missing-field questions |
+| **Agent identity** | Each agent gets a UID (UUID) owned by a participant, a one-time token (only its hash is stored), and explicit scopes; revoke is immediate | `award:bind` and `settlement:release` are ungrantable; agent award/settlement returns 403 |
+| **Immutable action log** | Append-only hash chain (`entry_hash = SHA256(prev_hash + canonical(entry))`) with the agent UID in every entry; update/delete are blocked by triggers | Tampering breaks chain verification; payloads are stored as hashes only |
+| **Feedback + policy loop** | Human corrections are recorded (redacted), calibration buckets test whether 0.95 is honest, and policies are versioned — never edited in place | Threshold changes are recommendations until a human publishes a new policy version |
+| **API keys + webhooks** | Participant API keys (hash-only) for programmatic reads/writes; signed webhook outbox for events | Keys cannot bind, sign, freeze or approve; webhook delivery is queued, not faked |
+| **Human binding** | The creator reviews quotes and gives the binding acknowledgement; settlement releases only through the human-gated state machine | No agent, key or file can award, bind or release settlement |
+
+Detail: [`docs/AGENT_IDENTITY.md`](docs/AGENT_IDENTITY.md),
+[`docs/INTAKE_GUARDRAILS.md`](docs/INTAKE_GUARDRAILS.md),
+[`docs/FEEDBACK_POLICY.md`](docs/FEEDBACK_POLICY.md).
+
 ## Technology
 
 | Layer | Choice |
