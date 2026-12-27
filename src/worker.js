@@ -209,18 +209,32 @@ async function loadAliasSecret(db) {
     _aliasSecret = _aliasSecretByDb.get(db);
     return _aliasSecret;
   }
-  await db.prepare(
-    "CREATE TABLE IF NOT EXISTS system_secrets (" +
-    "key TEXT PRIMARY KEY, value TEXT NOT NULL)").run();
   const fresh = [...crypto.getRandomValues(new Uint8Array(32))]
     .map((b) => b.toString(16).padStart(2, "0")).join("");
-  await db.prepare(
-    "INSERT OR IGNORE INTO system_secrets (key, value) VALUES (?, ?)")
-    .bind("quote_alias", fresh).run();
-  const row = await db.prepare(
-    "SELECT value FROM system_secrets WHERE key = ?")
-    .bind("quote_alias").first();
-  _aliasSecret = row && row.value ? row.value : fresh;
+  try {
+    // One batch = one D1 query (free-plan invocation budget).
+    const out = await db.batch([
+      db.prepare(
+        "CREATE TABLE IF NOT EXISTS system_secrets (" +
+        "key TEXT PRIMARY KEY, value TEXT NOT NULL)"),
+      db.prepare(
+        "INSERT OR IGNORE INTO system_secrets (key, value) " +
+        "VALUES (?, ?)").bind("quote_alias", fresh),
+      db.prepare(
+        "SELECT value FROM system_secrets WHERE key = ?")
+        .bind("quote_alias"),
+    ]);
+    const row = out && out[2] && out[2].results && out[2].results[0];
+    _aliasSecret = row && row.value ? row.value : fresh;
+  } catch (err) {
+    // Never 503 the API over the alias key: fall back to a
+    // per-isolate secret (aliases still resolve within the isolate;
+    // the next cold start retries persisting).
+    console.error(JSON.stringify({ level: "error",
+      message: "alias secret load failed, using ephemeral: " +
+        String(err && err.message || err) }));
+    _aliasSecret = fresh;
+  }
   _aliasSecretByDb.set(db, _aliasSecret);
   return _aliasSecret;
 }
@@ -428,6 +442,7 @@ async function backfillReceipts(db) {
     "WHERE t.status = 'settled' AND NOT EXISTS (SELECT 1 FROM receipts " +
     "WHERE receipts.trade_id = t.id AND receipt_kind = 'settlement')")
     .all()).results;
+  const stmts = [];
   for (const t of rows) {
     const settledAt = t.settled_at || t.created_at;
     const rfq = { gpu: t.gpu, asset_type: t.asset_type,
@@ -439,8 +454,9 @@ async function backfillReceipts(db) {
       configuration: laneConfiguration(rfq), unitCents: t.unit_cents,
       quantity: t.quantity, isSample: t.is_sample ? 1 : 0,
       settledAt, issuedAt: settledAt });
-    await receiptInsertStmt(db, receipt, true).run();
+    stmts.push(receiptInsertStmt(db, receipt, true));
   }
+  if (stmts.length) await db.batch(stmts);
 }
 // Quantity-weighted quantile (lower): sort by unit price, walk
 // cumulative quantity to the first row reaching q * total quantity.
@@ -611,8 +627,30 @@ const ITEM7_TABLES_SQL = [
   "CREATE TABLE IF NOT EXISTS fleet_assets (\n    id               TEXT PRIMARY KEY,\n    participant_id   TEXT NOT NULL REFERENCES participants(id),\n    serial           TEXT NOT NULL CHECK (length(serial) BETWEEN 1 AND 80),\n    gpu              TEXT NOT NULL CHECK (gpu IN\n                     ('A100','H100','H200','B200','B300','MI300X',\n                      'MI325X','MI355X','GAUDI3')),\n    condition        TEXT NOT NULL CHECK (condition IN\n                     ('new','refurbished','used','as_is')),\n    grade            TEXT NOT NULL CHECK (grade IN ('A','B','C','D')),\n    asset_type       TEXT NOT NULL DEFAULT 'node'\n                     CHECK (asset_type IN ('bare','node','rack')),\n    catalog_sku      TEXT,\n    location_city    TEXT NOT NULL CHECK (length(location_city) <= 100),\n    location_state   TEXT,\n    location_country TEXT NOT NULL DEFAULT 'US'\n                     CHECK (length(location_country) = 2),\n    location_region  TEXT CHECK (location_region IS NULL OR\n                     length(location_region) <= 100),\n    status           TEXT NOT NULL DEFAULT 'in_service'\n                     CHECK (status IN ('in_service','storage','listed',\n                      'maintenance','retired','sold')),\n    created_at       TEXT NOT NULL,\n    updated_at       TEXT NOT NULL,\n    UNIQUE (participant_id, serial)\n);",
   "CREATE INDEX IF NOT EXISTS idx_fleet_participant\n  ON fleet_assets(participant_id, status);"
 ];
+// Core-schema migration version. Bump whenever ensureCoreSchema gains
+// a step; the marker row in system_secrets lets steady-state cold
+// starts skip the whole migration after one probe query.
+const CORE_SCHEMA_VERSION = "2026-12-27-batch-v2";
 async function ensureCoreSchema(db) {
   if (_coreSchemaReady.has(db)) { await loadAliasSecret(db); return; }
+  // Fault isolation: no single migration group may 503 the whole API
+  // (that took production down on 2026-12-27: ~99 sequential D1 calls
+  // in one invocation exceeded the free-plan 50 D1 queries/invocation
+  // limit). Every group below is ONE db.batch() call (a batch counts
+  // as one D1 query), failures are logged and retried on the next
+  // cold start, and the version marker is only written when every
+  // group succeeded. Health/login/market keep serving degraded.
+  let allOk = true;
+  const group = async (name, fn) => {
+    try { await fn(); } catch (err) {
+      allOk = false;
+      console.error(JSON.stringify({ level: "error",
+        message: "core schema group failed (degraded, will retry): " +
+          name + ": " + String(err && err.message || err) }));
+    }
+  };
+  const batchSql = (list) =>
+    db.batch(list.map((s) => db.prepare(s)));
   const want = {
     rfqs: { condition_minimum: "TEXT",
       invited_dealers: "TEXT NOT NULL DEFAULT '[]'",
@@ -650,8 +688,9 @@ async function ensureCoreSchema(db) {
       attempts: "INTEGER NOT NULL DEFAULT 0",
       next_attempt_at: "TEXT", sent_at: "TEXT", last_error: "TEXT" },
   };
-  // One probe query for all three tables + inspections existence, so
-  // the cold-start cost is a single round trip (latency budget).
+  // One probe query for columns, table existence, the quotes and
+  // notifications table SQL (CHECK widening checks), so the
+  // cold-start cost is a single round trip (latency budget).
   const probe = (await db.prepare(
     "SELECT 'rfqs' AS t, name FROM pragma_table_info('rfqs') " +
     "UNION ALL SELECT 'quotes', name FROM pragma_table_info('quotes') " +
@@ -662,39 +701,77 @@ async function ensureCoreSchema(db) {
     "pragma_table_info('notifications') " +
     "UNION ALL SELECT 'quotes_sql', sql FROM sqlite_master " +
     "WHERE type = 'table' AND name = 'quotes' " +
+    "UNION ALL SELECT 'notifications_sql', sql FROM sqlite_master " +
+    "WHERE type = 'table' AND name = 'notifications' " +
     "UNION ALL SELECT 'table', name FROM sqlite_master " +
     "WHERE type = 'table' AND name IN " +
     "('trade_inspections','participant_applications','notifications'," +
-    "'trade_documents','trade_document_signatures','serial_registry'," +
-    "'risk_controls','award_approvals','participant_exposure_limits')")
+    "'system_secrets')")
     .all()).results;
   const have = new Set(probe.map((r) => r.t + "." + r.name));
-  if (![...have].some((k) => k.startsWith("rfqs."))) {
-    // Empty database: create schema + seed automatically, no manual SQL.
-    for (const stmt of SCHEMA_STATEMENTS)
-      await db.prepare(stmt).run();
-    _coreSchemaReady.add(db);
+  const finish = async () => {
     await loadAliasSecret(db);
+    if (allOk) await group("version-marker", () => db.prepare(
+      "INSERT INTO system_secrets (key, value) VALUES " +
+      "('core_schema_version', ?) ON CONFLICT(key) DO UPDATE SET " +
+      "value = excluded.value").bind(CORE_SCHEMA_VERSION).run());
+    _coreSchemaReady.add(db);
+  };
+  if (![...have].some((k) => k.startsWith("rfqs."))) {
+    // Empty database: create schema + seed automatically, no manual
+    // SQL. Batched in chunks: one batch = one D1 query.
+    await group("bootstrap", async () => {
+      for (let i = 0; i < SCHEMA_STATEMENTS.length; i += 40)
+        await batchSql(SCHEMA_STATEMENTS.slice(i, i + 40));
+    });
+    await finish();
     return;
   }
+  if (have.has("table.system_secrets")) {
+    // Steady state: marker + alias secret in one query, then serve.
+    const rows = (await db.prepare(
+      "SELECT key, value FROM system_secrets WHERE key IN " +
+      "('core_schema_version','quote_alias')").all()).results;
+    const marker = rows.find((r) => r.key === "core_schema_version");
+    if (marker && marker.value === CORE_SCHEMA_VERSION) {
+      const alias = rows.find((r) => r.key === "quote_alias");
+      if (alias && alias.value) {
+        _aliasSecret = alias.value;
+        _aliasSecretByDb.set(db, alias.value);
+      } else await loadAliasSecret(db);
+      _coreSchemaReady.add(db);
+      return;
+    }
+  }
+  const alters = [];
   for (const [table, cols] of Object.entries(want))
     for (const [col, decl] of Object.entries(cols))
-      // Skip tables not yet created (notifications fallback below).
       if (!have.has(table + "." + col) &&
           [...have].some((k) => k.startsWith(table + ".")))
-        await db.prepare("ALTER TABLE " + table + " ADD COLUMN " +
-          col + " " + decl).run();
+        alters.push("ALTER TABLE " + table + " ADD COLUMN " +
+          col + " " + decl);
+  if (alters.length) await group("add-columns", async () => {
+    try { await batchSql(alters); } catch {
+      // A concurrent isolate may have added a column first (batch is
+      // atomic, so nothing applied): retry one by one, ignoring
+      // duplicate-column races, surfacing anything else.
+      for (const sql of alters) {
+        try { await db.prepare(sql).run(); } catch (err) {
+          if (!/duplicate column|already exists/i
+              .test(String(err && err.message || err))) throw err;
+        }
+      }
+    }
+  });
   // Quotes status CHECK predating 'withdrawn' cannot be widened by
-  // ADD COLUMN, so rebuild the table once (columns above already added,
-  // so the copy list is stable). The rebuild batch is one transaction;
-  // FK enforcement must be off BEFORE it starts (the pragma is a no-op
-  // inside a transaction, and defer_foreign_keys does not clear the
-  // violation DROP TABLE records), then restored after. Fresh
-  // databases already carry 'withdrawn' and skip this entirely. If a
-  // platform refuses the pragma/rebuild, log and continue degraded:
-  // indicative/convert still work via the added columns, and withdraw
-  // reports migration_pending instead of taking the whole API down;
-  // the next cold start retries the rebuild.
+  // ADD COLUMN, so rebuild the table once (columns above already
+  // added, so the copy list is stable). One batch transaction with
+  // FK enforcement deferred to commit, by when the rebuilt table is
+  // back under its original name and trades references resolve.
+  // Fresh databases already carry 'withdrawn' and skip this. If the
+  // rebuild fails, log and continue degraded: indicative/convert
+  // still work via the added columns, withdraw reports
+  // migration_pending, and the next cold start retries.
   const quotesSql = probe.find((r) => r.t === "quotes_sql");
   if (quotesSql && !String(quotesSql.name).includes("'withdrawn'")) {
     const cols = "id, rfq_id, dealer_id, unit_cents, shipping_cents, " +
@@ -702,12 +779,9 @@ async function ensureCoreSchema(db) {
       "is_sample, created_at, expires_at, quote_type, version, " +
       "withdrawn_at, collar_status, collar_reference_cents, " +
       "collar_ratio, collar_confirmed";
-    try { await db.prepare("PRAGMA foreign_keys = OFF").run(); }
-    catch { /* pragma unsupported: rebuild below may still succeed */ }
-    try {
-    await db.batch([
-      db.prepare(
-        "CREATE TABLE quotes_new (" +
+    await group("quotes-rebuild", () => batchSql([
+      "PRAGMA defer_foreign_keys = ON",
+      "CREATE TABLE IF NOT EXISTS quotes_new (" +
         "id TEXT PRIMARY KEY, " +
         "rfq_id TEXT NOT NULL REFERENCES rfqs(id), " +
         "dealer_id TEXT NOT NULL REFERENCES participants(id), " +
@@ -732,76 +806,56 @@ async function ensureCoreSchema(db) {
         "withdrawn_at TEXT, collar_status TEXT, " +
         "collar_reference_cents INTEGER, collar_ratio REAL, " +
         "collar_confirmed INTEGER NOT NULL DEFAULT 0, " +
-        "UNIQUE (rfq_id, dealer_id))"),
-      db.prepare("INSERT INTO quotes_new (" + cols + ") SELECT " +
-        cols + " FROM quotes"),
-      db.prepare("DROP TABLE quotes"),
-      db.prepare("ALTER TABLE quotes_new RENAME TO quotes"),
-      db.prepare("CREATE INDEX IF NOT EXISTS idx_quotes_rfq " +
-        "ON quotes(rfq_id)"),
-      db.prepare("CREATE INDEX IF NOT EXISTS idx_quotes_rfq_created " +
-        "ON quotes(rfq_id, created_at, id)"),
-      db.prepare("CREATE INDEX IF NOT EXISTS idx_quotes_dealer_rfq " +
-        "ON quotes(dealer_id, rfq_id)"),
-      db.prepare("CREATE INDEX IF NOT EXISTS idx_quotes_rfq_status " +
-        "ON quotes(rfq_id, status)"),
-    ]);
-    } catch (err) {
-      console.error(JSON.stringify({ level: "error",
-        message: "quotes table rebuild for 'withdrawn' status failed; " +
-          "continuing degraded, will retry next cold start: " +
-          String(err && err.message || err) }));
-    } finally {
-      try { await db.prepare("PRAGMA foreign_keys = ON").run(); }
-      catch { /* see above */ }
-    }
+        "UNIQUE (rfq_id, dealer_id))",
+      "INSERT OR IGNORE INTO quotes_new (" + cols + ") SELECT " +
+        cols + " FROM quotes",
+      "DROP TABLE quotes",
+      "ALTER TABLE quotes_new RENAME TO quotes",
+      "CREATE INDEX IF NOT EXISTS idx_quotes_rfq ON quotes(rfq_id)",
+      "CREATE INDEX IF NOT EXISTS idx_quotes_rfq_created " +
+        "ON quotes(rfq_id, created_at, id)",
+      "CREATE INDEX IF NOT EXISTS idx_quotes_dealer_rfq " +
+        "ON quotes(dealer_id, rfq_id)",
+      "CREATE INDEX IF NOT EXISTS idx_quotes_rfq_status " +
+        "ON quotes(rfq_id, status)",
+      // Discard the violation DROP TABLE recorded; foreign_key_check
+      // is clean by now (rebuilt table is back under its name).
+      "PRAGMA defer_foreign_keys = OFF",
+    ]));
   }
-  if (!have.has("table.trade_inspections")) await db.prepare(
+  // All additive tables/indexes in one batch (IF NOT EXISTS).
+  await group("ddl", () => batchSql([
     "CREATE TABLE IF NOT EXISTS trade_inspections (" +
     "id TEXT PRIMARY KEY, trade_id TEXT NOT NULL REFERENCES trades(id), " +
     "inspector_id TEXT NOT NULL REFERENCES participants(id), " +
     "serials_json TEXT NOT NULL DEFAULT '[]', " +
     "checklist_json TEXT NOT NULL DEFAULT '{}', " +
     "result TEXT NOT NULL CHECK (result IN ('pass','fail')), " +
-    "notes_redacted TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
-    .run();
-  if (!have.has("table.participant_applications")) await db.prepare(
+    "notes_redacted TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS participant_applications (" +
     "participant_id TEXT PRIMARY KEY REFERENCES participants(id), " +
     "region TEXT NOT NULL, contact_email TEXT NOT NULL, " +
-    "applied_at TEXT NOT NULL, decided_at TEXT)").run();
-  if (!have.has("table.notifications")) await db.prepare(
+    "applied_at TEXT NOT NULL, decided_at TEXT)",
     "CREATE TABLE IF NOT EXISTS notifications (" +
     "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
     "recipient_id TEXT NOT NULL REFERENCES participants(id), " +
     "event_type TEXT NOT NULL CHECK (event_type IN " +
-    "('rfq_published','quote_deadline','award')), rfq_id TEXT, " +
+    "('rfq_published','quote_deadline','award','watchlist_alert'," +
+    "'price_alert')), rfq_id TEXT, " +
     "detail_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, " +
-    "read_at TEXT, channel TEXT NOT NULL DEFAULT 'in_app', " +
-    "status TEXT NOT NULL DEFAULT 'pending', " +
+    "read_at TEXT, channel TEXT NOT NULL DEFAULT 'in_app' " +
+    "CHECK (channel IN ('in_app','webhook','email')), " +
+    "status TEXT NOT NULL DEFAULT 'pending' " +
+    "CHECK (status IN ('pending','sent','failed')), " +
     "attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT, " +
-    "sent_at TEXT, last_error TEXT)").run();
-  for (const stmt of TRUST_TABLES_SQL) await db.prepare(stmt).run();
-  // Backfill the global serial registry from pre-registry inspections
-  // (first trade wins; later duplicates stay unregistered and will be
-  // rejected if re-presented). json_each is built into SQLite/D1.
-  try {
-    await db.prepare(
-      "INSERT OR IGNORE INTO serial_registry (serial_normalized, " +
-      "serial, trade_id, inspection_id, registered_by, status, " +
-      "created_at, updated_at) SELECT upper(trim(j.value)), " +
-      "trim(j.value), i.trade_id, i.id, i.inspector_id, 'active', " +
-      "i.created_at, i.created_at FROM trade_inspections i, " +
-      "json_each(i.serials_json) j ORDER BY i.created_at, i.id").run();
-  } catch { /* registry still enforced for new inspections */ }
-  if (!have.has("table.risk_controls")) await db.prepare(
+    "sent_at TEXT, last_error TEXT)",
+    ...TRUST_TABLES_SQL,
     "CREATE TABLE IF NOT EXISTS risk_controls (" +
     "id TEXT PRIMARY KEY CHECK (id = 'global'), " +
     "trading_halted INTEGER NOT NULL DEFAULT 0 " +
     "CHECK (trading_halted IN (0,1)), " +
     "halt_reason TEXT NOT NULL DEFAULT '', updated_by TEXT, " +
-    "updated_at TEXT)").run();
-  if (!have.has("table.award_approvals")) await db.prepare(
+    "updated_at TEXT)",
     "CREATE TABLE IF NOT EXISTS award_approvals (" +
     "id TEXT PRIMARY KEY, rfq_id TEXT NOT NULL REFERENCES rfqs(id), " +
     "quote_id TEXT NOT NULL REFERENCES quotes(id), " +
@@ -813,40 +867,36 @@ async function ensureCoreSchema(db) {
     "('pending','approved','rejected','expired','consumed')), " +
     "decided_by TEXT, decided_at TEXT, " +
     "trade_id TEXT REFERENCES trades(id), created_at TEXT NOT NULL, " +
-    "expires_at TEXT NOT NULL)").run();
-  if (!have.has("table.participant_exposure_limits")) await db.prepare(
+    "expires_at TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS participant_exposure_limits (" +
     "participant_id TEXT PRIMARY KEY REFERENCES participants(id), " +
     "exposure_limit_cents INTEGER NOT NULL " +
     "CHECK (exposure_limit_cents > 0), updated_by TEXT, " +
-    "updated_at TEXT)").run();
-  await db.prepare(
+    "updated_at TEXT)",
     "INSERT OR IGNORE INTO risk_controls (id, trading_halted) " +
-    "VALUES ('global', 0)").run();
-  await db.prepare(
+    "VALUES ('global', 0)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_award_approvals_pending " +
-    "ON award_approvals(rfq_id, quote_id) WHERE status = 'pending'").run();
-  await db.prepare(
+    "ON award_approvals(rfq_id, quote_id) WHERE status = 'pending'",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_award_approvals_approved " +
-    "ON award_approvals(rfq_id, quote_id) WHERE status = 'approved'").run();
-  await db.prepare(
+    "ON award_approvals(rfq_id, quote_id) WHERE status = 'approved'",
     "CREATE INDEX IF NOT EXISTS idx_trades_buyer_status " +
-    "ON trades(buyer_id, status)").run();
-  await db.prepare(
+    "ON trades(buyer_id, status)",
     "CREATE INDEX IF NOT EXISTS idx_trades_dealer_status " +
-    "ON trades(dealer_id, status)").run();
+    "ON trades(dealer_id, status)",
+    ...ITEM7_TABLES_SQL,
+    ...AUTH_TABLES_SQL,
+    ...RECEIPTS_DDL_SQL,
+  ]));
   // Pre-alert databases have a notifications CHECK without the
   // watchlist/price alert event types; rebuild preserving rows.
-  const notifSql = await db.prepare(
-    "SELECT sql FROM sqlite_master WHERE type = 'table' " +
-    "AND name = 'notifications'").first();
-  if (notifSql && !String(notifSql.sql).includes("watchlist_alert")) {
-    await db.batch([
-      db.prepare("DROP INDEX IF EXISTS idx_notifications_recipient"),
-      db.prepare("DROP INDEX IF EXISTS idx_notifications_outbox"),
-      db.prepare("ALTER TABLE notifications RENAME TO notifications_old"),
-      db.prepare(
-        "CREATE TABLE notifications (" +
+  const notifSql = probe.find((r) => r.t === "notifications_sql");
+  if (notifSql && !String(notifSql.name).includes("watchlist_alert"))
+    await group("notifications-rebuild", () => batchSql([
+      "DROP INDEX IF EXISTS idx_notifications_recipient",
+      "DROP INDEX IF EXISTS idx_notifications_outbox",
+      "DROP TABLE IF EXISTS notifications_old",
+      "ALTER TABLE notifications RENAME TO notifications_old",
+      "CREATE TABLE notifications (" +
         "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
         "recipient_id TEXT NOT NULL REFERENCES participants(id), " +
         "event_type TEXT NOT NULL CHECK (event_type IN " +
@@ -859,53 +909,52 @@ async function ensureCoreSchema(db) {
         "status TEXT NOT NULL DEFAULT 'pending' " +
         "CHECK (status IN ('pending','sent','failed')), " +
         "attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT, " +
-        "sent_at TEXT, last_error TEXT)"),
-      db.prepare(
-        "INSERT INTO notifications (id, recipient_id, event_type, " +
+        "sent_at TEXT, last_error TEXT)",
+      "INSERT INTO notifications (id, recipient_id, event_type, " +
         "rfq_id, detail_json, created_at, read_at, channel, status, " +
         "attempts, next_attempt_at, sent_at, last_error) " +
         "SELECT id, recipient_id, event_type, rfq_id, detail_json, " +
         "created_at, read_at, channel, status, attempts, " +
-        "next_attempt_at, sent_at, last_error FROM notifications_old"),
-      db.prepare("DROP TABLE notifications_old"),
-    ]);
-  }
-  for (const stmt of ITEM7_TABLES_SQL) await db.prepare(stmt).run();
-  await db.prepare(
+        "next_attempt_at, sent_at, last_error FROM notifications_old",
+      "DROP TABLE notifications_old",
+    ]));
+  await group("notification-indexes", () => batchSql([
     "CREATE INDEX IF NOT EXISTS idx_notifications_recipient " +
-    "ON notifications(recipient_id, id)").run();
-  await db.prepare(
+    "ON notifications(recipient_id, id)",
     "CREATE INDEX IF NOT EXISTS idx_notifications_outbox " +
-    "ON notifications(status, next_attempt_at, id)").run();
-  // Backfill: pre-is_sample settled rows came from Sample trades only.
-  await db.prepare(
-    "UPDATE market_observations SET is_sample = 1 WHERE kind = 'settled' " +
-    "AND (source LIKE '%Sample%' OR note LIKE '%Sample%')").run();
-  await db.prepare(
+    "ON notifications(status, next_attempt_at, id)",
+  ]));
+  // Backfills + seeds, three batches. All idempotent.
+  await group("backfill-1", () => batchSql([
+    // Global serial registry from pre-registry inspections (first
+    // trade wins). json_each is built into SQLite/D1.
+    "INSERT OR IGNORE INTO serial_registry (serial_normalized, " +
+    "serial, trade_id, inspection_id, registered_by, status, " +
+    "created_at, updated_at) SELECT upper(trim(j.value)), " +
+    "trim(j.value), i.trade_id, i.id, i.inspector_id, 'active', " +
+    "i.created_at, i.created_at FROM trade_inspections i, " +
+    "json_each(i.serials_json) j ORDER BY i.created_at, i.id",
+    // Pre-is_sample settled rows came from Sample trades only.
+    "UPDATE market_observations SET is_sample = 1 " +
+    "WHERE kind = 'settled' AND (source LIKE '%Sample%' OR " +
+    "note LIKE '%Sample%')",
     "INSERT OR IGNORE INTO participants (id, name, role, kyb_status, " +
     "joined_at) VALUES ('buyer-2','Helios Compute','buyer','verified'," +
     "'2026-11-03T00:00:00.000Z'), ('buyer-3','Vertex Labs'," +
     "'buyer','verified','2026-11-04T00:00:00.000Z'), " +
     "('dealer-d','Dealer D','dealer','verified'," +
     "'2026-11-20T00:00:00.000Z'), ('dealer-e','Dealer E','dealer'," +
-    "'verified','2026-11-24T00:00:00.000Z')").run();
-  // Login tables + Sample accounts for databases created before auth
-  // existed (fresh databases get them from db/schema.sql). Idempotent.
-  for (const stmt of AUTH_TABLES_SQL) await db.prepare(stmt).run();
-  await db.prepare(AUTH_SEED_SQL).run();
-  await db.prepare(OWNER_SEED_SQL).run();
-  await db.prepare(CITED_TOPUP_SQL).run();
-  await db.prepare(CITED_TOPUP2_SQL).run();
-  for (const stmt of RECEIPTS_DDL_SQL) await db.prepare(stmt).run();
-  await backfillReceipts(db);
-  await db.prepare(SAMPLE_RFQS_TOPUP_SQL).run();
-  await db.prepare(SAMPLE_QUOTES_TOPUP_SQL).run();
-  for (const stmt of CONDITION_BACKFILL_SQL)
-    await db.prepare(stmt).run();
-  for (const stmt of SAMPLE_DISTRIBUTION_SQL)
-    await db.prepare(stmt).run();
-  _coreSchemaReady.add(db);
-  await loadAliasSecret(db);
+    "'verified','2026-11-24T00:00:00.000Z')",
+  ]));
+  await group("backfill-2", () => batchSql([
+    AUTH_SEED_SQL, OWNER_SEED_SQL, CITED_TOPUP_SQL, CITED_TOPUP2_SQL,
+  ]));
+  await group("backfill-3", () => batchSql([
+    SAMPLE_RFQS_TOPUP_SQL, SAMPLE_QUOTES_TOPUP_SQL,
+    ...CONDITION_BACKFILL_SQL, ...SAMPLE_DISTRIBUTION_SQL,
+  ]));
+  await group("receipts-backfill", () => backfillReceipts(db));
+  await finish();
 }
 // Canonical condition terminology: NEW > REFURBISHED > USED > AS_IS.
 // The API and UI only ever display these terms. Legacy letter grades

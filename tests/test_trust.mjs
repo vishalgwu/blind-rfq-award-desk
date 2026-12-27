@@ -398,6 +398,9 @@ test("migration: pre-trust DB gains tables/columns + serial backfill",
     const sqlite = env.DB._sqlite;
     sqlite.exec("DROP TABLE trade_document_signatures;" +
       "DROP TABLE trade_documents; DROP TABLE serial_registry;");
+    // A real pre-trust database also predates the migration marker.
+    sqlite.exec("DELETE FROM system_secrets WHERE " +
+      "key = 'core_schema_version'");
     for (const col of ["dispute_frozen", "dispute_reason", "carrier",
         "tracking_number", "eta_at", "insurance_provider"])
       sqlite.exec(`ALTER TABLE trades DROP COLUMN ${col}`);

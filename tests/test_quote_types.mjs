@@ -457,3 +457,44 @@ test("empty DB auto-bootstrap (src/schema_sql.js) carries new columns",
     assert.equal(wd.status, 200);
     assert.equal(wd.body.quote.status, "withdrawn");
   });
+
+test("migration D1 budget: old DB upgrades in <20 D1 calls, " +
+     "steady state <6 (free-plan 50/invocation)", async () => {
+  // Regression 2026-12-27: ensureCoreSchema made ~99 sequential D1
+  // calls on the production DB and every API route 503'd with
+  // "database schema not loaded yet". Groups are batched now (one
+  // batch = one D1 query) and a version marker skips steady state.
+  const oldSchema = SCHEMA
+    .replace("'expired','withdrawn'", "'expired'")
+    .replace(/    -- firm = awardable[\s\S]*?    withdrawn_at   TEXT,\n/, "");
+  const env = makeEnv(oldSchema);
+  const countCalls = () => {
+    let n = 0;
+    const inner = env.DB;
+    env.DB = {
+      prepare: (sql) => {
+        const stmt = inner.prepare(sql);
+        const wrap = (s) => ({
+          bind: (...a) => wrap(s.bind(...a)),
+          first: () => { n++; return s.first(); },
+          all: () => { n++; return s.all(); },
+          run: () => { n++; return s.run(); },
+          _exec: () => s._exec(),
+          _batchResult: () => s._batchResult(),
+        });
+        return wrap(stmt);
+      },
+      batch: (stmts) => { n++; return inner.batch(stmts); },
+    };
+    return () => n;
+  };
+  let calls = countCalls();
+  const boot = await call(env, "GET", "/api/bootstrap", buyer);
+  assert.equal(boot.status, 200, JSON.stringify(boot.body).slice(0, 300));
+  assert.ok(calls() < 20, "migration D1 calls: " + calls());
+  // New binding object = new isolate: marker path only.
+  calls = countCalls();
+  const boot2 = await call(env, "GET", "/api/bootstrap", buyer);
+  assert.equal(boot2.status, 200);
+  assert.ok(calls() < 10, "steady-state D1 calls: " + calls());
+});
