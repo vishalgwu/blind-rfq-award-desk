@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 *.db
 docs/private/
+.env
+.env.*
+!.env.example

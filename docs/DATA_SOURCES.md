@@ -1,4 +1,4 @@
-# Data sources — what is real, what is demo
+# Data sources — what is real, what is Sample
 
 Access date for every source below: **2026-12-26**. Every "real" number in
 this project was seen on the fetched page at the URL given. Anything that
@@ -66,21 +66,21 @@ node. Per-GPU memory for the HGX B300 module was not verified on a
 fetched vendor page, so the catalog stores it as unknown rather than
 assuming a figure.
 
-## Demo data (seeded, not real)
+## Sample data (seeded, not real)
 
-Everything in the Buyer/Dealer flow is a seeded scenario, labelled "Demo"
+Everything in the Buyer/Dealer flow is a seeded scenario, labelled "Sample"
 in the UI:
 
-- Buyer "Northwind AI (demo buyer)", RFQ for 4 × H100 SXM5 8-GPU nodes,
+- Buyer "Northwind AI (Sample buyer)", RFQ for 4 × H100 SXM5 8-GPU nodes,
   grade C minimum, 12-month warranty floor, max 45-day lead, delivery TX.
 - Dealer A $205,000/node (90-day lead, no warranty — non-compliant),
   Dealer B $213,000/node (30-day, 12-month warranty — best compliant),
   Dealer C $218,000/node (grade B, 20-day, 12-month warranty).
 - Award total $852,000 = 85,200,000 cents; settlement walkthrough; the
-  resulting settled-trade mark ($213,000, n=1, confidence low) is a demo
-  observation, not a market mark.
+  resulting settled observation ($213,000, n=1) is a Sample
+  observation; the published mark value is suppressed below n=3.
 
-These demo prices were chosen to exercise the compliance logic. They are
+These Sample prices were chosen to exercise the compliance logic. They are
 in a plausible range relative to the public data above, but they are not
 quotes from any real dealer and must not be cited as market data.
 

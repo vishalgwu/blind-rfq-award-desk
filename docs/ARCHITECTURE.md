@@ -1,113 +1,142 @@
 # Architecture — Blind RFQ Award Desk
 
-Two surfaces, one set of invariants:
+One product, two implementations of the same invariants:
 
-1. **Python core** (`src/rfq_desk.py` + `src/app.py`) — the correctness
-   engine. Standard library + SQLite, no installs, invariant tests in
-   `tests/test_rfq_desk.py` and `tests/test_hardening.py` (21 total).
-2. **Static web app** (`web/index.html`) — the shareable, no-login demo.
-   Single self-contained file, vanilla JS, in-browser seeded state,
-   deployable free on any static host. It mirrors the core invariants
-   visibly; it is a single-visitor demo, not a multi-user system.
+1. **Deployed product** — one Cloudflare Worker (`src/worker.js`)
+   serving the console UI (`web/index.html`) and a JSON API (`/api/*`)
+   backed by Cloudflare D1 (`db/schema.sql`). State persists
+   server-side; the server enforces blindness, compliance, award
+   atomicity and settlement legality. Contract: `docs/FULLSTACK.md`.
+2. **Python reference core** (`src/rfq_desk.py` + `src/app.py`) —
+   standard library + SQLite, zero installs. Deeper validation
+   (hardware catalog, config axes), data pipeline, internal draft
+   CLI, metrics/runbook surface. It is the correctness proof the
+   Worker mirrors; 21 tests.
+
+Product spec and roadmap: `docs/PRODUCT.md`. Intake/guardrails are a
+parallel in-progress track (see `docs/PRODUCT.md`); this document
+describes what is in code today.
 
 ## System diagram
 
 ```mermaid
 flowchart LR
-  subgraph Visitor["Visitor (no login)"]
-    Role["Role choice<br/>Buyer / Dealer / Market"]
+  subgraph Client["Console UI (web/index.html)"]
+    Roles["Role switcher<br/>Buyer / Dealer A-C / Market"]
+    Views["Dashboard · RFQs · Market<br/>Activity · Participants · Settings"]
+    Roles --> Views
   end
-  subgraph Web["web/index.html (static, free host)"]
-    UI["Role views"]
-    Logic["In-browser domain logic<br/>integer cents, compliance,<br/>single-winner award, settlement"]
-    Real["Real public data<br/>(cited, dated)"]
-    Demo["Seeded demo scenario<br/>(labelled)"]
-    UI --> Logic
-    Logic --> Demo
-    UI --> Real
+  subgraph Worker["Cloudflare Worker (src/worker.js)"]
+    API["/api/* JSON API<br/>x-role / x-actor enforcement"]
+    Assets["Static assets (./web)"]
   end
-  subgraph Core["Python core (repo)"]
-    API["src/app.py<br/>thin HTTP API, X-Org-Id stub"]
-    Desk["src/rfq_desk.py<br/>domain rules"]
-    DB[("SQLite<br/>orgs, rfqs, quotes,<br/>trades, audit, idempotency")]
-    API --> Desk --> DB
+  DB[("D1 / SQLite<br/>participants, rfqs, quotes, trades,<br/>ledger, audit, idempotency, observations")]
+  subgraph Core["Python reference core (repo)"]
+    Desk["src/rfq_desk.py domain rules"]
+    Pipe["src/pipeline.py cited-data pipeline"]
+    CLI["src/rfq_cli.py draft tool"]
+    Desk --> Pipe
   end
-  Role --> UI
-  Logic -. "same invariants, tested" .-> Desk
+  Views -->|"fetch /api/*"| API --> DB
+  Views -.-> Assets
+  Desk -. "same invariants, tested" .-> API
 ```
 
 ## Components
 
 | Component | File | Responsibility |
 |---|---|---|
-| Domain core | `src/rfq_desk.py` | All rules: KYB gating, RFQ + hardware-catalog validation, blind quotes, landed-cost normalisation, compliance, atomic award, settlement state machine, double-entry ledger, reconciliation, metrics, audit, SQL settled-only mark, idempotency |
-| Schema | `src/schema.sql` | Single source of truth loaded by the core and pipeline; CHECK/UNIQUE constraints as second line of defence |
-| HTTP API | `src/app.py` | Thin JSON layer; `X-Org-Id` identity stub; `/health` (runs reconciliation), `/metrics`, `/ledger/balances`; one structured JSON log line per request; `--demo` walkthrough |
-| Data pipeline | `src/pipeline.py` + `src/market_seed.json` | Cited public market data: validate (schema/range/unit/staleness/duplicates) → idempotent load → cross-source reconciliation that flags disagreement |
-| Internal tool | `src/rfq_cli.py` | Messy text → validated RFQ draft; never invents fields; dry-run default; human binding-ack to submit; optional LLM adapter interface (shipped adapter is a labelled no-key stub) |
-| Web demo | `web/index.html` | Role-choice home, buyer/dealer/market views, same invariants in JS, real cited data + labelled demo scenario, reset |
-| Tests | `tests/test_rfq_desk.py`, `tests/test_hardening.py` | 21 tests: invariants, threaded concurrency, ledger/escrow, pipeline, CLI, catalog |
-| Deploy config | `netlify.toml`, `vercel.json`, `render.yaml`, `web/_headers` | Publish only `web/` on a free static host |
+| Console UI | `web/index.html` | Single-file enterprise console: sidebar nav, role switcher, dashboard KPIs/chart, RFQ list/create/detail, blind quote table, award confirmation modal, settlement stepper, market board, activity, participants, settings. No domain decisions client-side beyond display |
+| Worker API | `src/worker.js` | `/api/*` REST API on D1: role enforcement, buy/sell RFQs, blind quotes, landed-cost ranking, compliance, atomic award, settlement, ledger, audit redaction, settled mark, market history, participants, activity, trade confirmation, reset, health reconciliation |
+| D1 schema + seed | `db/schema.sql` | Tables, CHECK/UNIQUE constraints, seeded Sample scenario (buy + sell RFQ) and 12 cited market observations; safe to run twice |
+| Deploy config | `wrangler.jsonc` | Worker name, assets binding (`./web`), D1 binding `DB`; database ID filled at one-time setup |
+| Domain core | `src/rfq_desk.py` | Reference rules: KYB gating, RFQ + hardware-catalog validation, config-axis compliance, blind quotes, atomic award, settlement machine, double-entry ledger, reconciliation, metrics, audit, SQL settled-only mark, idempotency |
+| Core schema | `src/schema.sql` | Single source loaded by core and pipeline; constraints as second line of defence |
+| Core HTTP API | `src/app.py` | Thin JSON layer; `X-Org-Id` identity stub; `/health` (reconciliation), `/metrics`, `/ledger/balances`; structured JSON log per request; `--demo` walkthrough |
+| Data pipeline | `src/pipeline.py` + `src/market_seed.json` | Cited public market data: validate (schema/range/unit/staleness/duplicates) → idempotent load → cross-source reconciliation flagging disagreement |
+| Internal tool | `src/rfq_cli.py` | Messy text → validated RFQ draft; never invents fields (asks questions); dry-run default; human binding acknowledgement to submit; no award command; optional model adapter interface (shipped adapter is a labelled no-key stub) |
+| Tests | `tests/test_worker.mjs` (16), `tests/test_rfq_desk.py` + `tests/test_hardening.py` (21) | Worker tests run the real Worker + real `db/schema.sql` against an in-memory D1-shaped fake; Python tests cover invariants, threaded concurrency, ledger, pipeline, CLI, catalog |
+| Fallback host configs | `netlify.toml`, `vercel.json`, `render.yaml`, `web/_headers` | Earlier static-host options, kept for reference; the product route is Worker + D1 (`docs/DEPLOYMENT.md`) |
 
-## Data model (SQLite, core)
+## Roles and privacy (enforced server-side)
 
-- `organizations` — `id`, `name`, `type` (buyer/dealer/ops), `kyb_status`
-  (verified/pending/rejected). Only verified organisations can trade.
-- `rfqs` — buyer, direction (BUY), asset type (bare/node/rack), GPU slug
-  (catalog: `a100-80gb`, `h100-sxm5`, `h200-sxm5`, `b200-sxm6`,
-  `b300-sxm6`), GPUs per node, quantity 1–1000, grade minimum (A new/sealed,
-  B refurbished, C used) + exact-grade flag, config JSON with `exact_axes`
-  (capacity fields are minimums unless pinned exact), delivery state
-  (public), city/street (private columns, stripped for non-buyers),
-  delivery deadline, max lead days, quote deadline, warranty floor,
-  status (open/awarded/cancelled), version.
-- `quotes` — one quote per dealer per RFQ (`UNIQUE(rfq_id, dealer_org_id)`),
-  unit price in **integer cents**, shipping cents, quantity offered, grade
-  offered, lead days, warranty months, config JSON, status
-  (submitted/accepted/rejected), expiry.
-- `trades` — `UNIQUE(rfq_id)` and `UNIQUE(accepted_quote_id)` make a second
-  trade for one RFQ impossible at the schema level; landed unit price and
-  total in cents (derived server-side), quantity, settlement status,
-  version, settled timestamp.
-- `audit_events` — append-only: entity, actor, event type, old/new status,
-  payload JSON, timestamp. Written in the same transaction as the change.
-- `idempotency_keys` — `PRIMARY KEY(org_id, key, endpoint)` with SHA-256
-  request hash and stored response. Replay returns the original; reusing a
-  key with a different payload is a 409 conflict.
-- `ledger_entries` — double-entry settlement ledger. Award journal:
-  Dr `buyer_receivable:<buyer>` / Cr `dealer_payable:<dealer>`.
-  Payment secured: Dr `escrow_cash` / Cr buyer receivable. Settled:
-  Dr dealer payable / Cr `escrow_cash`. Cancel-after-payment writes
-  obligation + refund journals. Every journal balances; `reconcile()`
-  checks journals, escrow vs open trades, audit presence, award/trade
-  consistency — all in SQL.
-- `market_observations` — pipeline-loaded cited public data (reference
-  values, median asks, rental medians) with source URL, observed/accessed
-  dates, unit, and a UNIQUE key making reloads idempotent.
+Identity is `x-role` + `x-actor` against seeded verified participants
+(sample accounts; see honest limits). Regardless of what the client
+requests:
+
+- **Creator** (buyer on a buy RFQ, holder on a sell listing) sees all
+  quotes ranked by landed cost, full delivery/pickup address, trades,
+  ledger and audit for their RFQs. Only the creator can award, with a
+  binding acknowledgement. The creator can never bid on their own RFQ.
+- **Bidder/dealer** sees open RFQs plus those they quoted on, **only
+  their own quote**, and delivery **state only** — never city/street,
+  never a rival price, terms or rank. The activity/audit feed applies
+  the same redaction: rival quote events hidden, winning amounts
+  redacted for non-parties.
+- **Market** sees cited public data and the settled-trade mark. No
+  RFQs, quotes, ledger or audit.
+
+## Data model
+
+Worker/D1 (`db/schema.sql`) and Python core (`src/schema.sql`) share
+the shape; the core adds organisations/KYB status and config JSON.
+
+- `participants` / `organizations` — id, name, role/type, verified
+  (KYB) status, joined date. Only verified participants can trade.
+- `rfqs` — creator, `side` (buy/sell), GPU, quantity 1–1000, grade
+  minimum A/B/C, warranty floor, max lead days, delivery state
+  (public), city/street (private, creator-only), status
+  (open/awarded/cancelled), sample flag. Core adds asset type
+  (bare/node/rack), GPU slug, config axes with exact pinning, quote
+  and delivery deadlines.
+- `quotes` — one live quote per bidder per RFQ; unit + shipping in
+  **integer cents**; grade, lead days, warranty months, `expires_at`,
+  status (submitted/accepted/rejected/withdrawn in core), sample flag.
+- `trades` — `UNIQUE(rfq_id)` makes a second trade per RFQ impossible
+  at the schema level; winner, payer/payee, landed unit + total cents
+  derived server-side, quantity, settlement status.
+- `ledger_entries` — double-entry journals: award (Dr receivable /
+  Cr payable), payment secured (Dr escrow / Cr receivable), settled
+  (Dr payable / Cr escrow), cancel-after-payment (obligation + refund
+  journals). Every journal balances; reconciliation proves journals
+  balance, escrow equals paid-but-unsettled totals, every trade has
+  audit, every award has a trade.
+- `audit_events` — append-only; written in the same transaction as
+  the change it records; redacted per role on read.
+- `idempotency_keys` — key + request hash + stored response. Replay
+  returns the original; same key, different payload → 409.
+- `market_observations` — cited public data (`kind='cited'`, source
+  URL + dates, labelled Real public data) and anonymised settled
+  observations, stored separately and never blended.
 
 ## Landed cost and compliance
 
-For each quote the core (and the web app, identically) computes:
-
-- `landed_unit_cents = unit_price_cents + shipping_cents // quantity_offered`
+- `landed_unit_cents = unit_cents + floor(shipping_cents / quantity)`
 - `landed_total_cents = landed_unit_cents × rfq.quantity`
-- Non-compliant reasons, any of which disqualifies the quote from winning:
-  grade below minimum (or not exact when pinned), lead time over maximum,
-  warranty below floor, quantity below requested, missing config axis,
-  exact axis mismatch, capacity axis below minimum.
-- Buyer ranking: compliant quotes first, then by landed unit cost. The
-  cheapest headline can rank last — by design.
+- Non-compliant reasons (any one disqualifies the quote from winning):
+  grade below minimum, lead time over maximum, warranty below floor,
+  quote expired. Core adds: quantity below requested, missing config
+  axis, exact-axis mismatch, capacity axis below minimum, catalog
+  contradictions (form factor / memory).
+- Ranking: compliant first, then landed unit cost. The cheapest
+  headline can rank last — by design.
 
 ## State machines
 
-RFQ: `open → awarded` (via accept) or `open → cancelled` (owner only).
-Award requires: binding acknowledgement, verified owning buyer, RFQ open,
-quote deadline not passed, quote submitted and unexpired, quote compliant.
-Acceptance runs in one `BEGIN IMMEDIATE` transaction: winning quote
-accepted, all other submitted quotes rejected, RFQ awarded, one trade
-created, audit events written — or nothing happens.
+RFQ: `open → awarded` (via award) or `open → cancelled`. Award
+requires binding acknowledgement, verified creator, RFQ open, quote
+submitted, unexpired and compliant.
 
-Settlement (`SETTLEMENT_TRANSITIONS` in code):
+Award atomicity (Worker): the trade row is inserted with
+`INSERT … SELECT … WHERE EXISTS (rfq still 'open')` inside one D1
+`batch()` transaction; quote accept/reject, RFQ status, ledger journal
+and audit rows in the same batch are gated on that trade row existing.
+A simultaneous second award writes nothing and returns 409.
+`UNIQUE(trades.rfq_id)` is the backstop. Core equivalent:
+`BEGIN IMMEDIATE` transaction with the same all-or-nothing semantics,
+proven under threaded concurrency in tests.
+
+Settlement:
 
 ```
 confirmed ──► payment_secured ──► shipped ──► delivered ──► inspection_passed ──► settled
@@ -117,21 +146,24 @@ confirmed ──► payment_secured ──► shipped ──► delivered ──
 disputed ──► cancelled | settled        settled, cancelled = terminal
 ```
 
-Illegal jumps are rejected (409). Inspection failure cannot reach
-`settled` directly. Only trade parties or ops can advance settlement.
+Transitions use a conditional update on the expected current status;
+illegal jumps return 409 with `legal_next`. Inspection failure cannot
+reach `settled` directly.
 
-## Price mark
+## Price mark and market data
 
-Median of **settled** trades only, filtered by GPU slug, asset type, and
-accepted-quote grade. Returns `mark_cents`, observation count `n`,
-confidence (`no_data` n=0, `low` n<3, `normal` otherwise), and `as_of`.
-Firm quotes never enter the mark; counterparties are never returned.
-The web Market view shows the same rule on demo data (n=0 until the demo
-trade settles), alongside cited real public reference data — see
-`docs/DATA_SOURCES.md`. Real reference values and the demo mark are never
-mixed.
+Median of **settled** trades only, with observation count `n` and
+confidence (`no data` n=0, `low` n<3, `normal` otherwise).
+`GET /api/market/history` returns cited series and settled points as
+separate `source_type` values for charting. Cited data enters through
+the pipeline validation gate (core) / seeded observations (Worker)
+with source and date on every number — see `docs/DATA_SOURCES.md`.
+Asks, appraisals and rental medians are never presented as marks.
 
-## API (core)
+## API
+
+Worker contract is specified in `docs/FULLSTACK.md` (endpoints, role
+rules, error codes, quote view fields). Core API:
 
 ```
 POST /rfqs                          create RFQ (Idempotency-Key supported)
@@ -148,80 +180,91 @@ GET  /metrics                       counts by state, stuck trades, audit gaps
 GET  /ledger/balances               account balances + reconciliation
 ```
 
-Errors are `DeskError(status, message)` → HTTP status + `{"error": ...}`:
-403 unverified/wrong type/not owner, 404 unknown, 409 state conflicts
-(double award, expired quote, illegal transition, idempotency conflict),
-422 validation.
+Errors are JSON `{error, code}` (Worker) / `{error}` with HTTP status
+(core): 400 missing acknowledgement, 401/403 unverified or wrong
+role, 404 unknown, 409 state conflicts (double award, expired quote,
+illegal transition, idempotency conflict), 422 validation, 503
+database not configured / books do not reconcile.
 
-## Invariants (enforced in core, mirrored in web, covered by tests)
+## Invariants (enforced in code, covered by tests)
 
-1. Integer cents only; totals derived server-side, never client-supplied.
-2. Unverified organisations cannot create, quote, accept, or settle.
-3. Blind bidding and buyer address privacy enforced in queries/logic,
-   not just hidden in the UI. Dealers see delivery state, never city/street,
-   and only their own quote — no rival price, rank, or identity in ranking.
-4. Exactly one accepted quote and one trade per RFQ, under concurrency
-   (immediate transaction + unique constraints).
-5. Expired quotes, cancelled/awarded RFQs, and non-compliant quotes
-   cannot win; binding acknowledgement is mandatory.
-6. Settlement follows the legal transition table; every change is audited
-   in the same transaction.
-7. Price mark = median settled trades with n and confidence; quotes are
-   never silently mixed in; no counterparty exposure.
-8. Idempotent RFQ creation and quote submission.
-
-Tests (21): the 10 invariant tests above (unverified dealer, blind
-bidding + privacy, non-compliant cheapest, config minimum-vs-exact,
-idempotency, atomic winner + cents math, expired quote, settlement
-machine, settled-only mark) plus hardening tests: threaded concurrent
-double-award yields exactly one trade, cancelled-RFQ award rejected,
-quote retry safety, ledger balance/escrow lifecycle, cancel-after-payment
-refund reconciliation, metrics snapshot, form-factor/memory catalog
-validation, pipeline load + idempotent rerun, atomic rejection of bad
-records, disagreement flagging, CLI extraction/no-invention/human-ack.
+1. Integer cents only; totals derived server-side.
+2. Unverified participants cannot create, quote, award or settle.
+3. Blindness and address privacy enforced in queries, including the
+   audit/activity feed — not hidden in the UI.
+4. Exactly one accepted quote and one trade per RFQ, under
+   concurrency (conditional insert / immediate transaction + unique
+   constraints).
+5. Expired, non-compliant, or cancelled-RFQ quotes cannot win;
+   binding acknowledgement is mandatory; no automated surface can
+   award.
+6. Settlement follows the legal transition table; every change is
+   audited in the same transaction; ledger journals always balance.
+7. Price mark = median settled trades with `n` and confidence;
+   quotes and cited data never mixed in; no counterparty exposure.
+8. Idempotent quote submission and award; replay is safe, key reuse
+   with a different payload conflicts.
+9. Sample vs cited-real data labelled in database, API and UI.
 
 ## Failure modes
 
 | Failure | Detection | Behaviour / recovery |
 |---|---|---|
-| Two accepts race (double-click, two tabs, retry) | 409 to the loser; one trade row | `BEGIN IMMEDIATE` serialises; unique constraints backstop; loser sees awarded state |
-| Client retries create/quote after timeout | Idempotency-Key replay | Original response returned; same key + different payload = 409, original stands |
-| Quote expires / RFQ cancelled before award | 409 on accept | No trade, no ledger journal; buyer re-opens a new RFQ |
+| Two awards race (double-click, two tabs, retry) | 409 to the loser; one trade row | Conditional insert / immediate transaction serialises; unique constraint backstop; loser sees awarded state |
+| Client retries quote/award after timeout | Idempotency-Key replay | Original response returned; same key + different payload = 409, original stands |
+| Quote expires / RFQ cancelled before award | 422/409 on award | No trade, no journal; creator opens a new RFQ |
 | Inspection fails | Settlement blocked from `inspection_failed` | Dispute path; cancel writes escrow refund journals; never force-settle |
 | Cancel after payment secured | Ledger refund journals | Escrow returns to zero for the trade; reconciliation stays green |
-| Ledger/audit divergence (bug or manual DB edit) | `/health` 503, `reconcile()` check false | Freeze awards, snapshot DB, investigate from audit timeline; append-only history makes the divergence explainable |
+| Ledger/audit divergence (bug or manual DB edit) | `/api/health` 503, reconciliation check false | Freeze awards, snapshot DB, investigate from audit timeline |
+| Database not yet provisioned | `/api/*` 503 `db_not_configured` | Static shell still loads and shows API-offline banner; run one-time D1 setup (`docs/FULLSTACK.md`) |
 | Bad external market data (stale, wrong unit, duplicate) | Pipeline validation, non-zero exit | Whole batch refused atomically; fix at source, rerun (idempotent) |
-| Sources disagree on a price | Reconciliation DISAGREEMENT flag (>10%) | Report both with dates/definitions; never silently average |
-| Process crash mid-award | Transaction rollback | Award is all-or-nothing: quotes, RFQ, trade, audit, ledger commit together or not at all |
-| Stuck settlement | `/metrics` stuck list (>14 days non-terminal) | Runbook escalation: timeline → counterparty → dispute |
+| Sources disagree on a price | Reconciliation disagreement flag (>10%) | Report both with dates/definitions; never silently average |
+| Crash mid-award | Transaction rollback | Award is all-or-nothing across quotes, RFQ, trade, audit, ledger |
+| Stuck settlement | Metrics stuck list (>14 days non-terminal, core) | Runbook escalation: timeline → counterparty → dispute |
 
 ## Security / privacy posture
 
-- Web demo: no login, no cookies, no tracking, no network calls, no
-  personal data. State lives in the visitor's tab and resets on demand.
-  Security headers in `web/_headers` where the host supports them.
-- Core demo: identity is a seeded stub (`X-Org-Id`); every authorisation
-  rule beneath it is real. This is a deliberate, documented cut — not a
-  production auth design.
-- Only `web/` is published by the deploy configs; source, tests, and docs
-  are not part of the deployed site.
+- Role enforcement is server-side on every endpoint; blindness and
+  address privacy hold even for a hand-crafted API client.
+- Sample accounts, no passwords: anyone with the link can pick a role
+  or reset the Sample scenario. Deliberate for a reviewable product;
+  production requires real auth (sessions/OIDC), KYB vendor checks
+  and per-organisation authorisation. This is a documented boundary,
+  not a production auth design.
+- No secrets in the repo: the D1 database ID is an identifier, filled
+  in at setup; any future model/API keys belong in platform secrets,
+  never in files.
+- Only `web/` is published as static assets; source, tests and docs
+  are not part of the deployed site. Security headers in
+  `web/_headers` where the host supports them.
 
 ## Deployment architecture
 
-Static hosting of `web/` only (see `docs/DEPLOYMENT.md` for the verified
-free options and chosen route). No backend, database, or secrets are
-deployed; the Python core runs locally/in the repo for correctness proof.
-Rollback = redeploy the previous commit or delete the site; there is no
-server state to migrate.
+One Cloudflare Worker on the free plan: static assets + API + D1
+(SQLite). No servers to operate, no card. One-time D1 creation and
+schema load are documented step-by-step in `docs/FULLSTACK.md`;
+pushing to the connected repo redeploys. Rollback = redeploy the
+previous commit (Cloudflare Deployments → Rollback, or revert);
+database state is reseeded by `POST /api/reset` for the Sample
+scenario, and schema is rerunnable. Alternatives evaluated in
+`docs/DEPLOYMENT.md`.
+
+Current status: code complete and tested locally; public link serves
+the full-stack build once the one-time D1 setup is done and pushed.
 
 ## Production gaps (deliberately cut, in priority order)
 
-1. Real authentication + KYB vendor integration (replaces `X-Org-Id` stub).
-2. Payments/escrow, contracts/e-signature, shipping and inspection
-   integrations behind the settlement states.
-3. Multi-user persistence for the web surface (the core API is the seam).
-4. Full hardware catalog, sell-side RFQs, partial fills, negotiation.
-5. Notifications, rate limiting, hosted alerting, backups (endpoint +
-   structured logs + runbook exist; the hosted stack does not).
+1. Real authentication + KYB vendor integration (replaces sample
+   accounts).
+2. Payments/escrow banking, contracts/e-signature, shipping and
+   inspection integrations behind the settlement states.
+3. Notifications/activity delivery beyond the in-app feed
+   (intake/guardrails, agent identity, feedback/policy shipped).
+4. Full catalog in the Worker (bare/node/rack, AMD/Intel, config
+   axes — core already validates a subset), intelligence board,
+   fleet valuation, trades center, service inquiries
+   (`docs/PRODUCT.md` roadmap).
+5. Rate limiting, hosted alerting, backups, multi-region — health
+   endpoint, structured logs and runbook exist; hosted stack does not.
 6. Price-index hardening: observation thresholds, outlier handling,
-   age/condition splits — only with real settled-trade volume behind it.
+   age/condition splits — only with real settled volume behind it.
