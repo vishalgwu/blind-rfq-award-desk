@@ -318,18 +318,16 @@ test("award rejects only live firm losers; indicative/withdrawn keep " +
   const firmResult = await call(env, "GET",
     `/api/rfqs/${id}/my-result`, dealerB);
   assert.deepEqual(
-    [firmResult.body.my_result.rank, firmResult.body.my_result.of,
-     firmResult.body.my_result.label],
-    [2, 2, "cover (second)"]);
+    [firmResult.body.my_result.rank, firmResult.body.my_result.label],
+    [2, "cover (second)"]);
   const indResult = await call(env, "GET",
     `/api/rfqs/${id}/my-result`, dealerC);
   assert.deepEqual(
     [indResult.body.my_result.rank, indResult.body.my_result.ranked,
      indResult.body.my_result.exclusion,
      indResult.body.my_result.label,
-     indResult.body.my_result.ranked_bidder_count,
-     indResult.body.my_result.total_bidder_count],
-    [null, false, "indicative", "unranked (indicative)", 2, 3]);
+     ],
+    [null, false, "indicative", "unranked (indicative)"]);
   assert.ok(!JSON.stringify(indResult.body).includes("dealer-a"));
   assert.ok(!JSON.stringify(indResult.body).includes("27000000"));
   const indNotes = await call(env, "GET", "/api/notifications", dealerC);

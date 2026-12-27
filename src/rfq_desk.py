@@ -86,7 +86,7 @@ SETTLEMENT_TRANSITIONS = {
     "delivered": {"inspection_passed", "inspection_failed", "disputed"},
     "inspection_passed": {"settled", "disputed"},
     "inspection_failed": {"disputed", "cancelled"},
-    "disputed": {"cancelled", "settled"},
+    "disputed": {"cancelled"},
     "settled": set(),
     "cancelled": set(),
 }
@@ -385,13 +385,13 @@ class RFQDesk:
                 reasons.append(f"{axis} must be exactly {need}")
             elif isinstance(need, (int, float)) and got < need:
                 reasons.append(f"{axis} below minimum {need}")
-        landed_unit = q["unit_price_cents"] + (
-            q["shipping_cents"] // max(q["quantity_offered"], 1))
+        landed_total = q["unit_price_cents"] * rfq["quantity"] + q["shipping_cents"]
+        landed_unit = round(landed_total / max(rfq["quantity"], 1))
         return {
             "id": q["id"], "dealer_org_id": q["dealer_org_id"],
             "unit_price_cents": q["unit_price_cents"],
             "landed_unit_cents": landed_unit,
-            "landed_total_cents": landed_unit * rfq["quantity"],
+            "landed_total_cents": landed_total,
             "grade_offered": condition, "condition": condition,
             "lead_time_days": q["lead_time_days"],
             "warranty_months": q["warranty_months"],
@@ -516,6 +516,12 @@ class RFQDesk:
                 self._ledger(trade_id, "cancellation_refund", [
                     (f"buyer_refund_payable:{trade['buyer_org_id']}", total, 0),
                     ("escrow_cash", 0, total),
+                ])
+            elif to_status == "cancelled":
+                # Cancelled before payment: unwind award obligation.
+                self._ledger(trade_id, "cancellation_unwind", [
+                    (f"dealer_payable:{trade['dealer_org_id']}", total, 0),
+                    (f"buyer_receivable:{trade['buyer_org_id']}", 0, total),
                 ])
             elif to_status == "settled":
                 # Escrow releases to the dealer; payable is cleared.

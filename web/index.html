@@ -1149,7 +1149,7 @@ function myResultChip(r){
   if (!r) return "";
   var cls = r.outcome === "won" ? "b-good" : r.rank ? "b-warn" : "b-bad";
   var text = r.outcome === "won" ? "You won"
-    : r.compliant && r.rank ? "Rank " + r.rank + " of " + r.of +
+    : r.compliant && r.rank ? "Rank " + r.rank +
         (r.rank === 2 ? " · cover" : "")
     : "Unranked";
   return '<div><span class="badge ' + cls + '">' + esc(text) + '</span></div>';
@@ -1159,11 +1159,7 @@ function myResultCard(r){
   var cls = r.outcome === "won" ? "b-good" : r.rank ? "b-warn" : "b-bad";
   var head = r.outcome === "won" ? "You won this award"
     : "Award result — your rank";
-  var totalNote = r.total_bidder_count &&
-      r.total_bidder_count !== r.ranked_bidder_count
-    ? '<p class="muted">' + esc(r.ranked_bidder_count) +
-      ' firm compliant bid(s) ranked out of ' + esc(r.total_bidder_count) +
-      ' quote(s) total; indicative, withdrawn and non-compliant bids are unranked.</p>' : "";
+  var totalNote = "";
   return '<div class="card"><h3 style="margin-top:0">' + esc(head) +
     ' <span class="badge ' + cls + '">' +
     esc(r.outcome === "won" ? "Won" : "Not awarded") + '</span></h3>' +

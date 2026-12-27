@@ -341,13 +341,9 @@ test("settlement chain, illegal jump, settled mark n=1, reset", async () => {
   assert.equal(mkt.body.observations.length, 56); // cited kept separate
 
   const ledger = await call(env, "GET", "/api/ledger/balances", buyer);
-  // Everything settles to zero except the 1% platform fee receivable
-  // ($8,520 on $852,000) owed by the payer.
-  assert.equal(ledger.body.balances["platform_fee_receivable:buyer-1"],
-    852000);
-  assert.ok(Object.entries(ledger.body.balances)
-    .filter(([k]) => k !== "platform_fee_receivable:buyer-1")
-    .every(([, v]) => v === 0));
+  // Fee collected at settlement: receivable cleared, cash held.
+  assert.equal(ledger.body.balances["platform_fee_receivable:buyer-1"], 0);
+  assert.equal(ledger.body.balances["platform_fee_cash"], undefined); // global fee cash not participant-visible
   assert.equal(ledger.body.reconciliation.ok, true);
 
   const audit = await call(env, "GET",
@@ -2596,13 +2592,12 @@ test("rank feedback: cover, unranked non-compliant, winner, no leaks", async () 
   const c = await call(env, "GET", RFQ + "/my-result", dealerC);
   assert.equal(c.status, 200);
   assert.deepEqual(
-    (({ outcome, rank, of, label, compliant, ranked_bidder_count,
-        total_bidder_count, basis }) =>
-      ({ outcome, rank, of, label, compliant, ranked_bidder_count,
-         total_bidder_count, basis }))(c.body.my_result),
-    { outcome: "lost", rank: 2, of: 2, label: "cover (second)",
-      compliant: true, ranked_bidder_count: 2, total_bidder_count: 3,
-      basis: "landed_cost" });
+    (({ outcome, rank, label, compliant, basis }) =>
+      ({ outcome, rank, label, compliant, basis }))(c.body.my_result),
+    { outcome: "lost", rank: 2, label: "cover (second)",
+      compliant: true, basis: "landed_cost" });
+  assert.equal(c.body.my_result.total_bidder_count, undefined);
+  assert.equal(c.body.my_result.ranked_bidder_count, undefined);
   const cRaw = JSON.stringify(c.body);
   for (const leak of ["dealer-b", "Dealer B", "21300000", "85200000",
       "dealer-a", "20500000"])
@@ -2683,13 +2678,13 @@ test("rank feedback: landed-total ties, shipping, non-best winner", async () => 
     (await call(env, "GET", `/api/rfqs/${id}/my-result`, who)).body.my_result;
   const [ra, rb, rc, rd, re] = await Promise.all(
     [dealerA, dealerB, dealerC, dealerD, dealerE].map(mine));
+  // Tied loser: rank suppressed (rank 1 tied would reveal winner total).
   assert.deepEqual([ra.rank, ra.tied, ra.label, ra.outcome],
-    [1, true, "tied for best", "lost"]);
-  assert.deepEqual([rc.rank, rc.tied], [1, true]);
+    [null, false, "lost", "lost"]);
+  assert.deepEqual([rc.rank, rc.tied], [null, false]);
   assert.deepEqual([rb.rank, rb.label], [3, "third"]); // tie skips rank 2
-  assert.deepEqual([rd.rank, rd.of, rd.outcome], [4, 4, "won"]);
-  assert.deepEqual([re.rank, re.compliant, re.total_bidder_count],
-    [null, false, 5]);
+  assert.deepEqual([rd.rank, rd.outcome], [4, "won"]);
+  assert.deepEqual([re.rank, re.compliant], [null, false]);
   assert.ok(re.reasons.some((r) => r.includes("lead time")));
 });
 
@@ -2704,10 +2699,10 @@ test("rank feedback: sell side, invited non-bidder, expiry frozen at award", asy
     (await call(env, "GET", SELL + "/my-result", who)).body.my_result;
   const [rb, rd, rc, rBuyer] = await Promise.all(
     [dealerB, dealerD, dealerC, buyer].map(mine));
-  assert.deepEqual([rb.outcome, rb.rank, rb.of], ["won", 1, 3]);
+  assert.deepEqual([rb.outcome, rb.rank], ["won", 1]);
   assert.deepEqual([rd.outcome, rd.rank, rd.label],
     ["lost", 2, "cover (second)"]);
-  assert.deepEqual([rc.rank, rc.total_bidder_count], [3, 4]);
+  assert.equal(rc.rank, 3);
   // Expired bid: unranked with reason, even though cheapest.
   assert.deepEqual([rBuyer.rank, rBuyer.compliant], [null, false]);
   assert.ok(rBuyer.reasons.includes("expired"));
@@ -2761,9 +2756,8 @@ test("rank feedback: withdrawn bid unranked, excluded from pool", async () => {
   assert.deepEqual(
     [a.body.my_result.rank, a.body.my_result.ranked,
      a.body.my_result.exclusion, a.body.my_result.label,
-     a.body.my_result.ranked_bidder_count,
-     a.body.my_result.total_bidder_count],
-    [null, false, "withdrawn", "unranked (withdrawn)", 2, 3]);
+     ],
+    [null, false, "withdrawn", "unranked (withdrawn)"]);
   assert.ok(!JSON.stringify(a.body).includes("dealer-b"));
   assert.ok(!JSON.stringify(a.body).includes("20000000"));
   const c = await call(env, "GET", `/api/rfqs/${id}/my-result`, dealerC);

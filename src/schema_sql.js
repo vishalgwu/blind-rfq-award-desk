@@ -83,6 +83,7 @@ export const SCHEMA_STATEMENTS = [
  "CREATE INDEX IF NOT EXISTS idx_agents_owner ON agents(owner_participant_id);",
  "CREATE TABLE IF NOT EXISTS agent_actions (\n    id                 INTEGER PRIMARY KEY AUTOINCREMENT,\n    agent_uid          TEXT NOT NULL REFERENCES agents(agent_uid),\n    owner_id           TEXT NOT NULL REFERENCES participants(id),\n    action             TEXT NOT NULL,\n    entity_type        TEXT,\n    entity_id          TEXT,\n    payload_hash       TEXT NOT NULL,  \n    confidence         REAL,\n    threshold_decision TEXT NOT NULL CHECK (threshold_decision IN\n                         ('auto','human_review','rejected')),\n    outcome            TEXT NOT NULL DEFAULT 'ok',\n    prev_hash          TEXT NOT NULL,\n    entry_hash         TEXT NOT NULL UNIQUE,\n    created_at         TEXT NOT NULL\n);",
  "CREATE INDEX IF NOT EXISTS idx_agent_actions_agent\n  ON agent_actions(agent_uid, id);",
+ "CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_actions_prev_hash\n  ON agent_actions(prev_hash);",
  "CREATE TRIGGER IF NOT EXISTS agent_actions_no_update\nBEFORE UPDATE ON agent_actions\nBEGIN SELECT RAISE(ABORT, 'agent_actions is immutable'); END;",
  "CREATE TRIGGER IF NOT EXISTS agent_actions_no_delete\nBEFORE DELETE ON agent_actions\nBEGIN SELECT RAISE(ABORT, 'agent_actions is immutable'); END;",
  "CREATE INDEX IF NOT EXISTS idx_participants_role\n  ON participants(role, id);",

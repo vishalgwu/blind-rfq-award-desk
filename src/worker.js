@@ -385,7 +385,7 @@ function laneConfiguration(rfq) {
 // original row is never edited (triggers abort UPDATE/DELETE).
 async function buildReceipt({ tradeId, kind = "settlement", supersedes = null,
     reason = null, gpu, assetType = "node", condition, configuration,
-    unitCents, quantity, isSample = 0, settledAt, issuedAt }) {
+    unitCents, quantity, totalCents = null, isSample = 0, settledAt, issuedAt }) {
   const id = kind === "settlement" ? "rcpt-" + tradeId
     : "rcpt-corr-" + (await sha256HexEarly(
         tradeId + "|" + supersedes + "|" + issuedAt)).slice(0, 24);
@@ -394,7 +394,7 @@ async function buildReceipt({ tradeId, kind = "settlement", supersedes = null,
     supersedes_receipt_id: supersedes, correction_reason: reason,
     gpu, asset_type: assetType, condition, configuration,
     unit_cents: unitCents, quantity,
-    total_cents: unitCents * quantity, unit: receiptUnit(assetType),
+    total_cents: totalCents ?? unitCents * quantity, unit: receiptUnit(assetType),
     is_sample: isSample ? 1 : 0, settled_at: settledAt,
     issued_at: issuedAt,
   };
@@ -634,7 +634,7 @@ const ITEM7_TABLES_SQL = [
 // Core-schema migration version. Bump whenever ensureCoreSchema gains
 // a step; the marker row in system_secrets lets steady-state cold
 // starts skip the whole migration after one probe query.
-const CORE_SCHEMA_VERSION = "2026-12-27-batch-v2";
+const CORE_SCHEMA_VERSION = "2026-12-27-batch-v3";
 async function ensureCoreSchema(db) {
   // Never throw: a migration failure must degrade, not 503 the API.
   _ensureErrors = [];
@@ -1247,7 +1247,7 @@ function sessionTokenFrom(request) {
   for (const part of cookie.split(";")) {
     const eq = part.indexOf("=");
     if (eq > 0 && part.slice(0, eq).trim() === SESSION_COOKIE) {
-      try { return decodeURIComponent(part.slice(eq + 1).trim()); }
+      try { return safeDecode(part.slice(eq + 1).trim()); }
       catch { return ""; } // malformed cookie = no session, never a 500
     }
   }
@@ -1456,6 +1456,7 @@ async function sha256HexEarly(text) {
   return [...new Uint8Array(digest)]
     .map((b) => b.toString(16).padStart(2, "0")).join("");
 }
+function safeDecode(v){ try{return decodeURIComponent(v);}catch{return v;} }
 function canonical(obj) {
   if (obj === null || typeof obj !== "object") return JSON.stringify(obj);
   if (Array.isArray(obj)) return "[" + obj.map(canonical).join(",") + "]";
@@ -1467,23 +1468,30 @@ async function logAgentAction(db, auth, { action, entity_type = null,
     threshold_decision = "auto", outcome = "ok" }) {
   if (!auth || !auth.agent) return null;
   const payloadHash = await sha256HexEarly(canonical(payload));
-  const last = await db.prepare(
-    "SELECT entry_hash FROM agent_actions ORDER BY id DESC LIMIT 1").first();
-  const prevHash = last ? last.entry_hash : "GENESIS";
-  const createdAt = nowIso();
-  const entry = { agent_uid: auth.agent.agent_uid, owner_id: auth.actor,
-    action, entity_type, entity_id, payload_hash: payloadHash,
-    confidence, threshold_decision, outcome, prev_hash: prevHash,
-    created_at: createdAt };
-  const entryHash = await sha256HexEarly(prevHash + canonical(entry));
-  await db.prepare(
-    "INSERT INTO agent_actions (agent_uid, owner_id, action, entity_type, " +
-    "entity_id, payload_hash, confidence, threshold_decision, outcome, " +
-    "prev_hash, entry_hash, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
-    .bind(entry.agent_uid, entry.owner_id, action, entity_type, entity_id,
-      payloadHash, confidence, threshold_decision, outcome, prevHash,
-      entryHash, createdAt).run();
-  return entryHash;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const last = await db.prepare(
+      "SELECT entry_hash FROM agent_actions ORDER BY id DESC LIMIT 1").first();
+    const prevHash = last ? last.entry_hash : "GENESIS";
+    const createdAt = nowIso();
+    const entry = { agent_uid: auth.agent.agent_uid, owner_id: auth.actor,
+      action, entity_type, entity_id, payload_hash: payloadHash,
+      confidence, threshold_decision, outcome, prev_hash: prevHash,
+      created_at: createdAt };
+    const entryHash = await sha256HexEarly(prevHash + canonical(entry));
+    try {
+      await db.prepare(
+        "INSERT INTO agent_actions (agent_uid, owner_id, action, entity_type, " +
+        "entity_id, payload_hash, confidence, threshold_decision, outcome, " +
+        "prev_hash, entry_hash, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(entry.agent_uid, entry.owner_id, action, entity_type, entity_id,
+          payloadHash, confidence, threshold_decision, outcome, prevHash,
+          entryHash, createdAt).run();
+      return entryHash;
+    } catch (e) {
+      if (!/unique|constraint/i.test(String(e && e.message || e)) ||
+          attempt === 7) throw e;
+    }
+  }
 }
 async function authenticateAgent(request, db) {
   const agentUid = request.headers.get("x-agent-uid") || "";
@@ -1777,8 +1785,6 @@ function computeMyResult(rfq, quoteRows, actor, tradeRow) {
     status: own.status,
     compliant: ownView.compliant,
     reasons: ownView.reasons,
-    ranked_bidder_count: rankedViews.length,
-    total_bidder_count: quoteRows.length,
     basis: "landed_cost",
     awarded_at: tradeRow.created_at,
   };
@@ -1788,7 +1794,7 @@ function computeMyResult(rfq, quoteRows, actor, tradeRow) {
     : !(own.status === "accepted" || own.status === "rejected")
       ? "not_live_at_award" : null;
   if (exclusion)
-    return { ...base, rank: null, of: rankedViews.length, tied: false,
+    return { ...base, rank: null, tied: false,
       ranked: false, exclusion,
       label: "unranked (" + exclusion.replace(/_/g, "-") + ")" };
   const rank = 1 + rankedViews.filter((v) =>
@@ -1796,7 +1802,12 @@ function computeMyResult(rfq, quoteRows, actor, tradeRow) {
   const tied = rankedViews.some((v) =>
     v.id !== anonQuoteId(rfq.id, own.id) &&
     v.landed_total_cents === ownView.landed_total_cents);
-  return { ...base, rank, of: rankedViews.length, tied,
+  // A tied loser told rank 1/tied learns the winner's exact total
+  // (their own). Suppress rank in that case; winner may know.
+  if (tied && base.outcome === "lost")
+    return { ...base, rank: null, tied: false, ranked: true,
+      exclusion: null, label: "lost" };
+  return { ...base, rank, tied,
     ranked: true, exclusion: null, label: rankLabel(rank, tied) };
 }
 
@@ -2207,10 +2218,13 @@ async function marketData(db) {
       const rows = g.rows.slice()
         .sort((a, b) => a.unit_cents - b.unit_cents);
       const n = rows.length, published = n >= 3;
-      const q1 = published ? weightedQuantileCents(rows, 0.25) : null;
-      const q3 = published ? weightedQuantileCents(rows, 0.75) : null;
-      const min = published ? rows[0].unit_cents : null;
-      const max = published ? rows[n - 1].unit_cents : null;
+      // Spread/extremes only at n>=5: at n=3 min/max/q1/q3 republish
+      // individual settled trades exactly.
+      const spread = n >= 5;
+      const q1 = spread ? weightedQuantileCents(rows, 0.25) : null;
+      const q3 = spread ? weightedQuantileCents(rows, 0.75) : null;
+      const min = spread ? rows[0].unit_cents : null;
+      const max = spread ? rows[n - 1].unit_cents : null;
       return {
         gpu: g.gpu, asset_type: g.asset_type, condition: g.condition,
         lane: g.gpu + " " + g.asset_type + " " + g.condition,
@@ -2220,9 +2234,9 @@ async function marketData(db) {
         total_quantity: published
           ? rows.reduce((a, r) => a + r.quantity, 0) : null,
         q1_cents: q1, q3_cents: q3,
-        iqr_cents: published ? q3 - q1 : null,
+        iqr_cents: spread ? q3 - q1 : null,
         min_cents: min, max_cents: max,
-        range_cents: published ? max - min : null,
+        range_cents: spread ? max - min : null,
         ...window,
         suppressed: n > 0 && n < 3,
         confidence: n < 3 ? "low" : "normal",
@@ -2942,6 +2956,10 @@ async function handleCreateWebhook(db, auth, body) {
   if (url.protocol !== "https:" && !(local && url.protocol === "http:"))
     return fail(422, "url must be https (http only for localhost)",
       "invalid_url");
+  const host = url.hostname.toLowerCase();
+  if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.|::1|fe80:|fc|fd)/.test(host) ||
+      host.endsWith(".local") || host.endsWith(".internal"))
+    return fail(422, "url host must be public", "invalid_url");
   if (url.username || url.password)
     return fail(422, "url must not embed credentials", "invalid_url");
   const events = body.event_types === undefined
@@ -4106,12 +4124,11 @@ async function handleAward(db, env, auth, rfqId, body, idemKey, bodyText) {
     .bind(rfqId).all()).results;
   const rankFields = (actor) => {
     const r = computeMyResult(rfq, allQuotes, actor, trade);
-    return r ? { rank: r.rank, of: r.of, label: r.label, tied: r.tied,
+    return r ? { rank: r.rank, label: r.label, tied: r.tied,
       compliant: r.compliant, reasons: r.reasons,
       quote_type: r.quote_type, ranked: r.ranked,
       exclusion: r.exclusion,
-      ranked_bidder_count: r.ranked_bidder_count,
-      total_bidder_count: r.total_bidder_count } : {};
+      } : {};
   };
   // Rejected firm losers plus still-live indicative bidders get the
   // award notice with their own rank/unranked feedback. Withdrawn
@@ -4259,6 +4276,12 @@ async function handleTransition(db, auth, tradeId, body) {
         ["buyer_receivable:" + trade.buyer_id, 0, total],
       ], when));
     }
+    if ((trade.platform_fee_cents || 0) > 0)
+      stmts.push(...journalStmts(db, tradeId, "platform_fee_collection", [
+        ["platform_fee_cash", trade.platform_fee_cents, 0],
+        ["platform_fee_receivable:" + trade.buyer_id, 0,
+          trade.platform_fee_cents],
+      ], when));
     // One anonymised price observation: no counterparty is recorded.
     // Source carries a one-way trade hash so two settled trades with the
     // same GPU/condition/day never collide on the observations UNIQUE
@@ -4273,7 +4296,7 @@ async function handleTransition(db, auth, tradeId, body) {
       assetType: rfq && rfq.asset_type ? rfq.asset_type : "node",
       condition: laneCondition(rfq),
       configuration: laneConfiguration(rfq),
-      unitCents: trade.unit_cents, quantity: trade.quantity,
+      unitCents: trade.unit_cents, quantity: trade.quantity, totalCents: trade.total_cents,
       isSample, settledAt: when, issuedAt: when });
     stmts.push(receiptInsertStmt(db, issuedReceipt));
     const obsSource = "Settled trade (anonymised" +
@@ -4321,7 +4344,14 @@ async function handleTransition(db, auth, tradeId, body) {
       ], when));
     }
   }
-  await db.batch(stmts);
+  try { await db.batch(stmts); } catch (e) {
+    // Roll the status flip back so the transition can be retried;
+    // a settled trade without its ledger/receipt must never persist.
+    try { await db.prepare(
+      "UPDATE trades SET status = ?, settled_at = ? WHERE id = ? AND status = ?")
+      .bind(trade.status, trade.settled_at, tradeId, to).run(); } catch {}
+    throw e;
+  }
   const saved = await db.prepare(
     TRADE_SELECT + " WHERE t.id = ?").bind(tradeId).first();
   return json({ trade: tradeView(saved),
@@ -5539,6 +5569,14 @@ function redactPii(text) {
   };
   sub(/\b(?:sk-(?:proj-)?[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, "api_key");
   sub(/\bBearer\s+[A-Za-z0-9._-]{16,}\b/gi, "api_key");
+  sub(/\b(?:ses|agt|ak|whsec)_[A-Za-z0-9_-]{8,}\b/g, "api_key");
+  sub(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "api_key");
+  sub(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "private_key");
+  sub(/\b(?:password|passwd|pwd|secret|token|api[_-]?key|admin[_-]?token)\s*[:=]\s*\S+/gi, "credential");
+  sub(/\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,4})?\b/g, "iban");
+  sub(/\b\d{9}\b/g, "ssn", (m) => !/^0{9}$/.test(m));
+  sub(/\b(?:\+\d{1,3}[\s.-]?)?(?:\d[\s.-]?){9,14}\d\b/g, "phone",
+    (m) => m.trim().startsWith("+"));
   sub(/\b\d{3}[\s.-]\d{2}[\s.-]\d{4}\b/g, "ssn");
   sub(/\b(?:\d[ -]?){12,18}\d\b/g, "card",
     (m) => luhnOk(m.replace(/\D/g, "")));
@@ -7068,8 +7106,27 @@ async function handleIntakeConfirm(db, env, auth, id, body) {
       "threshold " + threshold.auto + "; a human must review and confirm",
       "human_review_required", { threshold });
   }
+  if (auth.agent) {
+    const flags = extraction.guardrails?.injection_flags ||
+      extraction.injection_flags || [];
+    if (flags.length)
+      return fail(403, "injection flags present; a human must review",
+        "human_review_required");
+    // Agents may fill MISSING fields only; changing an extracted
+    // value or the kind is a human correction.
+    const exFields = extraction.fields || {};
+    const overrides = body && body.fields ? Object.entries(body.fields)
+      .filter(([k, v]) => exFields[k] !== undefined &&
+        exFields[k] !== null && exFields[k] !== "" &&
+        JSON.stringify(exFields[k]) !== JSON.stringify(v)) : [];
+    if ((body && body.kind && body.kind !== extraction.kind) ||
+        overrides.length)
+      return fail(403, "agents cannot override extracted fields or kind; " +
+        "a human must confirm corrections", "agent_cannot_override");
+  }
   const fields = { ...(extraction.fields || {}),
     ...((body && body.fields) || {}) };
+  if (auth.agent) delete fields.price_collar_ack;
   delete fields.items; delete fields.row_count; delete fields.gpu_raw;
   // Human correction wins over extraction, including clearing a
   // foreign-currency price by supplying the USD unit_cents.
@@ -7105,6 +7162,7 @@ async function handleIntakeConfirm(db, env, auth, id, body) {
     "AND status = 'confirming'").bind(row.status, id).run();
 
   let result, entityType;
+  try {
   if (kind === "quote") {
     if (!fields.rfq_id)
       return fail(422, "rfq_id is required to confirm a quote",
@@ -7145,6 +7203,7 @@ async function handleIntakeConfirm(db, env, auth, id, body) {
     return fail(422, "cannot confirm unknown kind; set kind rfq|quote|inventory",
       "unknown_kind");
   }
+  } catch (e) { await revertClaim(); throw e; }
   const payload = await result.json();
   if (result.status >= 400) {
     await revertClaim();
@@ -7153,7 +7212,7 @@ async function handleIntakeConfirm(db, env, auth, id, body) {
       result.status === 503 ? 503 : 422);
   }
   const entity = payload.rfq || payload.quote;
-  await db.batch([
+  try { await db.batch([
     db.prepare(
       "UPDATE intake_submissions SET status = 'confirmed', " +
       "confirmed_entity_type = ?, confirmed_entity_id = ?, " +
@@ -7166,7 +7225,7 @@ async function handleIntakeConfirm(db, env, auth, id, body) {
       evaluatePolicies(policies, { confidence: overall,
         pii_redacted: true, actor_is_agent: !!auth.agent,
         action: "intake:confirm" }), when),
-  ]);
+  ]); } catch (e) { await revertClaim(); throw e; }
   await logAgentAction(db, auth, { action: "intake:confirm",
     entity_type: entityType, entity_id: entity.id,
     payload: { intake_id: id, kind }, confidence: overall,
@@ -7417,7 +7476,7 @@ function redactValue(v) {
   if (Array.isArray(v)) return v.map(redactValue);
   if (v && typeof v === "object")
     return Object.fromEntries(Object.entries(v)
-      .map(([k, x]) => [k, redactValue(x)]));
+      .map(([k, x]) => [redactPii(k).redacted, redactValue(x)]));
   return v;
 }
 function feedbackView(row) {
@@ -7529,7 +7588,7 @@ async function handleCreateFeedback(db, auth, body) {
       entityType, entityId, verdict,
       JSON.stringify(redactValue(corrected)),
       redactPii(String(body.note || "").slice(0, 2000)).redacted,
-      JSON.stringify(tags.map((t) => t.slice(0, 60))),
+      JSON.stringify(tags.map((t) => redactPii(t.slice(0, 60)).redacted)),
       confidence, kind, sourceType, policyVersion, when).run();
   const row = await db.prepare("SELECT * FROM feedback WHERE id = ?")
     .bind(info.meta.last_row_id).first();
@@ -8371,7 +8430,7 @@ async function handleOwnerHalt(db, auth, body) {
       "trading_halted, halt_reason = excluded.halt_reason, " +
       "updated_by = excluded.updated_by, " +
       "updated_at = excluded.updated_at")
-      .bind(body.halted ? 1 : 0, body.halted ? reason : "",
+      .bind(body.halted ? 1 : 0, body.halted ? redactPii(reason).redacted : "",
         auth.actor, when),
     auditStmt(db, "system", "risk_controls", "global", auth.actor,
       body.halted ? "trading_halted" : "trading_resumed",
@@ -8514,7 +8573,7 @@ async function handleOwnerApi(request, env, url, db, path, method, body) {
     /^\/api\/owner\/participants\/([^/]+)\/(approve|reject)$/);
   if (km && method === "POST")
     return await handleKybDecision(db,
-      decodeURIComponent(km[1]), km[2], "owner-1");
+      safeDecode(km[1]), km[2], "owner-1");
   if (path === "/api/owner/market" && method === "GET")
     return await handleOwnerMarket(db);
   if (path === "/api/owner/ledger" && method === "GET")
@@ -8537,18 +8596,18 @@ async function handleOwnerApi(request, env, url, db, path, method, body) {
   let tm = path.match(/^\/api\/owner\/trades\/([^/]+)\/documents$/);
   if (tm && method === "GET")
     return await handleOwnerTradeDocuments(db,
-      decodeURIComponent(tm[1]));
+      safeDecode(tm[1]));
   tm = path.match(
     /^\/api\/owner\/trades\/([^/]+)\/dispute\/(freeze|resolve)$/);
   if (tm && method === "POST")
     return tm[2] === "freeze"
-      ? await handleOwnerFreezeDispute(db, decodeURIComponent(tm[1]), body)
-      : await resolveDispute(db, decodeURIComponent(tm[1]), "owner-1",
+      ? await handleOwnerFreezeDispute(db, safeDecode(tm[1]), body)
+      : await resolveDispute(db, safeDecode(tm[1]), "owner-1",
           body);
   tm = path.match(/^\/api\/owner\/serials\/([^/]+)\/release$/);
   if (tm && method === "POST")
     return await handleOwnerReleaseSerial(db,
-      decodeURIComponent(tm[1]), body);
+      safeDecode(tm[1]), body);
   if (path === "/api/owner/risk" && method === "GET")
     return await handleOwnerRisk(db, env);
   if (path === "/api/owner/risk/halt" && method === "POST")
@@ -8557,7 +8616,7 @@ async function handleOwnerApi(request, env, url, db, path, method, body) {
     /^\/api\/owner\/participants\/([^/]+)\/exposure-limit$/);
   if (rm && method === "POST")
     return await handleOwnerExposureLimit(db,
-      decodeURIComponent(rm[1]), body);
+      safeDecode(rm[1]), body);
   if (path === "/api/owner/award-approvals" && method === "GET") {
     const rows = (await db.prepare(
       "SELECT * FROM award_approvals ORDER BY created_at DESC, " +
@@ -8567,7 +8626,7 @@ async function handleOwnerApi(request, env, url, db, path, method, body) {
   rm = path.match(
     /^\/api\/owner\/award-approvals\/([^/]+)\/(approve|reject)$/);
   if (rm && method === "POST")
-    return await decideApproval(db, decodeURIComponent(rm[1]), rm[2],
+    return await decideApproval(db, safeDecode(rm[1]), rm[2],
       auth.actor, "owner");
   return fail(404, "no such endpoint: " + method + " " + path,
     "not_found");
@@ -8593,7 +8652,20 @@ async function handleApi(request, env, url) {
     return fail(503, "database schema not loaded yet",
       "schema_not_loaded");
   }
+  if (method === "POST") {
+    const origin = request.headers.get("origin");
+    if (origin && request.headers.get("cookie")) {
+      try { if (new URL(origin).host !== url.host)
+        return fail(403, "cross-origin cookie request blocked", "csrf_blocked");
+      } catch { return fail(403, "bad origin", "csrf_blocked"); }
+    }
+    const clen = Number(request.headers.get("content-length") || 0);
+    if (clen > 10 * 1024 * 1024)
+      return fail(413, "request body too large", "body_too_large");
+  }
   const bodyText = method === "POST" ? await request.text() : "";
+  if (bodyText.length > 10 * 1024 * 1024)
+    return fail(413, "request body too large", "body_too_large");
   let body = null;
   if (bodyText) { try { body = JSON.parse(bodyText); } catch { body = null; } }
   const idemKey = request.headers.get("idempotency-key") || "";
@@ -8631,7 +8703,7 @@ async function handleApi(request, env, url) {
       if (!kybAdmin())
         return fail(403, "KYB decisions are operator-only " +
           "(x-admin-token required)", "admin_required");
-      return await handleKybDecision(db, decodeURIComponent(km[1]), km[2]);
+      return await handleKybDecision(db, safeDecode(km[1]), km[2]);
     }
     if (path === "/api/participants" && method === "GET") {
       const parts = await handleParticipants(db);
@@ -8658,7 +8730,7 @@ async function handleApi(request, env, url) {
           "receipt corrections are operator-only (x-admin-token required)",
           "admin_required");
       return await handleReceiptCorrection(db,
-        decodeURIComponent(cm[1]), body);
+        safeDecode(cm[1]), body);
     }
     // Operator dispute resolve via admin token (owner-session route
     // is POST /api/owner/trades/:id/dispute/resolve). Parties can
@@ -8671,7 +8743,7 @@ async function handleApi(request, env, url) {
         return fail(403, "dispute resolve is operator-only " +
           "(x-admin-token or owner session required)", "admin_required");
       return await resolveDispute(db,
-        decodeURIComponent(opsResolve[1]), "operator", body);
+        safeDecode(opsResolve[1]), "operator", body);
     }
     if (path === "/api/auth/login" && method === "POST")
       return await handleLogin(db, env, request, body);
@@ -8740,7 +8812,7 @@ async function handleApi(request, env, url) {
       if (/^\/api\/rfqs\/[^/]+\/award$/.test(path) && method === "POST") {
         await logAgentAction(db, auth, { action: "award:bind",
           entity_type: "rfq",
-          entity_id: decodeURIComponent(path.split("/")[3]),
+          entity_id: safeDecode(path.split("/")[3]),
           payload: body || {}, threshold_decision: "rejected",
           outcome: "agent_cannot_bind" });
         return fail(403, "agents cannot bind an award; a human must " +
@@ -8754,7 +8826,7 @@ async function handleApi(request, env, url) {
           method === "POST") {
         await logAgentAction(db, auth, { action: "settlement:transition",
           entity_type: "trade",
-          entity_id: decodeURIComponent(path.split("/")[3]),
+          entity_id: safeDecode(path.split("/")[3]),
           payload: body || {}, threshold_decision: "rejected",
           outcome: "agent_cannot_release" });
         return fail(403, "agents cannot move settlement; release is " +
@@ -8764,7 +8836,7 @@ async function handleApi(request, env, url) {
         (path === "/api/intake" || path === "/api/intake/pdf") &&
           method === "POST" ? "intake:create" :
         /^\/api\/intake\/[^/]+\/confirm$/.test(path) ? "intake:confirm" :
-        path === "/api/feedback" && method === "POST" ? "intake:create" :
+        path === "/api/feedback" && method === "POST" ? "feedback:create" :
         path === "/api/rfqs" && method === "POST" ? "rfq:create" :
         /^\/api\/rfqs\/[^/]+\/deadline$/.test(path) ? "rfq:create" :
         /^\/api\/trades\/[^/]+\/(inspection|documents|logistics|dispute|serials)/.test(path) &&
@@ -8791,11 +8863,11 @@ async function handleApi(request, env, url) {
       return await handleListAgents(db, auth);
     let am = path.match(/^\/api\/agents\/([^/]+)\/revoke$/);
     if (am && method === "POST")
-      return await handleRevokeAgent(db, auth, decodeURIComponent(am[1]));
+      return await handleRevokeAgent(db, auth, safeDecode(am[1]));
     am = path.match(/^\/api\/agents\/([^/]+)\/actions$/);
     if (am && method === "GET")
       return await handleAgentActions(db, auth,
-        decodeURIComponent(am[1]), url);
+        safeDecode(am[1]), url);
     if (path === "/api/audit/verify" && method === "GET")
       return await handleAuditVerify(db, auth);
     if (path === "/api/review-queue" && method === "GET")
@@ -8822,13 +8894,13 @@ async function handleApi(request, env, url) {
     if (apm && method === "POST") {
       if (auth.role === "market" || !auth.actor)
         return fail(403, "login required", "forbidden");
-      return await decideApproval(db, decodeURIComponent(apm[1]),
+      return await decideApproval(db, safeDecode(apm[1]),
         apm[2], auth.actor, "participant");
     }
     apm = path.match(/^\/api\/rfqs\/([^/]+)\/award-approvals$/);
     if (apm && method === "POST")
       return await handleRequestApproval(db, env, auth,
-        decodeURIComponent(apm[1]), body);
+        safeDecode(apm[1]), body);
     if (path === "/api/watchlists" && method === "POST")
       return await handleCreateWatchlist(db, auth, body);
     if (path === "/api/watchlists" && method === "GET")
@@ -8839,7 +8911,7 @@ async function handleApi(request, env, url) {
       /^\/api\/watchlists\/([^/]+)\/(pause|resume|delete)$/);
     if (wm && (method === "POST" || method === "DELETE"))
       return await handleWatchlistAction(db, auth,
-        decodeURIComponent(wm[1]), wm[2]);
+        safeDecode(wm[1]), wm[2]);
     if (path === "/api/rfq-templates" && method === "POST")
       return await handleCreateTemplate(db, auth, body);
     if (path === "/api/rfq-templates" && method === "GET")
@@ -8848,10 +8920,10 @@ async function handleApi(request, env, url) {
       /^\/api\/rfq-templates\/([^/]+)(?:\/(instantiate|delete))?$/);
     if (wm && method === "GET" && !wm[2])
       return await handleTemplateAction(db, auth,
-        decodeURIComponent(wm[1]), "get", body);
+        safeDecode(wm[1]), "get", body);
     if (wm && wm[2] && (method === "POST" || method === "DELETE"))
       return await handleTemplateAction(db, auth,
-        decodeURIComponent(wm[1]), wm[2], body);
+        safeDecode(wm[1]), wm[2], body);
     if (path === "/api/api-keys" && method === "POST")
       return await handleCreateApiKey(db, auth, body);
     if (path === "/api/api-keys" && method === "GET")
@@ -8859,7 +8931,7 @@ async function handleApi(request, env, url) {
     wm = path.match(/^\/api\/api-keys\/([^/]+)\/revoke$/);
     if (wm && (method === "POST" || method === "DELETE"))
       return await handleRevokeApiKey(db, auth,
-        decodeURIComponent(wm[1]));
+        safeDecode(wm[1]));
     if (path === "/api/webhooks" && method === "POST")
       return await handleCreateWebhook(db, auth, body);
     if (path === "/api/webhooks" && method === "GET")
@@ -8870,7 +8942,7 @@ async function handleApi(request, env, url) {
       /^\/api\/webhooks\/([^/]+)\/(disable|revoke|enable|test)$/);
     if (wm && method === "POST")
       return await handleWebhookAction(db, auth,
-        decodeURIComponent(wm[1]), wm[2]);
+        safeDecode(wm[1]), wm[2]);
     if (path === "/api/fleet" && method === "POST")
       return await handleCreateFleetAsset(db, auth, body);
     if (path === "/api/fleet" && method === "GET")
@@ -8879,10 +8951,10 @@ async function handleApi(request, env, url) {
       /^\/api\/fleet\/([^/]+)(?:\/(update|delete))?$/);
     if (wm && method === "GET" && !wm[2])
       return await handleFleetAction(db, auth,
-        decodeURIComponent(wm[1]), "get", body);
+        safeDecode(wm[1]), "get", body);
     if (wm && wm[2] && (method === "POST" || method === "DELETE"))
       return await handleFleetAction(db, auth,
-        decodeURIComponent(wm[1]), wm[2], body);
+        safeDecode(wm[1]), wm[2], body);
 
     if (path === "/api/bootstrap" && method === "GET")
       return await handleBootstrap(db, auth, url);
@@ -8904,14 +8976,14 @@ async function handleApi(request, env, url) {
     if (im && method === "GET") {
       if (auth.role === "market")
         return fail(403, "market role cannot view intake", "forbidden");
-      const row = await getOwnIntake(db, auth, decodeURIComponent(im[1]));
+      const row = await getOwnIntake(db, auth, safeDecode(im[1]));
       if (!row) return fail(404, "intake not found", "not_found");
       return json(intakeView(row));
     }
     im = path.match(/^\/api\/intake\/([^/]+)\/confirm$/);
     if (im && method === "POST")
       return await handleIntakeConfirm(db, env, auth,
-        decodeURIComponent(im[1]), body);
+        safeDecode(im[1]), body);
     if (path === "/api/rfqs" && method === "POST")
       return await handleCreateRfq(db, auth, body, env);
     if (path === "/api/ledger/balances" && method === "GET") {
@@ -8950,83 +9022,83 @@ async function handleApi(request, env, url) {
 
     let m = path.match(/^\/api\/rfqs\/([^/]+)$/);
     if (m && method === "GET")
-      return await handleGetRfq(db, auth, decodeURIComponent(m[1]));
+      return await handleGetRfq(db, auth, safeDecode(m[1]));
     m = path.match(/^\/api\/rfqs\/([^/]+)\/my-result$/);
     if (m && method === "GET")
-      return await handleMyResult(db, auth, decodeURIComponent(m[1]));
+      return await handleMyResult(db, auth, safeDecode(m[1]));
     m = path.match(/^\/api\/rfqs\/([^/]+)\/quotes$/);
     if (m && method === "POST")
-      return await handleSubmitQuote(db, auth, decodeURIComponent(m[1]),
+      return await handleSubmitQuote(db, auth, safeDecode(m[1]),
         body, idemKey, bodyText, env);
     m = path.match(
       /^\/api\/rfqs\/([^/]+)\/quotes\/([^/]+)\/withdraw$/);
     if (m && method === "POST")
       return await handleWithdrawQuote(db, auth,
-        decodeURIComponent(m[1]), decodeURIComponent(m[2]),
+        safeDecode(m[1]), safeDecode(m[2]),
         idemKey, bodyText);
     m = path.match(
       /^\/api\/rfqs\/([^/]+)\/quotes\/([^/]+)\/convert-to-firm$/);
     if (m && method === "POST")
       return await handleConvertQuote(db, auth,
-        decodeURIComponent(m[1]), decodeURIComponent(m[2]),
+        safeDecode(m[1]), safeDecode(m[2]),
         idemKey, bodyText);
     m = path.match(/^\/api\/rfqs\/([^/]+)\/award$/);
     if (m && method === "POST")
-      return await handleAward(db, env, auth, decodeURIComponent(m[1]),
+      return await handleAward(db, env, auth, safeDecode(m[1]),
         body, idemKey, bodyText);
     m = path.match(/^\/api\/trades\/([^/]+)\/transition$/);
     if (m && method === "POST")
-      return await handleTransition(db, auth, decodeURIComponent(m[1]), body);
+      return await handleTransition(db, auth, safeDecode(m[1]), body);
     m = path.match(/^\/api\/rfqs\/([^/]+)\/deadline$/);
     if (m && method === "POST")
       return await handleExtendDeadline(db, auth,
-        decodeURIComponent(m[1]), body);
+        safeDecode(m[1]), body);
     m = path.match(/^\/api\/trades\/([^/]+)\/inspection$/);
     if (m && method === "POST")
       return await handleCreateInspection(db, auth,
-        decodeURIComponent(m[1]), body);
+        safeDecode(m[1]), body);
     if (m && method === "GET")
       return await handleListInspections(db, auth,
-        decodeURIComponent(m[1]));
+        safeDecode(m[1]));
     m = path.match(/^\/api\/trades\/([^/]+)\/receipt$/);
     if (m && method === "GET")
       return await handleGetReceipt(db, auth,
-        decodeURIComponent(m[1]));
+        safeDecode(m[1]));
     m = path.match(/^\/api\/trades\/([^/]+)\/confirmation$/);
     if (m && method === "GET")
       return await handleTradeConfirmation(db, auth,
-        decodeURIComponent(m[1]));
+        safeDecode(m[1]));
     m = path.match(/^\/api\/trades\/([^/]+)\/documents$/);
     if (m && method === "GET")
-      return await handleListDocuments(db, auth, decodeURIComponent(m[1]));
+      return await handleListDocuments(db, auth, safeDecode(m[1]));
     if (m && method === "POST")
       return await handleCreateDocument(db, auth,
-        decodeURIComponent(m[1]), body);
+        safeDecode(m[1]), body);
     m = path.match(
       /^\/api\/trades\/([^/]+)\/documents\/([^/]+)\/sign$/);
     if (m && method === "POST")
       return await handleSignDocument(db, auth,
-        decodeURIComponent(m[1]), decodeURIComponent(m[2]), body);
+        safeDecode(m[1]), safeDecode(m[2]), body);
     m = path.match(/^\/api\/trades\/([^/]+)\/logistics$/);
     if (m && method === "GET")
-      return await handleGetLogistics(db, auth, decodeURIComponent(m[1]));
+      return await handleGetLogistics(db, auth, safeDecode(m[1]));
     if (m && method === "POST")
       return await handleUpdateLogistics(db, auth,
-        decodeURIComponent(m[1]), body);
+        safeDecode(m[1]), body);
     m = path.match(/^\/api\/trades\/([^/]+)\/dispute\/freeze$/);
     if (m && method === "POST")
       return await handleFreezeDispute(db, auth,
-        decodeURIComponent(m[1]), body);
+        safeDecode(m[1]), body);
     m = path.match(/^\/api\/trades\/([^/]+)\/dispute\/resolve$/);
     if (m && method === "POST")
       return fail(403, "dispute resolve is operator/owner only; " +
         "trade parties cannot clear a freeze", "ops_required");
     m = path.match(/^\/api\/trades\/([^/]+)\/serials$/);
     if (m && method === "GET")
-      return await handleListSerials(db, auth, decodeURIComponent(m[1]));
+      return await handleListSerials(db, auth, safeDecode(m[1]));
     if (m && method === "POST")
       return await handleRegisterSerials(db, auth,
-        decodeURIComponent(m[1]), body);
+        safeDecode(m[1]), body);
 
     return fail(404, "no such endpoint: " + method + " " + path, "not_found");
   } catch (err) {

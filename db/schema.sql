@@ -898,6 +898,8 @@ CREATE TABLE IF NOT EXISTS agent_actions (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_actions_agent
   ON agent_actions(agent_uid, id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_actions_prev_hash
+  ON agent_actions(prev_hash);
 CREATE TRIGGER IF NOT EXISTS agent_actions_no_update
 BEFORE UPDATE ON agent_actions
 BEGIN SELECT RAISE(ABORT, 'agent_actions is immutable'); END;

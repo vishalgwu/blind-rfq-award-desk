@@ -262,13 +262,13 @@ test("weighted median + IQR/range, 90d window, sample excluded, correction",
     assert.equal(mark.unit, "usd_per_node");
     assert.equal(mark.n, 4);
     assert.equal(mark.published_total_quantity, 8);
-    // Weighted quartiles: Q1 threshold 2 -> 21M, Q3 threshold 6 -> 30M.
-    assert.equal(mark.q1_cents, 21000000);
-    assert.equal(mark.q3_cents, 30000000);
-    assert.equal(mark.iqr_cents, 9000000);
-    assert.equal(mark.min_cents, 20000000);
-    assert.equal(mark.max_cents, 30000000);
-    assert.equal(mark.range_cents, 10000000);
+    // Spread/extremes suppressed below n=5 (would republish trades).
+    assert.equal(mark.q1_cents, null);
+    assert.equal(mark.q3_cents, null);
+    assert.equal(mark.iqr_cents, null);
+    assert.equal(mark.min_cents, null);
+    assert.equal(mark.max_cents, null);
+    assert.equal(mark.range_cents, null);
     assert.equal(mark.window_days, 90);
     assert.equal(mkt.body.sampleSettledMark.n, 1);
     assert.equal(mkt.body.sampleSettledMark.mark_cents, null);
@@ -301,7 +301,7 @@ test("weighted median + IQR/range, 90d window, sample excluded, correction",
     mkt = await call(env, "GET", "/api/market");
     assert.equal(mkt.body.settledMark.mark_cents, 23000000);
     assert.equal(mkt.body.settledMark.n, 4);
-    assert.equal(mkt.body.settledMark.max_cents, 23000000);
+    assert.equal(mkt.body.settledMark.max_cents, null); // n=4 spread suppressed
   });
 
 test("backfill: pre-receipt settled trade gets one receipt, cited = 56",

@@ -770,3 +770,37 @@ test("RT leak: intake-confirmed quote hidden from rival bidders", async () => {
   const self = await call(env, "GET", `/api/audit?rfq_id=${id}`, B);
   assert.ok(self.text.includes("intake_confirmed"));
 });
+
+test("debug: intake redacts platform secrets; malformed ids 404 not 500", async () => {
+  const env = makeEnv();
+  const r = await call(env, "POST", "/api/intake", { ...buyer, body: {
+    source_type: "phone_note",
+    content_text: "buy 2 x H100 nodes Austin TX ses_abcdefgh12345678 " +
+      "ak_abcdefgh12345678 whsec_abcdefgh12345678 password: Hunter2Secret! " +
+      "123456789" } });
+  assert.equal(r.status, 201, r.text);
+  for (const leak of ["ses_abcdefgh", "ak_abcdefgh", "whsec_abcdefgh",
+      "Hunter2Secret", "123456789"])
+    assert.ok(!r.text.includes(leak), "secret leaked: " + leak);
+  const row = env.DB._sqlite.prepare(
+    "SELECT redacted_content FROM intake_submissions WHERE id = ?")
+    .get(r.body.intake_id);
+  assert.ok(!row.redacted_content.includes("Hunter2Secret"));
+  assert.equal((await call(env, "GET", "/api/rfqs/%E0%A4%A", buyer)).status, 404);
+  assert.equal((await call(env, "GET", "/api/rfqs/%", buyer)).status, 404);
+});
+
+test("debug: concurrent agent actions keep hash chain valid", async () => {
+  const env = makeEnv();
+  const agent = await call(env, "POST", "/api/agents", { ...buyer,
+    body: { name: "reader", surface: "api", scopes: ["read"] } });
+  const ah = { "x-agent-uid": agent.body.agent.agent_uid,
+    "x-agent-token": agent.body.agent_token };
+  const rs = await Promise.all(Array.from({ length: 8 }, () =>
+    call(env, "POST", RFQ + "/award",
+      { headers: ah, body: { quote_id: "quote-sample-b", binding_ack: true } })));
+  assert.ok(rs.every((r) => r.status === 403),
+    rs.map((r) => r.status).join(","));
+  const v = await call(env, "GET", "/api/audit/verify", buyer);
+  assert.equal(v.body.ok, true, JSON.stringify(v.body));
+});
