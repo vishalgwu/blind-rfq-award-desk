@@ -212,6 +212,80 @@ This is a working product, not a finished company. Plainly:
 - The optional AI reader for messy files needs an API key set as a
   server secret; without it, the built-in reader handles every file.
 
+## Resume points — what was built
+
+Strong points from building this MVP, in plain words:
+
+- **Built a blind RFQ trading mechanism for AI hardware** — pinned-spec
+  requests, firm dealer quotes inside a 48-hour window, landed-cost
+  comparison, and a binding award; blindness is enforced in SQL, so a
+  dealer physically cannot receive a rival's quote rows.
+- **Made the award atomic and the money exact** — single-winner award
+  under concurrency (conditional insert + unique constraint), integer
+  cents everywhere, server-derived totals, double-entry ledger, and an
+  append-only audit log for every state change.
+- **Designed a settled-trade price mark** — published per lane
+  (GPU + asset type + condition), never averaged across lanes,
+  suppressed below three settled trades, with Sample trades excluded
+  from the real mark.
+- **Grounded the market data in cited real prices** — 38 public
+  observations (server asks, bare-card appraisals, rental medians)
+  stored with source and date, clearly separated from labelled
+  Sample requests and quotes.
+- **Built safe messy-file intake** — Excel/CSV, PDF (hardcoded
+  server-side reader), email, JSON, and screenshot text are scanned
+  before storage: PII and secrets redacted, prompt-injection flagged,
+  confidence scored, and anything below 95% routed to human review;
+  missing fields are never invented and intake never awards on its own.
+- **Added agent identity with an immutable action log** — every agent
+  gets a UID and scoped token, actions are hash-chained and
+  tamper-evident, and agents are forbidden from binding awards or
+  releasing settlement.
+- **Shipped real login and invited-only visibility** — email/password
+  accounts with salted PBKDF2 hashes and server sessions for
+  3 buyers and 5 dealers; identity comes from the session, never
+  client headers, and uninvited dealers see nothing about a request.
+- **Built a separate owner control room** — a second website for the
+  company owner (overview, money/fees, KYB approvals, ledger, audit,
+  policies, system health) that can oversee everything but cannot
+  bid, award, or move settlement.
+- **Verified it like a production system** — 101 Node tests
+  (backend, auth, owner, security red-team, catalog), 21 Python tests,
+  and 52/52 intake evals passing.
+- **Deployed it live on free cloud** — two Cloudflare Workers
+  (buyer/dealer site + owner dashboard) sharing one D1 database that
+  bootstraps its own schema and seed data; no paid services.
+
+## For AI agents
+
+Short map for an AI agent (or a new engineer) reading this repo:
+
+- **Start here:** this README, then `docs/PRODUCT.md` (what/why) and
+  `docs/ARCHITECTURE.md` (how). Price sources: `docs/DATA_SOURCES.md`.
+  Threats and open risks: `docs/SECURITY.md`.
+- **Backend entry:** `src/worker.js` — one Cloudflare Worker serving
+  the site and the JSON API under `/api/*` (auth, RFQs, quotes, award,
+  trades, market, intake, agents, notifications, owner).
+- **Database:** `db/schema.sql` is the readable schema + seed;
+  `src/schema_sql.js` is the generated copy the Worker runs to
+  bootstrap an empty D1. Regenerate it after schema changes.
+- **Frontends:** `web/index.html` (buyer/dealer, one file, no build)
+  and `owner/index.html` (owner dashboard). Both call `/api/*`;
+  identity comes from the login session cookie.
+- **Python core:** `src/` also holds a Python/SQL model of the same
+  rules (`rfq_desk.py`, `pipeline.py`, CLI) with its own tests.
+- **Run tests:** `node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs`,
+  then `python3 -m unittest discover -s tests -p 'test_*.py'` and
+  `node evals/run_evals.mjs`. All must pass before shipping.
+- **Deploy:** `npx wrangler deploy` (buyer/dealer site,
+  `wrangler.jsonc`) and `npx wrangler deploy --config wrangler.owner.jsonc`
+  (owner site). Free tier only; never commit secrets — use Worker
+  secrets for keys/tokens.
+- **Rules that must not break:** dealers never see rival quotes or
+  uninvited requests; money stays integer cents with server-derived
+  totals; only settled trades move the price mark; Sample data stays
+  labelled and out of real marks; agents never bind or release.
+
 ## Learn more
 
 - [`docs/PRODUCT.md`](docs/PRODUCT.md) — the product in full
