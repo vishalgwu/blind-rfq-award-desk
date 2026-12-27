@@ -56,7 +56,7 @@ the review floor), `block`, `suppress`. Each decision carries
 
 ## API
 
-Auth: existing `x-role` / `x-actor` participant headers, or agent
+Auth: participant login session, or agent
 `x-agent-uid` / `x-agent-token` (feedback POST requires the
 `intake:create` scope for agents). Market role is forbidden everywhere
 here. Feedback and stats are **own-only** (actor-scoped).
@@ -142,30 +142,6 @@ validated per policy name (422 on invalid). Creates version
 `max+1`; `active` supersedes the previous active version, `draft`
 changes nothing live. There is deliberately **no update or delete
 endpoint**.
-
-## Frontend contract (for the web UI track)
-
-- **Intake review screen:** render `guardrails.policy.decisions` as a
-  policy panel (policy name, version, decision pill, reason) next to
-  the existing guardrail panel; surface `export_control_review:<CC>`
-  in review flags. Show the active threshold from
-  `guardrails.threshold` (`auto` / `floor` / `decision`).
-- **Feedback affordance:** on intake review, RFQ/quote/trade detail,
-  add Correct / Corrected / Wrong / Policy violation actions.
-  "Corrected" posts the edited field map as `corrected_fields`; note
-  field is optional free text (tell users PII is redacted).
-- **Policy view (Settings):** list active policies from
-  `GET /api/policies` with rule JSON pretty-printed and version;
-  history toggle uses `include_history=1`. No edit UI — policy changes
-  are operator/API actions; display only.
-- **Learning dashboard:** `GET /api/feedback/stats` drives correction
-  rate by field/kind/source, calibration bucket chart (predicted vs
-  correct rate, diagonal = perfect calibration), drift table, and the
-  threshold recommendation card with its reason. Eval export button
-  downloads `GET /api/feedback/eval-export` JSON.
-- Errors are the standard `{error, code}` shape; codes here include
-  `invalid_entity_type`, `invalid_verdict`, `missing_corrections`,
-  `invalid_policy_name`, `invalid_policy_rule`, `admin_required`.
 
 ## Honest limits
 

@@ -17,8 +17,8 @@ JSON/TOML payloads are also sniffed when `source_type` is `text`
 PDFs are also accepted **server-side as binaries** — see the
 hardcoded PDF reader below. XLSX/image parsing still happens
 client-side (the browser extracts text and shows it to the user
-before sending) or, later, via an LLM vision call. The server does
-not pretend to parse binaries it never received.
+before sending). The server does not pretend to parse binaries it
+never received.
 
 ## Hardcoded PDF reader (deterministic, not an LLM)
 
@@ -42,8 +42,7 @@ streams, 2MB inflated per stream / 10MB total (decompression-bomb
 cap, flagged `decompression_limit`), extracted text capped at the
 200k intake limit. A scanned/image-only PDF has no text layer: the
 intake lands `needs_review` with `ocr_required` and **nothing is
-invented** from the image — OCR or an LLM vision call (only when a
-key is configured) is the documented next step, never faked. The
+invented** from the image — OCR is not faked. The
 optional LLM extractor, when enabled, still only ever sees the
 redacted extracted text, exactly like every other source.
 
@@ -132,19 +131,6 @@ clean + complete + confident → `draft`; injection flags, missing
 fields, price flags, conflicts, duplicates or schema errors →
 `needs_review`; binary garbage or no recognizable asset → `rejected`.
 
-## Design lineage
-
-The patterns are standard enterprise GenAI practice, applied here to
-hardware trading: deterministic approval guardrails around a
-probabilistic extractor, schema-validated structured outputs,
-confidence-threshold routing to human reviewers, source attribution
-(every field carries confidence; extraction `source` says
-deterministic/merged), idempotent downstream payloads, append-only
-audit logging of every stage, data-quality validation and
-reconciliation against cited reference data, and abstaining
-(`needs_review`/`rejected`) instead of fabricating values when
-evidence is insufficient.
-
 ## API
 
 | Endpoint | Who | Notes |
@@ -158,7 +144,7 @@ evidence is insufficient.
 ## Enabling the LLM (optional)
 
 Deterministic extraction needs no key and is the default. To enable
-the strong-model path later:
+the optional LLM path:
 
 ```bash
 npx wrangler secret put OPENAI_API_KEY   # paste key at the prompt

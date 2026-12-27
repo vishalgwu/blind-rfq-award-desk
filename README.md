@@ -260,18 +260,13 @@ flowchart TD
     K --> Q["Signed webhook outbox"]
 ```
 
-| Code agent / layer | What it does | Hard limit |
+| Layer | What it does | Hard limit |
 |---|---|---|
-| **Intake agent** | Accepts Excel, PDF, screenshots, email text and JSON; enforces size/type limits, then extracts GPU, quantity, condition, price and terms | Creates drafts only; never awards |
-| **Deterministic extraction** | Hardcoded parsers and a server-side PDF reader run first, with no API key needed | Never invents a missing field; scanned PDFs are flagged for review/OCR |
-| **Optional LLM** | OpenAI `gpt-4o-mini` (`OPENAI_MODEL`) can assist extraction on redacted text only, strict schema, temperature 0, timed out safely | Off unless `OPENAI_API_KEY` is set as a Worker secret; conflicts are reported, never silently overwritten |
-| **Guardrails** | PII and secret redaction **before storage** (emails, phones, cards, platform tokens, keys), prompt-injection scan, price-sanity and export-control policy checks | Injection flags force human review; redacted text is the only text an LLM can see |
-| **Confidence + human-in-the-loop** | Every extraction is scored: **≥ 0.95** auto-eligible draft, **0.90–0.95** human review, **< 0.90** human review mandatory | Below 0.95 an agent cannot confirm; a human answers the missing-field questions |
-| **Agent identity** | Each agent gets a UID (UUID) owned by a participant, a one-time token (only its hash is stored), and explicit scopes; revoke is immediate | `award:bind` and `settlement:release` are ungrantable; agent award/settlement returns 403 |
-| **Immutable action log** | Append-only hash chain (`entry_hash = SHA256(prev_hash + canonical(entry))`) with the agent UID in every entry; update/delete are blocked by triggers | Tampering breaks chain verification; payloads are stored as hashes only |
-| **Feedback + policy loop** | Human corrections are recorded (redacted), calibration buckets test whether 0.95 is honest, and policies are versioned — never edited in place | Threshold changes are recommendations until a human publishes a new policy version |
-| **API keys + webhooks** | Participant API keys (hash-only) for programmatic reads/writes; signed webhook outbox for events | Keys cannot bind, sign, freeze or approve; webhook delivery is queued, not faked |
-| **Human binding** | The creator reviews quotes and gives the binding acknowledgement; settlement releases only through the human-gated state machine | No agent, key or file can award, bind or release settlement |
+| **Intake + guardrails** | Reads Excel, PDF, screenshots, email and JSON; redacts PII/secrets before storage, flags prompt injection, extracts fields with a confidence score | Drafts only; missing fields are never invented; below 0.95 a human must review |
+| **Optional LLM** | OpenAI `gpt-4o-mini` can assist extraction on redacted text only, strict schema, temperature 0 | Off unless `OPENAI_API_KEY` is a Worker secret; conflicts flagged, never silently overwritten |
+| **Agent identity + log** | Per-agent UID, scoped one-time token (hash stored), append-only hash-chained action log | `award:bind` / `settlement:release` are ungrantable; agent award/settlement returns 403 |
+| **Feedback + policies** | Human corrections recorded (redacted), calibration buckets, versioned policies | Threshold changes are recommendations until a human publishes a new policy version |
+| **Human binding** | Creator reviews quotes and gives the binding acknowledgement; settlement is human-gated | No agent, API key or file can award, bind or release settlement |
 
 Detail: [`docs/AGENT_IDENTITY.md`](docs/AGENT_IDENTITY.md),
 [`docs/INTAKE_GUARDRAILS.md`](docs/INTAKE_GUARDRAILS.md),
@@ -310,15 +305,10 @@ Owner dashboard ──────┘    sessions · blindness in SQL · ledger 
 ## Run it yourself
 
 ```bash
-# Tests — backend, login, owner, security red-team, catalog, receipts,
-# quote types, trust, risk controls, and workspace (162 tests)
-node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs tests/test_receipts.mjs tests/test_quote_types.mjs tests/test_trust.mjs tests/test_risk.mjs tests/test_workspace.mjs
-
-# Python core tests (22 tests)
-python3 -m unittest discover -s tests -p 'test_*.py'
-
-# File-reading quality checks (52 cases)
-node evals/run_evals.mjs
+npm test              # Node suites: backend, login, owner, red-team, catalog,
+                      # receipts, quote types, trust, risk, workspace
+npm run test:python   # Python reference-core tests
+npm run test:evals    # file-reading quality checks (52 cases)
 
 # Deploy buyer/dealer site (Cloudflare account required; docs/DEPLOYMENT.md)
 npx wrangler deploy
@@ -439,9 +429,9 @@ had to be true), **Action** (what was built), and **Result** (proof).
   websites live on free tiers, dropdown login for Buyer 1–3 /
   Dealer A–E plus separate owner login, no manual database setup.
 
-## For AI agents
+## For developers
 
-Short map for an AI agent (or a new engineer) reading this repo:
+Short map for a new engineer (or an AI agent) reading this repo:
 
 - **Start here:** this README, then `docs/PRODUCT.md` (what/why) and
   `docs/ARCHITECTURE.md` (how). Price sources: `docs/DATA_SOURCES.md`.
@@ -457,7 +447,9 @@ Short map for an AI agent (or a new engineer) reading this repo:
   Never edit `src/schema_sql.js` by hand.
 - **Frontends:** `web/index.html` (buyer/dealer, one file, no build)
   and `owner/index.html` (owner dashboard). Both call `/api/*`;
-  identity comes from the login session cookie.
+  identity comes from the login session cookie. Host separation:
+  `SITE=main|owner` — owner endpoints do not exist on the trading
+  site and trading endpoints do not exist on the owner site.
 - **Python core (honest scope):** `src/` also holds a Python/SQL
   reference model (`rfq_desk.py`, `pipeline.py`, CLI) of a subset —
   RFQ/quote/award/settlement/ledger/mark, catalog validation,
@@ -468,9 +460,8 @@ Short map for an AI agent (or a new engineer) reading this repo:
   product surface. `src/app.py` is localhost-only with zero real
   authentication (`X-Org-Id` header stub) — never deploy it or expose
   it on a network.
-- **Run tests (all files, 162 Node tests):** `node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs tests/test_receipts.mjs tests/test_quote_types.mjs tests/test_trust.mjs tests/test_risk.mjs tests/test_workspace.mjs`,
-  then `python3 -m unittest discover -s tests -p 'test_*.py'` and
-  `node evals/run_evals.mjs`. All must pass before shipping.
+- **Run tests:** `npm test`, `npm run test:python` and
+  `npm run test:evals`. All must pass before shipping.
 - **Deploy:** `npx wrangler deploy` (buyer/dealer site,
   `wrangler.jsonc`) and `npx wrangler deploy --config wrangler.owner.jsonc`
   (owner site). Free tier only; never commit secrets — use Worker
@@ -486,12 +477,26 @@ Short map for an AI agent (or a new engineer) reading this repo:
 ## Learn more
 
 - [`docs/PRODUCT.md`](docs/PRODUCT.md) — the product in full
+- [`docs/WORKFLOW.md`](docs/WORKFLOW.md) — request to settled price, step by step
+- [`docs/RESEARCH.md`](docs/RESEARCH.md) — problem evidence and pain → product map
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — how the system is built
-- [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) — every price and its source
+- [`docs/FULLSTACK.md`](docs/FULLSTACK.md) — login, roles and the API contract
 - [`docs/SECURITY.md`](docs/SECURITY.md) — threats, fixes, and open risks
-- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — how the live site is deployed
-- [`docs/OWNER.md`](docs/OWNER.md) — owner dashboard: what it shows and how to deploy the second site
-- [`docs/RISK_CONTROLS.md`](docs/RISK_CONTROLS.md) — price collar, exposure limits, kill switch, four-eyes large awards
+- [`docs/INTAKE_GUARDRAILS.md`](docs/INTAKE_GUARDRAILS.md) — messy files, handled safely
+- [`docs/AGENT_IDENTITY.md`](docs/AGENT_IDENTITY.md) — agent UIDs, immutable log, thresholds
+- [`docs/FEEDBACK_POLICY.md`](docs/FEEDBACK_POLICY.md) — feedback loop and versioned policies
+- [`docs/EVALS.md`](docs/EVALS.md) — intake eval cases, scoring and baseline
+- [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) — every price and its source
+- [`docs/CATALOG.md`](docs/CATALOG.md) — hardware catalog and price methodology
+- [`docs/OWNER.md`](docs/OWNER.md) — owner dashboard and how to deploy the second site
+- [`docs/TRUST.md`](docs/TRUST.md) — documents, dispute freeze, logistics, serials
+- [`docs/RISK_CONTROLS.md`](docs/RISK_CONTROLS.md) — price collar, exposure limits, kill switch, four-eyes
+- [`docs/WORKSPACE.md`](docs/WORKSPACE.md) — watchlists, templates, API keys, webhooks, fleet
+- [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) — hardcoded SQL, indexes, measured latency
+- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — how the live sites are deployed
+- [`docs/RUNBOOK.md`](docs/RUNBOOK.md) — signals, incidents, rollback
+- [`docs/REQUIREMENTS_COVERAGE.md`](docs/REQUIREMENTS_COVERAGE.md) — requirements evidence
+- [`docs/adr/`](docs/adr/) — architecture decisions: blindness, atomic award, settled-only mark
 
 ## License
 

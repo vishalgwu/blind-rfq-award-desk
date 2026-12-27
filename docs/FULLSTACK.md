@@ -60,7 +60,7 @@ Server-side enforcement, regardless of what the client asks for:
   Quotes are **anonymised pre-award** (`label: "Quote 1"`, …; no
   `dealer_id`/`dealer_name`; audit actors anonymised to the label).
   An anonymised quote's `id` is an opaque alias
-  (`quote-anon-<hash>`, deterministic per RFQ), never the real id —
+  (`quote-anon-<hash>`, keyed per RFQ (random DB-stored secret)), never the real id —
   seeded Sample ids encode the dealer. The same alias is used in
   audit/activity entity ids, price-alert notifications/webhooks and
   four-eyes approval views shown to creator/approver/losers, pre-
@@ -258,88 +258,9 @@ Every error is `{error, code}` with a stable machine-readable code.
   `kind='cited'` are real public figures from `docs/DATA_SOURCES.md`
   with source and date on every number, labelled "Real public data".
 
-Tests: `node --test tests/test_worker.mjs` runs the real Worker and the
-real `db/schema.sql` against an in-memory D1-shaped fake (node:sqlite):
-seed → blindness → quote/idempotency → award → second award blocked →
-concurrent awards → settlement → mark `n=1` → reset, plus ledger and
-cancel-refund reconciliation, sell-side award economics, quote expiry,
-participants, filters/pagination, blind activity feed, market history,
-trade confirmation access, schema rerunnability, and intake guardrails
-(phone note, PII/injection email, CSV inventory + duplicates, PDF-text
-quote + price sanity, confirm paths, mocked LLM merge/fallback), agent identity + hash-chain audit, feedback/policy, hardcoded PDF reader, latency/index proofs, deadline/inbox, inspection gate, platform fee, catalog wiring, KYB onboarding. The full Node suite is 155 tests across all
-`tests/test_*.mjs` files (worker, auth, owner, red-team, catalog,
-receipts, quote types, trust, risk, workspace), plus 22 Python
-tests and 52/52 intake evals.
+Tests: `npm test` (Worker suites), `npm run test:python`, `npm run test:evals`.
 
-## One-time free Cloudflare D1 setup
-
-The Worker code and `wrangler.jsonc` are in the repo, but the D1
-database itself must be created once in the dashboard (free, no card).
-Until then `/api/*` returns 503 `db_not_configured` and the static page
-still loads.
-
-1. Go to the Cloudflare dashboard → **Storage & databases** →
-   **D1 SQL Database** → **Create database**.
-2. Name it exactly `blind-rfq-award-desk` and create it on the free plan.
-   Stop if a card is ever requested.
-3. Open the new database and copy its **Database ID** (a UUID; it is an
-   identifier, not a secret).
-4. Put that ID in `wrangler.jsonc`, replacing
-   `REPLACE_WITH_D1_DATABASE_ID`. (Send the ID in chat and it can be
-   committed for you, or edit the file on GitHub directly.)
-5. Load schema + seed: open the database → **Console** tab, paste the
-   full contents of `db/schema.sql`, and execute. It is safe to run
-   twice. (CLI alternative, if Node is installed:
-   `npx wrangler d1 execute blind-rfq-award-desk --remote --file=db/schema.sql`
-   after `npx wrangler login`.)
-6. Redeploy: pushing the `wrangler.jsonc` change triggers a new build
-   automatically; or in **Workers & Pages → blind-rfq-award-desk →
-   Deployments**, retry the latest deployment.
-7. Verify: open `https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev/api/health`
-   — it should return `"ok": true, "db": true` with counts
-   (8 participants, 26 RFQs, 88 quotes, 56 cited observations). Then open
-   the home page, pick Buyer, award Dealer B, refresh — the trade is
-   still there, because it now lives in D1.
-
-## Honest limits
-
-- **Sample accounts, public passwords.** Login/session enforcement is
-  real, but seeded credentials are documented for review. Reset stays
-  operator-only via `ADMIN_TOKEN`. Production needs private
-  credentials, email verification, password reset and/or OIDC, real
-  KYB vendor checks, and per-organization authorization.
-- **No real money movement.** Escrow is a ledger model, not a bank or
-  payment integration; contracts, shipping, inspection and settlement
-  are state transitions, not integrations.
-- **Three sample buyers and five sample dealers** are seeded with
-  login accounts; new participants apply via KYB onboarding
-  (operator-approved), but there is no self-serve sign-up, email
-  verification, or real KYB vendor check behind it yet.
-- **Free-tier ceilings** apply (Workers requests, D1 storage/rows);
-  sample traffic is far below them, production volume is not the claim.
-- The price mark starts empty (`n=0`) and only counts settled Sample
-  trades; it is labelled as such and never mixed with cited real data.
-
-## UI contract (front end, not yet wired)
-
-- **Dealer inbox view**: `GET /api/dealer/inbox` rows → countdown from
-  `time_remaining_seconds`, `can_bid` drives the quote CTA, `own_quote`
-  shows submitted state. Never render rival counts (API sends none).
-- **Create RFQ**: asset-type selector (bare/node/rack) + catalog SKU
-  picker (slugs from `src/catalog.json`) + optional ram/nic/cooling;
-  deadline picker defaulting to +48h. Surface 422 contradiction errors
-  verbatim.
-- **RFQ detail**: deadline countdown + creator-only "extend deadline"
-  (`POST /api/rfqs/:id/deadline`); award modal shows platform fee
-  (1% default) charged to payer before binding ack.
-- **Settlement**: inspection evidence form (serial list, 4 checklist
-  toggles, pass/fail, notes) posts to `/api/trades/:id/inspection`
-  before enabling `inspection_passed`; confirmation view shows
-  `platform_fee` line to parties only.
-- **Onboarding**: apply form (`POST /api/participants/apply`) with
-  pending state; operator queue is API-only for now.
-
-## Notifications outbox (webhook/email hook, not connected)
+## Notifications outbox
 
 `notifications` is a delivery outbox, not just an in-app list. Every
 event (`rfq_published`, `quote_deadline`, `award`) is inserted with
@@ -360,3 +281,5 @@ Award notifications to losing dealers stay generic in every channel —
 no winner identity, quote id, or price ever leaves in a payload.
 `GET /api/notifications` remains own-only and exposes the outbox
 fields so recipients can see delivery state.
+
+Deployment and D1 setup: `docs/DEPLOYMENT.md`. Honest limits: README and `docs/SECURITY.md`.

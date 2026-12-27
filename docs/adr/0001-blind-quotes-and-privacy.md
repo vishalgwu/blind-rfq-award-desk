@@ -4,14 +4,16 @@ Status: accepted. Context: in bilateral GPU trading, a dealer who sees a
 rival's price undercuts by a token amount, and a buyer who reveals exact
 delivery location leaks negotiating power and site details.
 
-Decision: dealers query only their own quote (enforced in the query, not
-the UI); no rank, rival price, or rival identity is ever returned to a
-dealer. Delivery city/street are private columns stripped from every
-non-buyer view; dealers see delivery state only, which is enough to price
-shipping and lead time.
+Decision: only invited dealers see a request at all, and each queries
+only their own quote (enforced in SQL, not the UI). Quotes are
+anonymised to the creator pre-award ("Quote 1", …; opaque aliases, no
+dealer id/name in any payload); only the winner is named after award,
+to the trade parties, and losers learn only their own rank. Delivery
+city/street are creator-only pre-award; bidders see country +
+region/state only, enough to price shipping and lead time. The owner
+dashboard is the one exempt view, to police collusion.
 
 Alternatives: open auction (rejected: invites undercutting and collusion
-signalling); sealed-bid with post-award price disclosure (deferred: useful
-for price discovery, but disclosure policy is a business decision).
-Revisit when: settled-trade volume makes an anonymised post-award
-disclosure safe against re-identification.
+signalling); sealed-bid with post-award price disclosure (deferred:
+disclosure policy is a business decision). Revisit when: settled-trade
+volume makes anonymised disclosure safe against re-identification.

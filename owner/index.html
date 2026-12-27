@@ -8,7 +8,7 @@
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
-    --c-5:#FF500A; --c-6:#FF5E1F; --c-7:#FF7038; --c-8:#BF4C14;
+    --c-7:#FF7038; --c-8:#BF4C14;
     --c-9:#FDFDFC; --c-10:#F9F7F6; --c-11:#262626; --c-12:#737373;
   }
   *{box-sizing:border-box}
@@ -83,16 +83,12 @@
     .shell{flex-direction:column}
     .rail{width:auto;flex:none;flex-direction:row;flex-wrap:wrap;
       align-items:center}
-    .nav{display:flex;flex-wrap:wrap}
     .nav button{width:auto}
-    main{padding:4px 12px 28px}
     .card{padding:20px 16px;border-radius:22px}
   }
 
-  /* Final fit: nav stretches full height to the owner/log-out block,
-     so all 15 sections use the space with no empty gap. Buttons grow
-     evenly on tall screens; on short screens each keeps a 34px floor
-     and the nav scrolls instead of squeezing. */
+  /* Nav fills the rail height; buttons keep a 34px floor and the
+     nav scrolls on short screens. */
   .rail{position:sticky;top:0;height:100vh;height:100dvh;overflow:hidden}
   .nav{flex:1;min-height:0;display:flex;flex-direction:column;gap:2px;
     overflow-y:auto;overflow-x:hidden;padding-right:2px;scrollbar-width:thin}
@@ -110,7 +106,6 @@
     .rail{position:static;height:auto;overflow:visible;padding:14px 12px 8px}
     .nav{display:flex;flex-direction:row;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;width:100%;padding-bottom:6px;-webkit-overflow-scrolling:touch}
     .nav button{flex:0 0 auto;white-space:nowrap}
-    .rail .sp{display:none}
     .who{width:100%}
     main{padding:6px 12px 28px}
     .kpi .n{font-size:22px}
@@ -124,7 +119,7 @@
 <script>
 "use strict";
 const $ = (s, el) => (el || document).querySelector(s);
-// Canonical condition terms; legacy grades A/B/C/D map onto them.
+// Legacy grades A/B/C/D map to canonical condition terms.
 const CONDITION_BY_LEGACY = {A:"NEW", B:"REFURBISHED", C:"USED",
   D:"AS_IS", NEW:"NEW", REFURBISHED:"REFURBISHED", USED:"USED",
   AS_IS:"AS_IS", "AS-IS":"AS_IS"};
@@ -178,10 +173,8 @@ function table(cols, rows, emptyText) {
       `<td>${c[1](r)}</td>`).join("") + "</tr>").join("")}
     </tbody></table></div>`;
 }
-// gen is a session generation: it increments on every login, logout
-// attempt, and identity loss/change. Async work captures it before
-// awaiting and must not render or repopulate the cache afterwards if
-// it changed (e.g. a slow section fetch resolving after logout).
+// gen increments on login/logout/identity change; async work that
+// captured an older gen must not render or repopulate the cache.
 const state = { user: null, section: "overview", cache: {}, error: "",
   gen: 0, loginBusy: false, logoutBusy: false,
   revalidating: false, lastRevalidate: 0 };
@@ -189,19 +182,14 @@ function invalidateSession(message) {
   state.gen++; state.user = null; state.cache = {};
   renderLogin(message || "");
 }
-// Tell other tabs of this origin to revalidate their identity now
-// (storage events fire only in other tabs). Best-effort: private
-// mode may throw, and focus/visibility revalidation still applies.
+// Tell other tabs to revalidate (best-effort; focus also does).
 function pingOtherTabs() {
   try { localStorage.setItem("awarddesk-owner-auth", String(Date.now())); }
   catch { /* ignore */ }
 }
-// Multi-tab/focus revalidation: the session cookie is shared across
-// tabs, so a logout or account switch in another tab must not leave
-// this tab showing owner data. Only runs while logged in here — a
-// login in another tab never resurrects a tab that logged out.
-// A 401 or a different/non-owner identity ends this tab's session;
-// a network/5xx error keeps the current view and retries next focus.
+// The cookie is shared across tabs: revalidate on focus/storage so
+// another tab's logout/switch ends this tab's owner view. Only
+// while logged in here; network errors keep the view and retry.
 async function revalidateIdentity(force) {
   if (!state.user || state.loginBusy || state.logoutBusy ||
       state.revalidating) return;
@@ -288,7 +276,6 @@ function renderLogin(error) {
     ev.preventDefault();
     if (state.loginBusy) return; // double-submit guard
     state.loginBusy = true;
-    // Disable both login buttons while the request is in flight.
     for (const b of [$("#one-click"), $("#login-submit")])
       if (b) b.disabled = true;
     try {
@@ -334,18 +321,14 @@ function renderShell() {
     state.logoutBusy = true;
     const btn = $("#logout");
     if (btn) btn.disabled = true;
-    // Invalidate in-flight section fetches immediately: whatever
-    // resolves from here on must not repopulate cache or view.
+    // Invalidate in-flight section fetches.
     state.gen++;
     try {
       await api("/api/auth/logout", { method: "POST", body: {} });
     } catch (e) {
       if (e.status !== 401) {
-        // Logout did NOT happen: the session cookie is still valid,
-        // so stay logged in and say so — never show the login screen
-        // as if it worked, or a reload would resurrect the session.
-        // (401 means the session is already gone server-side, so
-        // falling through to the login screen cannot resurrect it.)
+        // Logout failed and the cookie is still valid: stay logged
+        // in. (401 means it is already gone server-side.)
         state.logoutBusy = false;
         if (btn) btn.disabled = false;
         alert("Log out failed: " + e.message +
@@ -373,8 +356,6 @@ async function loadSection(id, force) {
   el.innerHTML = `<p class="muted">Loading…</p>`;
   try {
     const data = await api(ENDPOINTS[id]);
-    // Logged out / identity changed while fetching: drop the result
-    // instead of repopulating the cache or the (login) screen.
     if (gen !== state.gen || !state.user) return;
     const html = VIEWS[id](data);
     state.cache[id] = html;
@@ -401,10 +382,8 @@ function wire() {
           { method: "POST", body: {} });
         delete state.cache.people; delete state.cache.overview;
         if (gen !== state.gen) return;
-        // KYB approval returns the new login's temporary password
-        // exactly once. Show it in a one-time panel (DOM only —
-        // never cached, stored, or re-rendered) for the owner to
-        // hand over securely; dismissing reloads People & KYB.
+        // Temporary password is returned once: show it in a
+        // DOM-only panel, never cached or stored.
         const login = r && r.login;
         if (b.dataset.kyb === "approve" && login &&
             (login.temporary_password || login.note)) {
@@ -431,9 +410,7 @@ function wire() {
             const dismiss = $("[data-kyb-dismiss]", panel);
             if (dismiss) dismiss.onclick = () => {
               panel.remove();
-              // Reload only once every one-time panel is dismissed,
-              // so approving a second company cannot wipe the
-              // first company's still-unread temporary password.
+              // Reload only after every one-time panel is dismissed.
               if (gen === state.gen &&
                   !document.querySelector("[data-kyb-dismiss]"))
                 loadSection("people", true);
@@ -576,7 +553,7 @@ const VIEWS = {
       ["Four-eyes pending", num(risk.pending_approvals || 0),
         "large awards awaiting approval", risk.pending_approvals ? 1 : 0],
       ["Trade documents", num(k.trade_documents || 0),
-        "vault hashes (stub)", 0],
+        "vault hashes only", 0],
       ["Active serials", num(k.serials_active || 0),
         "global registry", 0],
       ["Deadlines passed", num(k.rfqs_deadline_passed),
@@ -648,9 +625,7 @@ const VIEWS = {
         d.rfqs);
   },
   quotes(d) {
-    // Owner-only rank: firm, compliant, live quotes on the same
-    // request, cheapest landed total first. Indicative / withdrawn /
-    // non-compliant never rank. Participants never see this table.
+    // Owner-only rank among firm, compliant, live quotes.
     const pool = {};
     for (const q of d.quotes) {
       if (q.quote_type !== "indicative" && q.compliant &&
@@ -750,17 +725,17 @@ const VIEWS = {
     const c = d.counts || {};
     return head("Trust & disputes",
       "Dispute-frozen trades (settlement blocked until you resolve — " +
-      "resolving moves no money), document vault hashes (stub: no file " +
-      "bytes stored; e-sign is an intent audit stub, not a legal " +
+      "resolving moves no money), document vault hashes (no file " +
+      "bytes stored; e-sign records intent only, not a legal " +
       "signature), and the global serial registry.") +
       `<div class="kpis">
         <div class="kpi ${c.trades_dispute_frozen ? "hot" : ""}">
           <div class="n">${num(c.trades_dispute_frozen)}</div>
           <div class="l"><b>Dispute-frozen</b><br>settlement blocked</div></div>
         <div class="kpi"><div class="n">${num(c.trade_documents)}</div>
-          <div class="l"><b>Documents</b><br>vault hashes (stub)</div></div>
+          <div class="l"><b>Documents</b><br>vault hashes only</div></div>
         <div class="kpi"><div class="n">${num(c.esign_stub_signatures)}</div>
-          <div class="l"><b>E-sign stubs</b><br>intent audit only</div></div>
+          <div class="l"><b>E-sign records</b><br>intent audit only</div></div>
         <div class="kpi"><div class="n">${num(c.serials_active)}</div>
           <div class="l"><b>Active serials</b><br>${num(c.serials_released)} released</div></div>
       </div>
@@ -782,7 +757,7 @@ const VIEWS = {
         ["Title", (r) => esc(r.title)],
         ["Hash", (r) => `<code>${esc(String(r.content_hash).slice(0, 12))}…</code>`],
         ["Uploaded by", (r) => esc(r.uploaded_by || "—")],
-        ["E-sign stub", (r) => esc(r.esign_status)],
+        ["E-sign", (r) => esc(r.esign_status)],
         ["Trade", (r) => `<span class="muted">${esc(r.trade_id)}</span>`],
         ["When", (r) => when(r.created_at)]], d.documents,
         "No documents yet.") +

@@ -1,6 +1,6 @@
 # Data sources — what is real, what is Sample
 
-Access date for every source below: **2026-12-26**. Every "real" number in
+Access dates are given per section (**2026-12-26/27**). Every "real" number in
 this project was seen on the fetched page at the URL given. Anything that
 could not be verified on a fetched page is listed under Exclusions and is
 not used.
@@ -122,14 +122,14 @@ on the fetched vendor pages are claimed.
 
 Form-factor rules derived from the same pages: HGX nodes carry 4 or 8
 GPUs depending on generation; NVL72 is a 72-GPU rack-scale system, not a
-node. Per-GPU memory for the HGX B300 module was not verified on a
-fetched vendor page, so the catalog stores it as unknown rather than
-assuming a figure.
+node. Full catalog with per-SKU sources: `src/catalog.json`,
+`docs/CATALOG.md` (unknown fields are `null`, never invented).
 
 ## Sample data (seeded, not real)
 
-Everything in the Buyer/Dealer flow is a seeded scenario, labelled "Sample"
-in the UI:
+The seeded board (26 Sample requests, 88 blind quotes across
+3 buyers and 5 dealers) is labelled "Sample" in the UI. Its anchor
+scenario:
 
 - Buyer "Northwind AI (Sample buyer)", RFQ for 4 × H100 SXM5 8-GPU nodes,
   USED minimum, 12-month warranty floor, max 45-day lead, delivery TX.
@@ -158,9 +158,5 @@ quotes from any real dealer and must not be cited as market data.
 - **Price inclusion/exclusion claims** (what a server price covers):
   seen only on a third-party comparison page, not on the primary source;
   not attributed.
-- One additional published hardware price index (November 2026) was
-  verified during research but is **not reproduced in the shipped files**
-  under this project's naming constraint; the citable sources above are
-  used instead.
 - Search-result snippets were never treated as verified; only fetched
   pages count.

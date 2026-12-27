@@ -7,8 +7,6 @@
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
-  /* Base layout tokens; authoritative color tokens are the owner palette
-     in the final layer at the end of this stylesheet. */
   :root{
     --bg:#F9F7F6; --surface:#FDFDFC; --surface-2:#F9F7F6; --line:rgba(115,115,115,.35); --line-2:rgba(115,115,115,.45);
     --text:#262626; --muted:#737373; --faint:#737373;
@@ -63,7 +61,6 @@
   .account{display:flex;gap:8px;align-items:center}
   .account .avatar{width:30px;height:30px;border-radius:50%;background:var(--accent-soft);
     color:var(--accent);font-weight:700;font-size:13px;display:inline-flex;align-items:center;justify-content:center}
-  .rolesel{width:auto;padding:7px 9px;font-weight:600;font-size:13.5px}
   .content{max-width:1340px;width:100%;margin:0 auto;padding:8px 24px 56px}
   /* ---- type & surfaces ---- */
   h1{font-size:24px;font-weight:700;letter-spacing:-.2px;line-height:1.25;margin:22px 0 6px}
@@ -190,7 +187,7 @@
   pre.preview{background:#262626;color:#F9F7F6;border-radius:var(--radius);padding:14px;
     font-family:var(--mono);font-size:12.5px;white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto}
 
-  /* ---- trading desk (oil/gas/bond precedents, docs/private/TRADING_UI_RESEARCH.md) ---- */
+  /* ---- trading desk ---- */
   .mstrip{display:flex;gap:0;overflow-x:auto;background:#262626;color:#F9F7F6;
     border-bottom:1px solid #262626;font-size:12.5px;white-space:nowrap}
   .mstrip .cell{padding:7px 14px;border-right:1px solid rgba(253,253,252,.09);min-width:max-content}
@@ -245,18 +242,13 @@
     h1{font-size:21px} th,td{padding:8px 6px;font-size:12.5px}
   }
 
-  /* ==================================================================
-     TERMINAL visual system (explicit user request 2026-12-26), recolored
-     to the owner palette in the final layer below. Dense monospace
-     tabular grids, thin borders, square corners, function codes.
-     Data honesty unchanged: no fake ticks, book, or candles; indicative
-     labelled; settled mark suppressed below n=3.
-     ================================================================== */
+  /* Terminal layer: dense grids, square corners, function codes.
+     Indicative data stays labelled; settled mark suppressed below n=3. */
   :root{
     --bg:#262626; --surface:#262626; --surface-2:#262626; --line:#262626; --line-2:#737373;
     --text:#F9F7F6; --muted:#737373; --faint:#737373;
     --accent:#FF4801; --accent-hover:#FF7038; --accent-soft:rgba(255,150,80,.14);
-    
+
     --teal:#FF4801; --good:#FF4801; --good-soft:rgba(255,150,80,.16);
     --warn:#FF7038; --warn-soft:rgba(255,150,80,.16); --bad:#C82800; --bad-soft:rgba(200,40,0,.10);
     --info:#FF4801; --info-soft:rgba(255,150,80,.14);
@@ -381,7 +373,6 @@
   .palette-box input{background:#262626;border-bottom:1px solid var(--c-primary);color:#FDFDFC;text-transform:uppercase}
   .palette-list button{color:#F9F7F6}
   .palette-list button.sel,.palette-list button:hover{background:rgba(255,150,80,.16);color:var(--c-primary)}
-  .palette-list .code{color:var(--c-deep)}
   .statusbar{position:fixed;left:0;right:0;bottom:0;z-index:60;background:#262626;
     border-top:1px solid var(--c-primary);color:var(--muted);font-size:11px;
     display:flex;gap:18px;align-items:center;padding:5px 14px;flex-wrap:wrap}
@@ -399,22 +390,8 @@
     h1{font-size:16px} th,td{padding:6px 5px;font-size:11.5px}
   }
 
-
-  /* ==================================================================
-     OWNER COLOR PALETTE (2026-12-26) — authoritative design tokens.
-     Palette only, plus opacity tints derived from these values.
-     No green/red exceptions: settled/firm use ink+orange, urgent uses
-     deep red-orange #C82800 (in palette).
-       --c-primary #FF4801  --c-light   #FF9650  --c-deep  #C82800
-       --c-o2 #FF5A14  --c-o3 #FF500A  --c-o4 #FF5E1F  --c-o5 #FF7038
-       --c-burnt #BF4C14  --c-bg #FDFDFC  --c-surface #F9F7F6
-       --c-ink #262626  --c-grey #737373
-     Light institutional terminal: off-white workspace, warm surface
-     panels, ink command bar + sidebar chrome, orange accents/headers.
-     Contrast: ink on bg ~15:1; burnt/deep on bg >4.5:1 for text;
-     ink on primary ~4.6:1 (bold labels/buttons); primary itself is
-     fill/large-text only, never small body text on light.
-     ================================================================== */
+  /* Color palette. Primary is fill/large-text only, never small
+     body text on light (contrast); burnt/deep carry small text. */
   :root{
     --c-primary:#FF4801; --c-light:#FF9650; --c-deep:#C82800;
     --c-o2:#FF5A14; --c-o3:#FF500A; --c-o4:#FF5E1F; --c-o5:#FF7038;
@@ -486,7 +463,6 @@
   .b-ind{background:var(--c-surface);color:var(--c-grey);border-color:var(--line-2)}
   .b-settled{background:var(--c-primary);color:var(--c-ink);border-color:var(--c-primary)}
   button.btn,a.btn{background:var(--c-primary);color:var(--c-ink);border:1px solid var(--c-primary)}
-  button.btn:hover,a.btn:hover{background:var(--c-o2)}
   button.btn.secondary,a.btn.secondary{background:var(--c-bg);border-color:var(--line-2);color:var(--c-ink)}
   button.btn.secondary:hover,a.btn.secondary:hover{background:var(--c-surface);border-color:var(--c-primary);color:var(--c-deep)}
   .steps .step{background:var(--c-bg);border-color:var(--line-2);color:var(--c-grey)}
@@ -537,8 +513,7 @@
   .statusbar .ok{color:var(--c-light)} .statusbar .bad{color:var(--c-o5)}
   .statusbar .keys{color:rgba(249,247,246,.6)} .statusbar .keys b{color:var(--c-light)}
 
-
-  /* ===== Nifty-style simple marketplace (owner reference 2026-12-26) ===== */
+  /* ===== Simple marketplace layer ===== */
   :root{--radius:20px;--shadow:0 10px 34px rgba(38,38,38,.08);
     --font:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
   html{font-size:15.5px}
@@ -625,7 +600,7 @@
     th,td{padding:12px 8px;font-size:13px}
   }
 
-  /* ===== Role views: Buyer 1-3 / Dealer A-E / Market look different ===== */
+  /* ===== Role views ===== */
   .role-banner{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;
     border-radius:22px;padding:18px 22px;margin:20px 0 4px;border:1px solid rgba(115,115,115,.20);
     box-shadow:0 8px 28px rgba(38,38,38,.06);background:var(--c-surface)}
@@ -653,7 +628,6 @@
     padding:8px 14px;background:var(--c-surface);color:var(--c-ink);
     font-size:14px;text-transform:none;letter-spacing:0}
   .invite-opt input{accent-color:var(--c-primary);width:16px;height:16px}
-  /* Core loop first on Home: the product in one strip, before metrics */
   .loop-strip{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px;margin:14px 0 4px}
   .loop-strip a.loop-step{flex:1 1 150px;display:flex;align-items:center;gap:10px;
     background:var(--c-bg);border:1px solid rgba(115,115,115,.18);border-radius:18px;
@@ -666,9 +640,7 @@
   .loop-strip .loop-arrow{align-self:center;color:var(--c-primary);font-weight:800;font-size:17px}
   @media (max-width:760px){.loop-strip .loop-arrow{display:none}
     .loop-strip a.loop-step{flex:1 1 42%}}
-  /* Buyer vs Dealer login: two clear doors, sample credentials shown */
   .account{flex-wrap:wrap;justify-content:flex-end}
-  .login-choices{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:16px 0}
   .login-menu-wrap{position:relative;display:inline-block}
   .login-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:60;min-width:230px;
     background:var(--c-surface);border:1px solid rgba(115,115,115,.25);border-radius:16px;
@@ -678,24 +650,8 @@
     padding:10px 12px;border-radius:10px;cursor:pointer;font:inherit;color:var(--c-ink)}
   .login-menu button:hover,.login-menu button:focus{background:var(--c-bg)}
   .login-menu button small{display:block;color:var(--c-grey);font-size:12px}
-  @media (max-width:760px){.login-choices{grid-template-columns:1fr}}
-  .login-choice{border:1px solid rgba(115,115,115,.22);border-radius:22px;
-    padding:20px 22px;background:var(--c-surface);
-    box-shadow:0 8px 28px rgba(38,38,38,.06)}
-  .login-choice.buyer{border-top:8px solid var(--c-primary)}
-  .login-choice.dealer{border-top:8px solid var(--c-o5)}
-  .login-choice h3{margin:0 0 6px;font-size:19px;color:var(--c-ink)}
-  .login-choice p{margin:0 0 12px;color:var(--c-grey);font-size:14.5px}
-  .login-choice .cred{display:block;background:var(--c-bg);
-    border:1px dashed rgba(115,115,115,.35);border-radius:14px;
-    padding:12px 14px;margin:0 0 14px;font-size:14px;color:var(--c-ink);
-    overflow-wrap:anywhere}
-  .login-choice .cred b{color:var(--c-burnt)}
-  .login-choice .btn{width:100%;text-align:center}
-  .sample-more{font-size:13.5px}
-  .sample-more td,.sample-more th{padding:8px}
 
-  /* ===== Final fit layer: 8 new features, simple + mobile ===== */
+  /* ===== Fit layer: simple + mobile ===== */
   .shell{height:calc(100vh - 40px)}
   aside.side{position:sticky;top:20px;height:calc(100vh - 40px);overflow:hidden}
   .side .brand{padding:16px 8px 10px;flex:none}
@@ -711,7 +667,6 @@
   #wsBody{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:18px;align-items:start}
   #wsBody>.card{margin:0}
   #wsBody>.card:first-child{grid-column:1/-1}
-  .trust-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:14px}
   code{overflow-wrap:anywhere}
   .badge{white-space:normal;text-align:center}
   @media(max-width:860px){
@@ -804,17 +759,9 @@
 
 <script>
 "use strict";
-/* ================================================================== */
-/* Blind RFQ Award Desk — full-stack frontend.                         */
-/* All state lives in the backend API + database (same origin).       */
-/* This file holds no seed state and no domain source of truth:       */
-/* compliance, ranking, award atomicity and settlement legality are   */
-/* decided by the server; the UI renders what the API returns.        */
-/* The only embedded data is cited public market reference data       */
-/* (labelled, with sources — see docs/DATA_SOURCES.md).               */
-/* ================================================================== */
-
-/* ---- cited public reference data (verified 2026-12-26) ---- */
+/* Server is the source of truth (compliance, ranking, award,
+   settlement); this file renders API responses. The only embedded
+   data is the cited public reference data below. */
 var REAL_MARKS = [
   {sku:"A100 80GB SXM4 — 8-GPU HGX node", condition:"USED", priceCents:9520000,
    source:"American Compute, Oct 2026 Rack Report (data through Aug 2026)",
@@ -879,21 +826,15 @@ var LEGAL_NEXT = {
 };
 var GPUS = ["A100","H100","H200","B200","B300"];
 
-/* ---- session / identity ----
-   Real login: the server derives who you are from the session cookie.
-   Signed out = public Market (prices only). There is no role switcher:
-   to act as a buyer or dealer you log in as that company. */
+/* Session identity comes from the server cookie; signed out is
+   public Market. No role switcher: log in as the company. */
 var session = {role:"market", actor:"market", user:null};
 var apiOnline = null; /* null=unknown, true, false */
-/* Identity concurrency (audit C2-C5 + switch/init races):
-   - identityReady: top-bar menus stay disabled until the first
-     /api/auth/me resolves, so no click can race the initial banner.
-   - identityBusy: one login/logout/account-switch at a time; BOTH
-     dropdowns (and Log out) stay disabled for its whole duration.
-   - identityGeneration: bumped on every identity change; api()
-     aborts in-flight requests from the old generation and ignores
-     any late response, so private data can never paint after a
-     logout/switch under the new banner. */
+/* identityReady/Busy keep the login dropdowns disabled until the
+   identity resolves and during any switch. identityGeneration
+   bumps on every identity change; api() aborts/ignores responses
+   from an older generation so private data cannot paint after a
+   logout or switch. */
 var identityReady = false;
 var identityBusy = false;
 var identityGeneration = 0;
@@ -953,10 +894,8 @@ function broadcastIdentityChange(){
 }
 function setIdentity(user, opts){
   opts = opts || {};
-  /* C2: an owner (or any non-participant) user is never adopted on
-     this site. participant_id is null for the owner, which used to
-     crash actorLabel()/the avatar and wedge the page. Callers clear
-     the server session and show OWNER_REJECT_MESSAGE. */
+  /* Non-participant (owner) users are never adopted here; callers
+     clear that session and show OWNER_REJECT_MESSAGE. */
   var nextUser = isParticipantUser(user) ? user : null;
   var changed = sessionKey(session.user) !== sessionKey(nextUser);
   if (changed){
@@ -986,9 +925,7 @@ function goMarketHome(){
   else location.hash = "#/market";
   loadMarketStrip(); checkHealth();
 }
-/* Mirror of the owner site rejecting a buyer/dealer account: clear
-   the just-created (or pre-existing) owner session server-side and
-   fall back to public Market; the caller shows the message. */
+/* Clear an owner session on this site; caller shows the message. */
 function clearOwnerSession(){
   return api("/api/auth/logout", {method:"POST", body:{}, authFlow:true})
     .catch(function(){ return null; })
@@ -998,20 +935,16 @@ function clearOwnerSession(){
       return null;
     });
 }
-/* Revalidate the banner against the server session (C4). Used at
-   init, on focus/visibility/storage/pageshow, and before every
-   mutating api() call. A changed identity re-renders under the new
-   banner (setIdentity aborts/ignores old-generation responses);
-   opts.suppressNotice lets internal flows (mutation gate, logout,
-   account switch) report and render themselves. */
+/* Revalidate the banner against the server session: at init, on
+   focus/visibility/storage/pageshow, and before mutations.
+   opts.suppressNotice lets internal flows report themselves. */
 function refreshIdentity(opts){
   opts = opts || {};
   if (identityBusy && !opts.internal)
     return Promise.resolve(session.user);
   if (identityCheckPromise){
-    /* A forced check (mutation gate, storage broadcast, internal
-       flow) must not join a check that started before the other
-       tab's switch reached the server: queue a fresh one after it. */
+    /* A forced check must not join one that may predate another
+       tab's switch: queue a fresh check after it. */
     if (opts.force)
       return identityCheckPromise.then(function(){
         return refreshIdentity(opts);
@@ -1055,11 +988,9 @@ function refreshIdentity(opts){
   }).catch(function(e){
     if (seq !== identityCheckSeq) return session.user;
     if (e && e.status === 401){
-      /* Expired/revoked cookie: public Market, never an error page.
-         session_invalid (a cookie was presented but is dead) is
-         distinguished from plain signed-out at init, so an expired
-         dashboard lands on the market home with an explanation
-         while a first visit keeps the normal market dashboard. */
+      /* Expired cookie: public Market, not an error page.
+         session_invalid at init gets an explanation; a plain
+         signed-out first visit does not. */
       setIdentity(null);
       if (opts.initial){
         identityReady = true; updateLoginMenuState();
@@ -1075,9 +1006,8 @@ function refreshIdentity(opts){
       }
       return null;
     }
-    /* Offline/5xx: identity unknown. Keep the current banner (the
-       server session may still match it); only the initial check
-       resolves to Market so the menus can be used to retry. */
+    /* Offline/5xx: keep the current banner; only the initial
+       check resolves to Market so the menus can retry. */
     if (opts.initial){
       setIdentity(null);
       identityReady = true; updateLoginMenuState();
@@ -1145,16 +1075,11 @@ function updateRoleChrome(){
 function apiError(message, code, offline){
   var err = new Error(message); err.code = code || null; err.offline = !!offline; return err;
 }
-/* A response from a previous identity generation is ignored: the
-   promise never settles, so no .then/.catch downstream can paint
-   private data (or an error) after a logout/switch. The view has
-   already been re-rendered under the new identity. */
+/* Never settles, so stale-generation responses cannot paint
+   private data or errors after a logout/switch. */
 function stalePromise(){ return new Promise(function(){}); }
-/* C4/expired-cookie recovery for a 401 outside the auth flow: ask
-   the server who the cookie belongs to now. Another tab may have
-   switched accounts (adopt that identity and re-render), the
-   session may be expired/revoked (public market home, not an
-   error page), or it may be an owner session (reject, C2). */
+/* 401 recovery: re-ask the server who the cookie belongs to
+   (another tab may have switched, expired, or logged in as owner). */
 function handleUnauthorized(){
   if (unauthorizedRecoveryPromise) return unauthorizedRecoveryPromise;
   var wasLoggedIn = !!session.user;
@@ -1263,9 +1188,8 @@ function api(path, opts){
   opts = opts || {};
   var method = String(opts.method || "GET").toUpperCase();
   if (opts.authFlow || method === "GET") return apiFetch(path, opts);
-  /* C4: before any mutating action, the banner must match the
-     server session. Revalidate first; if another tab switched or
-     signed out, the action is NOT sent under the wrong account. */
+  /* Before a mutation, revalidate so it is never sent under a
+     different account than the banner shows. */
   if (!identityReady)
     return Promise.reject(apiError(
       "Still checking who is logged in \u2014 action was not sent. " +
@@ -1365,10 +1289,13 @@ function toast(msg, isErr){
   toast._h = setTimeout(function(){ t.style.display = "none"; }, 5600);
 }
 function kv(k, v){ return '<div class="kv"><small>' + esc(k) + '</small><b>' + esc(v) + '</b></div>'; }
+function badge(cls, text){
+  return '<span class="badge ' + cls + '">' + esc(text) + '</span>';
+}
 function statusBadge(status){
   var cls = status === "open" ? "b-info" : status === "awarded" ? "b-warn"
     : status === "settled" ? "b-good" : status === "cancelled" ? "b-bad" : "b-info";
-  return '<span class="badge ' + cls + '">' + esc(status || "—") + '</span>';
+  return badge(cls, status || "—");
 }
 function loadingHtml(){ return '<div class="loading">Loading from API…</div>'; }
 function emptyHtml(msg){ return '<div class="empty">' + esc(msg) + '</div>'; }
@@ -1386,9 +1313,7 @@ function newIdempotencyKey(prefix){
 /* ---- field accessors (contract snake_case, tolerant of aliases) ---- */
 function rfqGpu(r){ return pick(r, ["gpu","gpu_model","asset"], "GPU"); }
 function rfqQty(r){ return pick(r, ["quantity","qty"], "—"); }
-/* Canonical condition terms NEW/REFURBISHED/USED/AS_IS; legacy
-   letter grades (A/B/C/D) and lowercase words map onto them so the
-   UI never displays a legacy grade. */
+/* Legacy grades A/B/C/D map to canonical condition terms. */
 var CONDITION_BY_LEGACY = {A:"NEW", B:"REFURBISHED", C:"USED", D:"AS_IS",
   NEW:"NEW", REFURBISHED:"REFURBISHED", USED:"USED", AS_IS:"AS_IS",
   "AS-IS":"AS_IS"};
@@ -1439,13 +1364,11 @@ function auditEvent(a){
 function unwrapRfqs(list){
   return (list || []).map(function(item){
     if (!item || !item.rfq) return item;
-    // Carry the caller's own post-award rank feedback into list rows.
     if (item.my_result) item.rfq.my_result = item.my_result;
     return item.rfq;
   }).filter(Boolean);
 }
-/* Own rank feedback (post-award only, from the API): rank, never a
-   rival price or identity. */
+/* Own post-award rank only: never a rival price or identity. */
 function myResultText(r){
   if (!r) return "";
   if (r.outcome === "won")
@@ -1465,19 +1388,17 @@ function myResultChip(r){
     : r.compliant && r.rank ? "Rank " + r.rank +
         (r.rank === 2 ? " · cover" : "")
     : "Unranked";
-  return '<div><span class="badge ' + cls + '">' + esc(text) + '</span></div>';
+  return '<div>' + badge(cls, text) + '</div>';
 }
 function myResultCard(r){
   if (!r) return "";
   var cls = r.outcome === "won" ? "b-good" : r.rank ? "b-warn" : "b-bad";
   var head = r.outcome === "won" ? "You won this award"
     : "Award result — your rank";
-  var totalNote = "";
   return '<div class="card"><h3 style="margin-top:0">' + esc(head) +
     ' <span class="badge ' + cls + '">' +
     esc(r.outcome === "won" ? "Won" : "Not awarded") + '</span></h3>' +
     '<p class="lead" style="margin:0">' + esc(myResultText(r)) + '</p>' +
-    totalNote +
     '<p class="muted">Rank only, by landed cost: rival prices, ' +
     'identities and the winning bid stay hidden.</p></div>';
 }
@@ -1487,8 +1408,7 @@ function markOf(market){
   if (!m && !sm) return {mark_cents:null, n:0, confidence:"no data", lanes:[], sampleLanes:[]};
   m = m || {mark_cents:null, n:0, confidence:"no data", lanes:[]};
   var lanes = m.lanes || [], sampleLanes = (sm && sm.lanes) || [];
-  // Headline = first published real lane, else first sample lane
-  // (labelled Sample); never a cross-lane number.
+  // Headline is one lane only, never a cross-lane number.
   var pub = lanes.filter(function(l){ return l.mark_cents; })[0] ||
     sampleLanes.filter(function(l){ return l.mark_cents; })[0] || null;
   return {
@@ -1501,7 +1421,6 @@ function markOf(market){
     suppressed: !!(m.suppressed || (sm && sm.suppressed))
   };
 }
-
 
 /* ---- trading-desk helpers ---- */
 function fmtClock(d){ return d.toISOString().slice(11,19) + " UTC"; }
@@ -1517,8 +1436,8 @@ function countdownText(r){
 function quoteTypeBadge(q){
   var v = (q.version && q.version > 1) ? ' <span class="badge">v' + esc(q.version) + '</span>' : "";
   if (q.quote_type === "indicative" || q.indicative)
-    return '<span class="badge b-ind">Indicative — not awardable</span>' + v;
-  return '<span class="badge b-firm">Firm</span>' + v;
+    return badge("b-ind", "Indicative — not awardable") + v;
+  return badge("b-firm", "Firm") + v;
 }
 function quoteRank(q){
   if (q.awardable) return 0;
@@ -1528,9 +1447,9 @@ function quoteRank(q){
   return 2;
 }
 function laneBadge(lane){
-  if (lane === "firm") return '<span class="badge b-firm">Firm</span>';
-  if (lane === "settled") return '<span class="badge b-settled">Settled</span>';
-  return '<span class="badge b-ind">Indicative \u2014 cited reference</span>';
+  if (lane === "firm") return badge("b-firm", "Firm");
+  if (lane === "settled") return badge("b-settled", "Settled");
+  return badge("b-ind", "Indicative \u2014 cited reference");
 }
 function loadMarketStrip(){
   var el = document.getElementById("marketStrip");
@@ -1614,9 +1533,7 @@ function tapeTable(events){
     '<th>Event</th><th>RFQ</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
 }
 
-/* ================================================================== */
-/* Views                                                               */
-/* ================================================================== */
+/* Views */
 var viewEl = null;
 function setView(html){ viewEl.innerHTML = html; window.scrollTo(0, 0); }
 
@@ -1786,7 +1703,7 @@ function hardwareCard(){
 }
 function sideBadge(side){
   var sell = String(side || "buy").toLowerCase() === "sell";
-  return '<span class="badge ' + (sell ? "b-warn" : "b-info") + '">' + (sell ? "Sell" : "Buy") + '</span>';
+  return badge(sell ? "b-warn" : "b-info", sell ? "Sell" : "Buy");
 }
 function rfqTable(rfqs){
   var rows = rfqs.map(function(r){
@@ -2017,8 +1934,7 @@ function rfqDetailView(id){
       return a.rfq_id === id; });
     renderRfqDetail(id, res[0] || {}, approvals);
   }).catch(function(err){
-    // A designated approver may not see the RFQ itself (blindness);
-    // they still get their approval card.
+    // An approver may not see the RFQ itself, only the approval card.
     return api("/api/award-approvals").then(function(res){
       var approvals = (res.approvals || []).filter(function(a){
         return a.rfq_id === id; });
@@ -2224,17 +2140,16 @@ function tradeCard(trade){
     trustCard(trade) +
     '</div>';
 }
-/* Document vault stub + logistics/insurance + dispute freeze.
-   Parties only (server-enforced). No file bytes are stored; e-sign
-   records an intent acknowledgement hash and is not a legal signature. */
+/* Documents/logistics/insurance, parties only. No file bytes are
+   stored; e-sign records intent, not a legal signature. */
 function trustCard(trade){
   if (!trade || ["settled","cancelled"].indexOf(trade.status) !== -1 &&
       !trade.dispute_frozen) return "";
   var lg = trade.logistics || {}, ins = trade.insurance || {};
   return '<hr><h4 style="margin:8px 0">Documents, logistics &amp; insurance</h4>' +
-    '<p class="muted">Document vault stub: metadata + SHA-256 hash only, ' +
-    'parties only; no file bytes are stored here. E-sign is an audit stub ' +
-    'recording intent — not a legal signature. Insurance is ' +
+    '<p class="muted">Documents: metadata + SHA-256 hash only, ' +
+    'parties only; no file bytes are stored here. E-sign records ' +
+    'intent only — not a legal signature. Insurance is ' +
     'party-recorded and not verified with any insurer.</p>' +
     '<div id="trustDocs"><p class="muted">Loading documents…</p></div>' +
     '<div id="trustSerials"></div>' +
@@ -2288,21 +2203,21 @@ function bindTrustEvents(id, trade){
               esc(doc.esign_status) +
               (doc.doc_type === "contract"
                 ? ' <button class="btn secondary small" type="button" ' +
-                  'data-sign="' + esc(doc.id) + '">E-sign stub (intent)</button>'
+                  'data-sign="' + esc(doc.id) + '">Record e-sign intent</button>'
                 : '') + '</li>';
           }).join("") + '</ul>'
         : emptyHtml("No documents in the vault yet.");
       Array.prototype.forEach.call(el.querySelectorAll("[data-sign]"),
         function(btn){
           btn.addEventListener("click", function(){
-            if (!window.confirm("Record an e-sign audit stub? This " +
+            if (!window.confirm("Record e-sign intent? This " +
                 "records intent only and is not a legal signature."))
               return;
             btn.disabled = true;
             api(base + "/documents/" +
                 encodeURIComponent(btn.getAttribute("data-sign")) + "/sign",
                 {method:"POST", body:{intent_ack:true}})
-              .then(function(){ toast("E-sign stub recorded."); return loadDocs(); })
+              .then(function(){ toast("E-sign intent recorded."); return loadDocs(); })
               .catch(function(err){ btn.disabled = false; toast(err.message, true); });
           });
         });
@@ -2505,7 +2420,6 @@ function bindDetailEvents(id, rfq, quotes, trade){
         {method:"POST", body:quoteBody});
     };
     submitQuote().catch(function(err){
-      // Fat-finger guard: confirm the flagged price explicitly.
       if (err.code === "price_collar_confirmation_required" &&
           window.confirm(err.message + "\n\nSubmit at this price anyway?")) {
         quoteBody.price_collar_ack = true;
@@ -2607,8 +2521,6 @@ function openAwardModal(rfqId, rfq, quote){
         }).catch(function(e2){ toast(e2.message, true); });
         return;
       }
-      // four_eyes_approval_required / exposure_limit_exceeded /
-      // trading_halted: message already explains the next step.
       toast(err.message, true);
       if (err.code === "four_eyes_approval_required") {
         closeAwardModal();
@@ -2764,7 +2676,7 @@ function rentalCard(){
     '<th>Basis</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
 }
 
-/* ---------- Research: problem -> live evidence -> product ---------- */
+/* ---------- Research ---------- */
 var RESEARCH_FACTS = [
   {k:"$107.6B", label:"NVIDIA Data Center revenue, quarter ended 2026-10-25",
    note:"One vendor, one quarter. The installed base being financed, refreshed and resold is now measured in hundreds of billions.",
@@ -2978,7 +2890,6 @@ function activityView(){
   }).catch(function(){ return auditView(); });
 }
 
-
 /* ---------- Login ---------- */
 var SAMPLE_ACCOUNTS = [
   ["Buyer 1 · Northwind AI", "buyer1@northwind.example", "Buyer1-Sample-2026!"],
@@ -2991,11 +2902,9 @@ var SAMPLE_ACCOUNTS = [
   ["Dealer E", "dealere@dealer-e.example", "DealerE-Sample-2026!"]
 ];
 
-/* Top-bar login dropdowns ONLY: "Log in as Buyer" -> Buyer 1/2/3,
-   "Log in as Dealer" -> Dealer A/B/C/D/E. No account list on the
-   homepage. Clicking an option never switches directly: it logs the
-   current portal out first, then opens that account's login page
-   (sample email/password prefilled) for the user to click Log in. */
+/* Top-bar dropdowns are the only login entry. Choosing an account
+   logs out first, then opens its login page with the sample
+   email/password prefilled for the user to click Log in. */
 function buildLoginMenus(){
   function items(accts, offset){
     return accts.map(function(acct, i){
@@ -3036,13 +2945,9 @@ function bindSampleLoginButtons(){
       });
     });
 }
-/* Logout-first account selection. Both top-bar dropdowns (and Log
-   out) are disabled for the whole switch, so a second selection
-   cannot race the first; they are always re-enabled afterwards, so
-   Buyer 1/2/3 and Dealer A-E can be cycled unlimited times. The
-   banner is revalidated against the server first (another tab may
-   have switched), and a failed logout aborts the switch with the
-   current identity intact (C5) instead of pretending to sign out. */
+/* Logout-first switch: dropdowns stay disabled throughout, the
+   banner is revalidated first, and a failed logout aborts the
+   switch with the current identity intact. */
 function selectLoginAccount(idx, btn){
   var acct = SAMPLE_ACCOUNTS[idx];
   if (!acct || identityBusy || !identityReady) return Promise.resolve();
@@ -3147,9 +3052,7 @@ function loginView(mode){
       password: document.getElementById("loginPassword").value
     }}).then(function(d){
       if (!isParticipantUser(d && d.user)){
-        /* C2: owner credentials on the main site. Clear the owner
-           session server-side and stay on this login page with a
-           clear message (mirror of the owner site's rejection). */
+        /* Owner credentials here: clear that session, stay put. */
         return clearOwnerSession().then(function(){
           setIdentityBusy(false);
           btn.disabled = false;
@@ -3177,9 +3080,8 @@ function logout(){
   setIdentityBusy(true);
   var beforeKey = sessionKey(session.user);
   var finish = function(){ setIdentityBusy(false); };
-  /* Banner must match the server session before signing out: if
-     another tab already switched, do not log that account out
-     under this tab's stale banner. */
+  /* Revalidate first so a stale banner cannot log out an account
+     another tab switched to. */
   return refreshIdentity(
       {force:true, internal:true, suppressNotice:true})
     .then(function(){
@@ -3200,7 +3102,6 @@ function logout(){
       return api("/api/auth/logout",
           {method:"POST", body:{}, authFlow:true})
         .then(function(){
-          /* Success is only claimed once the server confirms. */
           setIdentity(null, {broadcast:true});
           finish();
           toast("Logged out — Market prices are public.");
@@ -3225,10 +3126,8 @@ function logout(){
                 return null;
               });
           }
-          /* C5: no success toast and no local clear on failure --
-             the cookie may still be valid, so clearing the banner
-             would only resurrect on the next revalidation. Keep
-             the identity that matches the server and offer retry. */
+          /* On failure keep the identity: the cookie may still be
+             valid, so clearing the banner would resurrect it. */
           finish();
           toast("Log out failed \u2014 you are still logged in as " +
             actorLabel() + ". Check your connection and try " +
@@ -3237,7 +3136,6 @@ function logout(){
         });
     });
 }
-
 
 /* ---------- Workspace: watchlists, templates, keys, webhooks, fleet ---------- */
 function workspaceView(){
@@ -3448,9 +3346,7 @@ function workspaceView(){
 
 /* ---------- Settings ---------- */
 function settingsView(){
-  /* Change password: real (non-Sample) company logins only — e.g.
-     rotating the temporary password issued at KYB approval. Sample
-     accounts keep their public prefilled demo passwords (the server
+  /* Sample accounts keep their public prefilled passwords (server
      locks them), so they get a note instead of a form. */
   var passwordCard = !session.user ? "" :
     session.user.sample_account
@@ -3534,8 +3430,7 @@ function settingsView(){
       return;
     }
     btn.disabled = true; status.textContent = "";
-    /* Not authFlow: api() revalidates the session identity before
-       this mutation, so it can never run under another account. */
+    /* Not authFlow, so api() revalidates identity first. */
     api("/api/auth/change-password", {method:"POST", body:{
       current_password: current.value, new_password: next.value
     }}).then(function(){
@@ -3567,13 +3462,10 @@ function settingsView(){
   return Promise.resolve();
 }
 
-
-/* ---------- Intake: messy multi-format acceptance ---------- */
-/* Phone notes, email, CSV/Excel, PDF and screenshots arrive as text   */
-/* extracted in the browser, shown verbatim and editable, then sent   */
-/* to POST /api/intake. The server extracts structured fields and     */
-/* runs guardrails (PII redaction, injection flags, price sanity,     */
-/* schema validation). Nothing is created until a human confirms.     */
+/* ---------- Intake ---------- */
+/* Text is extracted in the browser, shown editable, then sent to
+   POST /api/intake for server guardrails. Nothing is created
+   until a human confirms. */
 var intakeQueue = [];       /* local files awaiting submit */
 var intakeReview = null;    /* last intake response being reviewed */
 var intakeSeq = 0;
@@ -3617,7 +3509,7 @@ function intakeStatusBadge(status){
   var cls = /confirm|created|accepted|complete/.test(s) ? "b-good"
     : /reject|error|fail|blocked/.test(s) ? "b-bad"
     : /review|pending|draft|needs/.test(s) ? "b-warn" : "b-info";
-  return '<span class="badge ' + cls + '">' + esc(status || "draft") + '</span>';
+  return badge(cls, status || "draft");
 }
 function confChip(conf, field){
   var v = null;
@@ -4093,11 +3985,10 @@ function openIntakeReview(id){
   }).catch(function(err){ toast(err.message, true); });
 }
 function intakeDetailView(id){
-  /* Deep link: render intake shell, then load this intake into review. */
   return intakeView().then(function(){ return openIntakeReview(id); });
 }
 
-/* ---- client-side text extraction (never faked) ---- */
+/* ---- client-side text extraction ---- */
 function extractFileText(item){
   var file = item.file;
   var ext = String(file.name).split(".").pop().toLowerCase();
@@ -4199,7 +4090,7 @@ function extractImageText(item){
       "Tesseract.js loads from a CDN and needs network access. Paste the screenshot text manually below."};
   });
 }
-/* Minimal XLSX reader: unzip (central directory) + sheet XML -> TSV. */
+/* XLSX reader: unzip + sheet XML to TSV. */
 function extractXlsxText(item){
   return item.file.arrayBuffer().then(function(buf){
     return unzipEntries(buf).then(function(entries){
@@ -4288,10 +4179,7 @@ function unzipEntries(buf){
   return Promise.all(jobs).then(function(){ return entries; });
 }
 
-
-/* ================================================================== */
-/* Router + chrome                                                     */
-/* ================================================================== */
+/* Router + chrome */
 function currentRoute(){
   var hash = location.hash.replace(/^#/, "") || "/dashboard";
   var parts = hash.split("/").filter(Boolean);
@@ -4316,8 +4204,7 @@ var CRUMBS = {dashboard:["Trading Desk"], rfqs:["Trading","RFQ Blotter"], "rfq-n
   workspace:["Workspace","Watchlists & fleet"], settings:["Workspace","Settings"], login:["Account","Log in"]};
 function renderRoute(){
   if (!identityReady){
-    /* Init race: never paint a route (private or login) under a
-       guessed banner; init renders once identity resolves. */
+    /* Never paint a route under a guessed banner. */
     if (viewEl) viewEl.innerHTML = loadingHtml();
     return Promise.resolve();
   }
@@ -4356,7 +4243,7 @@ function renderRoute(){
   return dashboardView();
 }
 
-/* ---- Bloomberg-style command line, status bar, function shortcuts ---- */
+/* ---- Command line, status bar, function shortcuts ---- */
 var ROUTE_CODES = {dashboard:"DESK", rfqs:"RFQ", "rfq-new":"NEW", "rfq-detail":"RFQ",
   intake:"INTK", "intake-detail":"INTK", market:"MKT", research:"RSCH",
   activity:"TAPE", workspace:"WS", participants:"KYB", settings:"SET"};
@@ -4433,10 +4320,8 @@ function init(){
     if (!identityReady) return;
     renderRoute(); loadMarketStrip();
   });
-  /* C4 multi-tab desync: another tab may log in/out/switch the
-     shared cookie. Revalidate the banner when this tab regains
-     focus/visibility, is restored from bfcache, or hears the
-     identity-change broadcast from another tab. */
+  /* Another tab may change the shared cookie: revalidate on
+     focus/visibility, bfcache restore, and identity broadcast. */
   window.addEventListener("focus", function(){
     refreshIdentity({});
   });

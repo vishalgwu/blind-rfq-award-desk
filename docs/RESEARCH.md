@@ -73,14 +73,4 @@ counterparty's price. A quote is an opinion; a settled trade is a receipt.
 | Identity/inventory leakage | Dealers see delivery state only pre-award, never rival prices; verified participants | docs/SECURITY.md |
 | Agents acting without accountability | Agent UID + scoped token, immutable hash-chained action log, 95/90 confidence threshold routing to human review, agents can never bind | docs/AGENT_IDENTITY.md |
 
-## Data honesty rules
-
-- Cited public values carry source + date and lane (appraisal / ask /
-  rental list). They are context, never executed-trade evidence.
-- Sample trades are labelled Sample and never mixed with real data.
-- No per-GPU price is derived by dividing a node price; no single
-  "current" price is claimed where sources disagree — ranges are shown.
-- The settled mark publishes n and confidence with the value, and
-  suppresses the value below n=3.
-- Honest limits: no real KYB vendor, payments/escrow banking, contracts
-  or shipping integration; escrow is a ledger model. See README.
+Data-honesty rules: `docs/PRODUCT.md`. Sources and exclusions: `docs/DATA_SOURCES.md`.

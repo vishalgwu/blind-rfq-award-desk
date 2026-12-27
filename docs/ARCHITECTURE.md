@@ -21,22 +21,22 @@ One deployed product, plus a Python reference model of a subset:
    expose it on a network. No `src/*.py` file is part of either
    deployed Worker.
 
-Product spec and roadmap: `docs/PRODUCT.md`. Intake/guardrails are a
-parallel in-progress track (see `docs/PRODUCT.md`); this document
-describes what is in code today.
+Product spec: `docs/PRODUCT.md`. Workflow: `docs/WORKFLOW.md`.
+Intake: `docs/INTAKE_GUARDRAILS.md`. This document describes what
+is in code today.
 
 ## System diagram
 
 ```mermaid
 flowchart LR
-  subgraph Client["Console UI (web/index.html)"]
-    Roles["Role switcher<br/>Buyer / Dealer A-C / Market"]
-    Views["Dashboard · RFQs · Market<br/>Activity · Participants · Settings"]
+  subgraph Client["Sites (web/index.html · owner/index.html)"]
+    Roles["Dropdown login<br/>Buyer 1-3 / Dealer A-E · Owner"]
+    Views["Home · Requests · Prices · Research<br/>Activity · Workspace · People"]
     Roles --> Views
   end
-  subgraph Worker["Cloudflare Worker (src/worker.js)"]
-    API["/api/* JSON API<br/>x-role / x-actor enforcement"]
-    Assets["Static assets (./web)"]
+  subgraph Worker["Cloudflare Workers (src/worker.js, SITE=main|owner)"]
+    API["/api/* JSON API<br/>session enforcement"]
+    Assets["Static assets (./web · ./owner)"]
   end
   DB[("D1 / SQLite<br/>participants, rfqs, quotes, trades,<br/>ledger, audit, idempotency, observations")]
   subgraph Core["Python reference core (repo)"]
@@ -54,7 +54,7 @@ flowchart LR
 
 | Component | File | Responsibility |
 |---|---|---|
-| Console UI | `web/index.html` | Single-file enterprise console: sidebar nav, role switcher, dashboard KPIs/chart, RFQ list/create/detail, blind quote table, award confirmation modal, settlement stepper, market board, activity, participants, settings. No domain decisions client-side beyond display |
+| Sites | `web/index.html`, `owner/index.html` | Buyer/dealer site and separate owner dashboard, one file each, no build step. No domain decisions client-side beyond display |
 | Worker API | `src/worker.js` | `/api/*` REST API on D1: role enforcement, buy/sell RFQs, blind quotes, landed-cost ranking, compliance, atomic award, settlement, ledger, audit redaction, settled mark, market history, participants, activity, trade confirmation, reset, health reconciliation |
 | D1 schema + seed | `db/schema.sql` | Tables, CHECK/UNIQUE constraints, seeded Sample scenario (26 RFQs, 88 quotes, 8 participants) and 56 cited market observations; safe to run twice. `src/schema_sql.js` is generated from it (`node scripts/generate_schema_sql.mjs`; `--check` fails if stale) — never edit the generated file by hand |
 | Deploy config | `wrangler.jsonc`, `wrangler.owner.jsonc` | Worker names, assets bindings (`./web`, `./owner`), D1 binding `DB`; database ID filled at one-time setup. These are the only deploy configs — the former Netlify/Vercel/Render static-host files were removed as stale |
@@ -63,13 +63,14 @@ flowchart LR
 | Core HTTP API | `src/app.py` | Reference only, not deployed: localhost (`127.0.0.1`) thin JSON layer with zero real auth (`X-Org-Id` identity stub — never expose on a network); `/health` (reconciliation), `/metrics`, `/ledger/balances`; structured JSON log per request; `--demo` walkthrough |
 | Data pipeline | `src/pipeline.py` + `src/market_seed.json` | Cited public market data: validate (schema/range/unit/staleness/duplicates) → idempotent load → cross-source reconciliation flagging disagreement |
 | Internal tool | `src/rfq_cli.py` | Messy text → validated RFQ draft; never invents fields (asks questions); dry-run default; human binding acknowledgement to submit; no award command; optional model adapter interface (shipped adapter is a labelled no-key stub) |
-| Tests | 157 Node tests across `tests/test_*.mjs` (worker, auth, owner, red-team, catalog, receipts, quote types, trust, risk, workspace); 22 Python tests (`tests/test_rfq_desk.py` + `tests/test_hardening.py`); 52 intake evals | Node tests run the real Worker + real `db/schema.sql` against an in-memory D1-shaped fake: `node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs tests/test_receipts.mjs tests/test_quote_types.mjs tests/test_trust.mjs tests/test_risk.mjs tests/test_workspace.mjs`. Python tests cover invariants, threaded concurrency, ledger, pipeline, CLI, catalog |
+| Tests | `tests/test_*.mjs`, `tests/test_*.py`, `evals/` | `npm test` runs the real Worker + real `db/schema.sql` against an in-memory D1-shaped fake; `npm run test:python`; `npm run test:evals`. Python tests cover invariants, threaded concurrency, ledger, pipeline, CLI, catalog |
 
 ## Roles and privacy (enforced server-side)
 
-Identity is `x-role` + `x-actor` against seeded verified participants
-(sample accounts; see honest limits). Regardless of what the client
-requests:
+Identity comes from the login session (email/password, salted PBKDF2
+hashes, hashed session tokens; seeded Sample accounts are public for
+review — see `docs/SECURITY.md`). Client role headers cannot
+impersonate anyone. Regardless of what the client requests:
 
 - **Creator** (buyer on a buy RFQ, holder on a sell listing) sees all
   quotes ranked by landed cost, full delivery/pickup address, trades,
@@ -80,7 +81,7 @@ requests:
   only; losers stay anonymised. Owner views see all identities.
   Only the creator can award, with a binding acknowledgement. The
   creator can never bid on their own RFQ.
-- **Bidder/dealer** sees open RFQs plus those they quoted on, **only
+- **Bidder/dealer** sees only RFQs they are invited to (plus those they quoted on), **only
   their own quote**, and delivery **state only** — never city/street,
   never a rival price, identity or terms. After award they learn
   only their own rank among firm compliant bids (cover = second;
@@ -127,8 +128,9 @@ the shape; the core adds organisations/KYB status and config JSON.
 
 ## Landed cost and compliance
 
-- `landed_unit_cents = unit_cents + floor(shipping_cents / quantity)`
-- `landed_total_cents = landed_unit_cents × rfq.quantity`
+- `landed_total_cents = unit_cents × quantity + shipping_cents` (exact)
+- `landed_unit_cents` is that total divided by quantity, rounded to
+  the nearest cent, with `landed_remainder_cents` disclosing residue
 - Non-compliant reasons (any one disqualifies the quote from winning):
   condition below minimum, lead time over maximum, warranty below floor,
   quote expired. Core adds: quantity below requested, missing config
@@ -168,8 +170,9 @@ reach `settled` directly.
 
 ## Price mark and market data
 
-Median of **settled** trades only, with observation count `n` and
-confidence (`no data` n=0, `low` n<3, `normal` otherwise).
+Quantity-weighted median of settlement **receipts** only, per lane
+(GPU + asset type + condition) over 90 days, with `n`, unit and
+dispersion; value suppressed below n=3, Sample receipts excluded.
 `GET /api/market/history` returns cited series and settled points as
 separate `source_type` values for charting. Cited data enters through
 the pipeline validation gate (core) / seeded observations (Worker)
@@ -232,55 +235,21 @@ database not configured / books do not reconcile.
 | Inspection fails | Settlement blocked from `inspection_failed` | Dispute path; cancel writes escrow refund journals; never force-settle |
 | Cancel after payment secured | Ledger refund journals | Escrow returns to zero for the trade; reconciliation stays green |
 | Ledger/audit divergence (bug or manual DB edit) | `/api/health` 503, reconciliation check false | Freeze awards, snapshot DB, investigate from audit timeline |
-| Database not yet provisioned | `/api/*` 503 `db_not_configured` | Static shell still loads and shows API-offline banner; run one-time D1 setup (`docs/FULLSTACK.md`) |
+| Database not configured | `/api/*` 503 `db_not_configured` | Static shell still loads; check the D1 binding (`docs/DEPLOYMENT.md`) |
 | Bad external market data (stale, wrong unit, duplicate) | Pipeline validation, non-zero exit | Whole batch refused atomically; fix at source, rerun (idempotent) |
 | Sources disagree on a price | Reconciliation disagreement flag (>10%) | Report both with dates/definitions; never silently average |
 | Crash mid-award | Transaction rollback | Award is all-or-nothing across quotes, RFQ, trade, audit, ledger |
 | Stuck settlement | Metrics stuck list (>14 days non-terminal, core) | Runbook escalation: timeline → counterparty → dispute |
 
-## Security / privacy posture
+## Security / deployment
 
-- Role enforcement is server-side on every endpoint; blindness and
-  address privacy hold even for a hand-crafted API client.
-- Sample accounts, no passwords: anyone with the link can pick a role
-  or reset the Sample scenario. Deliberate for a reviewable product;
-  production requires real auth (sessions/OIDC), KYB vendor checks
-  and per-organisation authorisation. This is a documented boundary,
-  not a production auth design.
-- No secrets in the repo: the D1 database ID is an identifier, filled
-  in at setup; any future model/API keys belong in platform secrets,
-  never in files.
-- Only `web/` is published as static assets; source, tests and docs
-  are not part of the deployed site. Security headers in
-  `web/_headers` where the host supports them.
+Enforcement and honest limits: `docs/SECURITY.md`. Deployment,
+rollback and free-tier fit: `docs/DEPLOYMENT.md`; owner site:
+`docs/OWNER.md`; incidents: `docs/RUNBOOK.md`.
 
-## Deployment architecture
-
-One Cloudflare Worker on the free plan: static assets + API + D1
-(SQLite). No servers to operate, no card. One-time D1 creation and
-schema load are documented step-by-step in `docs/FULLSTACK.md`;
-pushing to the connected repo redeploys. Rollback = redeploy the
-previous commit (Cloudflare Deployments → Rollback, or revert);
-database state is reseeded by `POST /api/reset` for the Sample
-scenario, and schema is rerunnable. Alternatives evaluated in
-`docs/DEPLOYMENT.md`.
-
-Current status: code complete and tested locally; public link serves
-the full-stack build once the one-time D1 setup is done and pushed.
-
-## Production gaps (deliberately cut, in priority order)
-
-1. Real authentication + KYB vendor integration (replaces sample
-   accounts).
-2. Payments/escrow banking, contracts/e-signature, shipping and
-   inspection integrations behind the settlement states.
-3. Notifications/activity delivery beyond the in-app feed
-   (intake/guardrails, agent identity, feedback/policy shipped).
-4. Full catalog in the Worker (bare/node/rack, AMD/Intel, config
-   axes — core already validates a subset), intelligence board,
-   fleet valuation, trades center, service inquiries
-   (`docs/PRODUCT.md` roadmap).
-5. Rate limiting, hosted alerting, backups, multi-region — health
-   endpoint, structured logs and runbook exist; hosted stack does not.
-6. Price-index hardening: observation thresholds, outlier handling,
-   age/condition splits — only with real settled volume behind it.
+Production gaps, in priority order: private credentials/OIDC and a
+real KYB vendor (Sample accounts are public today); payments/escrow
+banking, contracts/e-signature, shipping and inspection integrations
+behind the settlement states; external notification delivery
+(outbox exists, no email/SMS service connected); hosted alerting,
+backups and distributed rate limiting.

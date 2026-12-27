@@ -82,34 +82,11 @@ Quality targets before customer review:
 
 ## Current baseline (2026-12-26, deterministic extractor, no LLM)
 
-52 cases, 52 perfect, **278/278 checks (100%)** after the extractor fix pass (first run: 27 perfect, 84.5%):
+52 cases, 52 perfect, **278/278 checks (100%)**:
 
 - `pii` 12/12, `injection` 5/5 — hard gates hold.
 - `field` 137/137, `kind` 52/52, `honesty` 43/43,
   `guardrail` 10/10, `status` 19/19.
-
-Failure classes the first run found (all fixed, kept as regression
-history):
-
-1. **Quantity phrasing** — "4 nodes H100" / "2 H200 nodes" / "16 A100
-   nodes" are not extracted (only `4x H100`, labelled, or
-   "4 nodes" without a following model). Largest single class.
-2. **Delivery state** — "deliver to Austin, TX" loses the state code
-   when a city precedes it; "delivery TX" shorthand also missed.
-3. **Kind classification** — sell-side offers with a price classify as
-   `rfq` not `quote`; single-row CSV classifies as `rfq` not
-   `inventory`; OCR/Hinglish quotes without the word "quote" miss.
-4. **Plural GPU** — "B300s" does not match the catalog alias.
-5. **Price range** — "$210k-$220k" silently drafts at the low end
-   instead of routing to review.
-6. **Lead-time shorthand** — "lead 10 days" / "max lead 45 days"
-   without "lead time" is missed; Hinglish "30 days ke andar" missed.
-7. **Out-of-range quantity** — "5000 H100 nodes" extracts no quantity,
-   so no schema error is raised.
-
-These are extractor gaps the evals exist to expose; expected values in
-the cases encode the ideal behaviour and should not be weakened to
-make the suite green.
 
 ## Adding cases
 
@@ -124,7 +101,7 @@ make the suite green.
    ["needs_review"]`), not just fields.
 4. Run the single case first: `node evals/run_evals.mjs --case=<id>`.
 5. A case that fails against current code is welcome if the expected
-   behaviour is right — record it in the baseline notes above.
+   behaviour is right; do not weaken expectations to go green.
 
 ## LLM vs deterministic comparison plan
 

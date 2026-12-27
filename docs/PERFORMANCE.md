@@ -72,7 +72,7 @@ constant regardless of RFQ count (regression-tested).
    (SHA-256 of body) + `Cache-Control: public, max-age=60,
    s-maxage=300, stale-while-revalidate=600`; `If-None-Match` → 304
    empty body. Everything else: `private, no-store` +
-   `Vary: x-role, x-actor, x-agent-uid`. Private dealer data is never
+   Private dealer data is never
    shared-cached. Cloudflare compresses (gzip/brotli) automatically;
    no app-level compression needed.
 10. **Payload trimming** — list views paginate in SQL (default 50);
@@ -91,28 +91,9 @@ statements server-side per SQL text, so stable hardcoded SQL is also
 the fastest path. Keep it that way: new endpoints get one named,
 reviewable query, not composed fragments.
 
-## Frontend latency contract (notes only)
-
-- Bootstrap once with `?limit=50`; render dashboard from it.
-- Prefetch `/api/market` + `/api/market/history` in parallel with
-  bootstrap (public, ETag-cached — repeat views are 304s).
-- RFQ list: server pagination (`limit/offset/status/side/gpu`),
-  never fetch-all. Detail on click: one `/api/rfqs/:id`.
-- Send `If-None-Match` on public GETs (browser does this
-  automatically for cacheable responses).
-- Mutations return the updated entity — no refetch-all after award,
-  quote, or transition.
-
-## Harness note for other test suites
-
-Read paths now use `db.batch()` with SELECT statements (real D1
-returns `results` per statement). Fake-D1 harnesses must handle
-SELECTs inside `batch()` (return rows, not just `meta.changes`) —
-see `_batchResult()` in `tests/test_worker.mjs` / `bench/bench_api.mjs`.
-
-## Next levers (not done, honest)
+## Next levers (not done)
 
 - D1 read replication / sessions API when traffic justifies it.
 - Materialized settled-mark table if observation count grows large.
 - Response streaming for very large audit exports.
-- Real D1 latency numbers once deployed (bench is local-only).
+- Production D1 latency measurement (bench above is local-only).

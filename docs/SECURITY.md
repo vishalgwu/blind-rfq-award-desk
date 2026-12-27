@@ -131,30 +131,13 @@ Worker + D1) regardless of what the client sends, and covered by
   inspection_passed/failed → settled, with disputed/cancelled
   branches), only by trade parties, with conditional updates so a
   concurrent transition cannot skip a step.
-- **Intake guardrails.** Multi-format intake (phone notes, email,
-  CSV/Excel exports, PDF/screenshot extracted text) is treated as
-  untrusted data:
-  - PII and secrets (email, phone, SSN, Luhn-checked card numbers,
-    street addresses, API-key/token patterns) are detected and
-    redacted **before** storage or logging; only redacted content is
-    stored (`intake_submissions.redacted_content`), and audit rows
-    record PII types/counts, never values.
-  - Prompt-injection patterns (ignore-instructions, fake system
-    turns, exfiltrate-to-URL, force-award, forged `binding_ack`) are
-    flagged and route the submission to `needs_review`.
-  - Extraction is deterministic-first with per-field confidence,
-    catalog pinning (A100/H100/H200/B200/B300), range validation,
-    price-sanity checks against cited market data, and duplicate
-    detection by content hash. Missing fields become questions;
-    values are never invented.
-  - Optional LLM extraction runs only if a server-side API key is
-    configured, sends **redacted** text only, uses a strict JSON
-    schema at temperature 0 with a timeout, and falls back to the
-    deterministic result on any error. Conflicts between the two are
-    flagged for review, not silently resolved.
-  - Intake never auto-awards and never auto-submits: a human confirms
-    the extracted fields, and award still requires the binding
-    acknowledgement through the normal path.
+- **Intake guardrails.** Multi-format intake is untrusted data:
+  PII/secret redaction before storage, prompt-injection flags forcing
+  human review, deterministic-first extraction (optional LLM on
+  redacted text only, strict schema, fallback on error), missing
+  fields asked as questions and never invented, and no auto-award —
+  a human confirms, and award still needs the binding
+  acknowledgement. Full contract: `docs/INTAKE_GUARDRAILS.md`.
 - **Input limits.** Intake content is capped (200k chars by default),
   source types/intents are allow-listed, filenames are sanitized,
   binary content is detected and rejected, and all SQL is

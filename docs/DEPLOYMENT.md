@@ -1,18 +1,21 @@
 # Deployment — live full-stack product on Cloudflare Workers + D1 (free)
 
-The product is **one Cloudflare Worker** (`src/worker.js`) that serves the
-front end (`web/`, via the `ASSETS` binding) and the JSON API (`/api/*`)
-backed by **Cloudflare D1** (SQLite, `DB` binding). It is not a static
+The product is **two Cloudflare Workers from one codebase**
+(`src/worker.js`, `SITE=main|owner`): the buyer/dealer site (`web/`)
+and the owner dashboard (`owner/`), each serving its front end via
+the `ASSETS` binding plus the JSON API (`/api/*`), backed by one
+**Cloudflare D1** database (SQLite, `DB` binding). It is not a static
 site: RFQs, blind quotes, awards, settlement, intake, agents, feedback
 and the audit chain all persist in D1 and survive refresh/redeploy.
 
-Live URL (already connected to the private GitHub repo, branch `main`):
-`https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev/`
-
-Until the one-time D1 setup below is finished, that URL serves the front
-end but `/api/*` returns `503 db_not_configured`. After setup it is the
-full live product. **Free plan only — if any step asks for a card, stop;
-no step in this document needs one.**
+Live URLs: buyer/dealer
+`https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev/` and
+owner `https://blind-rfq-owner.vishalfulsundar2024.workers.dev/`
+(`docs/OWNER.md`), deployed from GitHub `main`, sharing one D1
+database that bootstraps and migrates itself — no manual SQL.
+**Free plan only — if any step asks for a card, stop; no step in
+this document needs one.** The one-time setup below is for a fresh
+fork/account; the live deployment already has it done.
 
 ## Configuration contract (audited against `src/worker.js`)
 
@@ -24,8 +27,8 @@ no step in this document needs one.**
 | `main` | `src/worker.js` | Worker entry; routes `/api/*`, else `env.ASSETS` |
 | `compatibility_date` | `2026-12-01` | pinned; bump deliberately, not casually |
 | `assets` | `./web`, binding `ASSETS` | front end; `web/_headers` honoured |
-| `d1_databases` | binding `DB`, name `blind-rfq-award-desk`, `database_id` placeholder | **the one value still to fill in (step 2)** |
-| `vars` | `OPENAI_MODEL`, `INTAKE_MAX_CHARS`, `INTAKE_LLM_TIMEOUT_MS`, `CONFIDENCE_AUTO_THRESHOLD` (0.95), `CONFIDENCE_REVIEW_FLOOR` (0.90) | every non-secret `env.*` read in the Worker; values equal code defaults |
+| `d1_databases` | binding `DB`, name `blind-rfq-award-desk`, real `database_id` | identifier, not a secret; a fresh fork replaces it (step 2) |
+| `vars` | `SITE`, `OPENAI_MODEL`, intake/confidence/session limits, risk-control limits, `AUTH_ALLOW_HEADER_ACTORS="0"` | non-secret config; values equal code defaults; header impersonation pinned off |
 
 Secrets — **never in git, never in `wrangler.jsonc`, never pasted in chat**:
 
@@ -40,9 +43,8 @@ Set either secret in the dashboard (**Workers & Pages → blind-rfq-award-desk
 
 ## One-time setup (owner steps)
 
-Prerequisite: current code pushed to the private GitHub repo
-`blind-rfq-award-desk`, branch `main`, and the existing Cloudflare Worker
-connected to that repo (already done; pushes to `main` redeploy).
+Prerequisite: code on GitHub `main` and the Cloudflare Worker
+connected to that repo (pushes to `main` redeploy), or Wrangler CLI.
 
 ### 1. Create the D1 database (free)
 
@@ -64,35 +66,16 @@ CLI alternative (after `npx wrangler login`):
 Replace `"REPLACE_WITH_D1_DATABASE_ID"` with the real ID and push to
 `main`. That push triggers the Cloudflare build/deploy (settings below).
 
-### 3. Create tables + seed (run `db/schema.sql` once)
-
-Dashboard route: D1 → `blind-rfq-award-desk` → **Console** → paste the
-full contents of `db/schema.sql` → **Execute**.
-
-CLI route (preferred, no paste size issues):
-
-```bash
-npx wrangler login
-npx wrangler d1 execute blind-rfq-award-desk --remote --file=db/schema.sql
-```
-
-The schema is rerunnable: `CREATE … IF NOT EXISTS` + `INSERT OR IGNORE`
-throughout, verified by applying it twice to a fresh SQLite database
-(also enforced in CI). One caveat: the two seeded `audit_events` rows
-have no unique key, so each extra schema run adds two duplicate
-`scenario_seeded` audit rows. Harmless, but run it once; if re-run,
-expect `audit_events` to grow by 2 per run and nothing else to change.
-
-Seed state after one run: **8 participants** (3 buyers + 5 dealers,
-KYB verified, plus the separate owner account), **26 Sample RFQs**,
-**88 Sample quotes**, **56 cited market observations**,
-**6 active policies**, 28 audit events, 0 trades/intake/agents/feedback.
-
-### 4. (Optional) Set secrets
+### 3. (Optional) Set secrets
 
 `ADMIN_TOKEN` and/or `OPENAI_API_KEY` as above. Neither blocks launch.
 
-### 5. Verify live (next section), then share the link.
+### 4. Deploy and verify
+
+`npx wrangler deploy` (and `npx wrangler deploy --config
+wrangler.owner.jsonc` for the owner site). Tables and seed create
+themselves on first API request; do not paste schema SQL manually.
+Then verify (next section) before sharing the link.
 
 ## Cloudflare Git build settings
 
@@ -101,7 +84,7 @@ no framework and no compile step:
 
 | Setting | Value |
 |---|---|
-| Repository / branch | private `blind-rfq-award-desk` / `main` |
+| Repository / branch | `blind-rfq-award-desk` / `main` |
 | Root directory | `/` (repo root — `wrangler.jsonc` lives there) |
 | Build command | *(empty — nothing to build)* |
 | Deploy command | `npx wrangler deploy` (Cloudflare's default for Workers Git builds) |
@@ -118,51 +101,22 @@ Local equivalent: `npx wrangler dev` (local D1) or
 
 ```bash
 BASE=https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev
-BUYER=(-H 'x-role: buyer' -H 'x-actor: buyer-1')
-DEALER=(-H 'x-role: dealer' -H 'x-actor: dealer-a')
 
-# 1. Health: expect {"ok":true,"db":true,...} (503 db_not_configured = D1 step missing)
+# 1. Health: expect {"ok":true,"db":true,...}
 curl -s $BASE/api/health
 
-# 2. Bootstrap as buyer: expect seeded RFQs incl. rfq-sample-1
-curl -s "${BUYER[@]}" $BASE/api/bootstrap
+# 2. Log in as a Sample buyer (credentials in README), keep the cookie
+curl -s -c /tmp/buyer.cookies -H 'content-type: application/json' \
+  -X POST $BASE/api/auth/login \
+  -d '{"email":"buyer1@northwind.example","password":"Buyer1-Sample-2026!"}'
 
-# 3. Blindness: dealer view of the buy RFQ must show state (TX) only,
-#    no street, no rival prices
-curl -s "${DEALER[@]}" $BASE/api/rfqs/rfq-sample-1
+# 3. Bootstrap as that buyer: own requests, anonymised quotes
+curl -s -b /tmp/buyer.cookies $BASE/api/bootstrap
 
-# 4. Messy intake: expect extraction + guardrails, PII redacted,
-#    threshold decision present; nothing auto-created
-curl -s "${BUYER[@]}" -H 'content-type: application/json' \
-  -X POST $BASE/api/intake -d '{
-    "source_type":"phone_note","intent":"auto",
-    "content_text":"need 4 nodes H100 used, 12mo warranty, deliver Austin TX within 45 days, call me 512-555-0142"}'
-
-# 5. Award flow (mutates the Sample RFQ — do this once, or reset after
-#    with ADMIN_TOKEN): Dealer B is the best compliant quote ($213k).
-#    Expect 201 + trade total 85200000 cents; repeating it must 409.
-curl -s "${BUYER[@]}" -H 'content-type: application/json' \
-  -H 'idempotency-key: verify-award-1' \
-  -X POST $BASE/api/rfqs/rfq-sample-1/award \
-  -d '{"quote_id":"quote-sample-b","binding_ack":true}'
-curl -s "${BUYER[@]}" -H 'content-type: application/json' \
-  -X POST $BASE/api/rfqs/rfq-sample-1/award \
-  -d '{"quote_id":"quote-sample-c","binding_ack":true}'
-
-# 6. Audit chain + market: expect {"ok":true,...} and cited observations
-#    with the settled mark suppressed below n=3
-curl -s "${BUYER[@]}" $BASE/api/audit/verify
+# 4. Market (public): cited observations, settled mark suppressed below n=3
 curl -s $BASE/api/market
-
-# 7. Persistence: reload the site in a browser; the awarded trade is
-#    still there (it lives in D1, not in the page).
 ```
 
-If step 5 was run against production seed data and a pristine Sample is
-wanted again: set `ADMIN_TOKEN`, then
-`curl -X POST -H "x-admin-token: $ADMIN_TOKEN" $BASE/api/reset`
-(reseeds Sample RFQs/quotes; cited observations, agents and the
-immutable agent-action log are kept).
 
 ## Rollback
 
@@ -178,34 +132,13 @@ immutable agent-action log are kept).
   `wrangler secret put`); old `ADMIN_TOKEN` stops working immediately.
   Deleting `OPENAI_API_KEY` cleanly reverts intake to deterministic.
 
-## Free-tier fit (checked 2026-12-26)
-
-Cloudflare Workers Free + D1 Free, against this product's usage
-(sources: Cloudflare Workers/D1 limits & pricing pages, via
-<https://socketjournal.com/cloudflare-workers-free-tier/> and
-<https://devops-daily.com/posts/cloudflare-workers-free-plan-limits-measured>,
-both checked against Cloudflare docs in Dec 2026):
-
-| Limit (Free) | Allowance | This product |
-|---|---|---|
-| Worker requests | 100,000/day (account) | API calls only; static assets free + unlimited. Demo traffic is orders of magnitude below. |
-| CPU per request | 10 ms (I/O wait excluded) | **The tightest limit.** Handlers are small SQL + JSON; intake parsing/PDF extraction is the heaviest path. Watch for Error 1102 in logs after launch; if hit, the fix is trimming intake CPU or Workers Paid ($5/mo) — not needed pre-launch, and no card is on file. |
-| Memory | 128 MB/isolate | Worker bundle ~140 KB; PDF intake caps input at 5 MB, inflated streams at 10 MB total. |
-| D1 rows read | 5M/day | Indexed, paginated queries; bootstrap/market are the widest reads. |
-| D1 rows written | 100k/day | Each award/intake writes a handful of rows (trade, ledger, audit). |
-| D1 storage | 500 MB/database, 5 GB/account, 10 databases | Seed is kilobytes; years of Sample-scale data fit. |
-| Worker size / assets | 64 MiB; 20,000 files, 25 MiB/file | One `index.html` (~127 KB) + `_headers`. |
-
-No payment method is required for any of the above. Exceeding a daily
-allowance returns errors until 00:00 UTC; it does not bill.
-
 ## What is NOT deployed
 
 Only `src/worker.js` + `web/` (trading site) and `owner/`
-(owner site, same Worker code) ship. `tests/`, `docs/` (including
-gitignored `docs/private/`), `evals/`, `sim/`, `bench/` and the Python
-reference core (`src/*.py`) stay in the private repo as evidence and
-tooling; they are not reachable from the public URL. The Python core is
+(owner site, same Worker code) ship. `tests/`, `docs/`, `evals/`,
+`sim/`, `bench/` and the Python reference core (`src/*.py`) are not
+reachable from the public URL; `docs/private/` is gitignored and
+never leaves the local machine. The Python core is
 a subset reference model (RFQ/quote/award/settlement/ledger/mark,
 catalog, pipeline, draft CLI; no auth/owner/trust/risk/workspace/
 intake/agents) and is not deployed; the Worker implements the full

@@ -54,21 +54,16 @@ One row per observation, never a blended number:
   wishes, appraisals are models. The headline mark for a SKU/condition
   is the median of settled trades only; firm quotes and asks are
   published as separate, clearly labelled series.
-- **Median, not mean**, so one distressed or related-party trade cannot
-  drag the mark. Even-n median is the mean of the two middle values,
-  rounded to cents.
-- **Confidence by n:** n=0 no mark published; n=1–2 `low` (shown with
-  n, never as "the price"); n=3–9 `medium`; n≥10 `normal`. Every mark
-  displays n and the observation window.
-- **Staleness:** observations older than 400 days are excluded from
-  marks (kept in the dataset, flagged stale). Marks show the newest
-  observation date; a mark whose newest input is >90 days old is
-  labelled stale in the UI.
-- **Outlier rejection:** within a SKU/condition/metric series, values
-  outside 0.2×–3× the series median are quarantined for human review,
-  not silently dropped and not silently included. Cross-source
-  disagreement >10% on the same SKU/condition/metric is flagged,
-  never averaged (see pipeline reconciliation).
+- **Quantity-weighted median, not mean**, of settlement receipts per
+  lane (GPU + asset type + condition) over a rolling 90-day window,
+  published with `n`, total quantity, unit and IQR/range dispersion.
+  Below n=3 receipts the value and dispersion are suppressed (n and
+  unit still publish), so one trade cannot republish a counterparty
+  price. Sample receipts never enter the real mark.
+- **Disagreement is flagged, never averaged:** cross-source
+  disagreement >10% on the same SKU/condition/metric is reported by
+  the pipeline; quote prices outside 0.2×–3× the cited median trip
+  the price collar (`docs/RISK_CONTROLS.md`).
 - **No derived marks:** per-GPU prices are not computed by dividing
   node prices by 8 and presented as published data; if shown, they are
   labelled arithmetic. Rental $/GPU-hour is a different asset (time,
@@ -76,33 +71,3 @@ One row per observation, never a blended number:
 - **Anonymity:** settled observations carry SKU/condition/price/date
   only — no counterparty, no delivery location.
 
-## Reconciliation with existing data files
-
-`src/market_seed.json` (19-observation catalog-GPU subset for the
-Python pipeline; the full 56 cited observations live in
-`db/schema.sql`) and `docs/DATA_SOURCES.md`
-were read against this design. Consistent: integer cents, source +
-accessed date on every row, ranges kept as ranges, rental separated
-from hardware, no per-GPU division, observation counts not claimed.
-
-Inconsistencies / gaps flagged (not edited here):
-
-1. Seed `gpu_slug` values (`a100-80gb`, `h100-sxm5`, `b200-sxm6`, …)
-   match catalog `gpu_slug`, but seed rows have no catalog `sku` and
-   no `asset_type`; `configuration` is free text ("HGX 8x80GB node").
-   Migration: add `sku` (e.g. `h100-sxm5-node-8`) and keep
-   `configuration` as display text.
-2. Seed rental rows use `condition: "n/a"`; schema above should allow
-   `condition: null` for rental metrics explicitly.
-3. Seed has no `n` field; provider counts for rental medians exist in
-   DATA_SOURCES.md (13–24) but are not in the JSON. Add `n` where the
-   source publishes it, `null` elsewhere.
-4. DATA_SOURCES.md says HGX B300 per-GPU memory was unverified; the
-   official DGX B300 guide now states 8×288 GB, so catalog records
-   288 GB with that source. DATA_SOURCES.md hardware table should be
-   updated by its owner.
-5. DATA_SOURCES.md demo section says UI labels say "Demo"; current UI
-   wording is "Sample". Doc drift, owner to fix.
-6. No AMD/Intel price observations exist in the seed — catalog covers
-   the hardware, price series start empty (n=0, no mark) until cited
-   observations are added. Empty is honest; do not backfill estimates.
