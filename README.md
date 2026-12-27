@@ -18,7 +18,7 @@
   Two live websites, one database: buyers and dealers trade on the first;
   the company owner controls everything from the second.
   <br>
-  <strong>v1.2.1 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 162 Node tests</strong>
+  <strong>v1.2.1 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 177 Node tests</strong>
 </p>
 
 <p align="center">
@@ -117,10 +117,14 @@ and covered by tests.
 
 ### Sample accounts
 
-Use the top-bar dropdowns: **Log in as Buyer ▾** shows Buyer 1, Buyer 2,
-Buyer 3 only; **Log in as Dealer ▾** shows Dealer A–E only. One click logs
-in as that company (and switches account when already signed in). The
-owner signs in on the separate owner site. Seeded logins for review
+Use only the top-right dropdowns: **Log in as Buyer ▾** shows Buyer 1,
+Buyer 2, Buyer 3 only; **Log in as Dealer ▾** shows Dealer A–E only.
+There is no homepage login list and no direct account switch: clicking an
+account first logs out the current portal, then opens that account's login
+page with its Sample email and password prefilled; clicking **Log in**
+there lands on that company's home page. The same logout-first flow works
+cross-role (for example Buyer 1 → Dealer B) and can be repeated in cycles.
+The owner signs in on the separate owner site. Seeded logins for review
 (labelled **Sample** in the site; passwords are stored only as salted
 PBKDF2 hashes):
 
@@ -205,6 +209,27 @@ AS_IS is its own lane, with a labelled Sample request on the board.
   webhook outbox, and a fleet register valued from cited medians.
 - **Grades.** NEW / REFURBISHED / USED / AS_IS everywhere; legacy
   A/B/C/D input still maps correctly.
+- **Session coherence.** Switching accounts is logout-first; in-flight
+  requests are aborted/guarded so a previous account's private data can
+  never paint under a new banner; identity is revalidated on tab focus
+  and mutations are blocked if another tab changed the session; logout
+  only reports success after the server confirms revocation; a new login
+  revokes prior sessions for that user, and browser login responses never
+  expose the session token (HttpOnly cookie only). Expired or revoked
+  cookies clear cleanly back to the public market home.
+- **Host separation.** The two Workers are separated in the backend, not
+  just by URL: `SITE=main` serves trading routes and owner endpoints do
+  not exist there; `SITE=owner` serves the owner dashboard and trading
+  endpoints do not exist there. Owner credentials entered on the trading
+  site are rejected cleanly with the session cleared.
+- **Browser hardening.** Both sites ship Content-Security-Policy, HSTS,
+  Permissions-Policy, `nosniff`, `no-referrer` and frame protection
+  headers (see `web/_headers` / `owner/_headers`); CSRF origin checks
+  cover every mutating method, and JSON content-type is enforced.
+- **KYB login.** When the owner approves a new company, it receives a
+  one-time temporary password (shown once in the owner dashboard), signs
+  in normally, and rotates it via change-password; Sample accounts are
+  locked against password change so the public review logins stay stable.
 
 ## Leak and debug hardening
 
@@ -217,7 +242,15 @@ quote aliases that cannot be recomputed offline, agent/API-key
 scope default-deny, intake redaction of platform secrets before
 storage, CSRF origin checks, SSRF-blocked webhook hosts, atomic
 settlement with rollback, and a concurrency-safe agent hash chain.
-See [`docs/SECURITY.md`](docs/SECURITY.md) for the full list and the
+A later principal-architect audit (structure, role logic, session
+lifecycle, vulnerabilities, cleanup) was then worked through item by
+item: owner-login crash on the trading site, async paint-after-switch,
+multi-tab identity desync, silent logout resurrection, missing
+CSP/HSTS, expired-cookie handling, double-select/init races, session
+revocation, CSRF on all mutating methods, rate limits on expensive
+reads and per-account login failures, host separation, KYB login flow,
+dead code and stale deploy configs. See
+[`docs/SECURITY.md`](docs/SECURITY.md) for the full list and the
 honest residual risks.
 
 ## Messy files, handled safely
@@ -277,7 +310,7 @@ Detail: [`docs/AGENT_IDENTITY.md`](docs/AGENT_IDENTITY.md),
 | Layer | Choice |
 |---|---|
 | Frontend | One fast page, plain HTML/CSS/JavaScript, no build step |
-| Backend | Cloudflare Worker — one service for the site and the API |
+| Backend | Cloudflare Worker — modular ES modules in `src/` (`worker.js` router/domain, 7,304 lines, plus `auth.js`, `intake.js`, `pdf.js`, `policy.js`, `ratelimit.js`, `crypto.js`, `http.js`, `constants.js`, `util.js`) |
 | Database | Cloudflare D1 (SQLite); tables and seed data create themselves on first use |
 | Money | Integer cents everywhere; totals are always computed by the server |
 | Safety | Blind-quote privacy, atomic single-winner award, append-only audit log, double-entry ledger |
@@ -293,9 +326,14 @@ Buyer / Dealer site ──┐
 Owner dashboard ──────┘    sessions · blindness in SQL · ledger · audit
 ```
 
-- One Worker codebase serves both sites (`wrangler.jsonc` and
-  `wrangler.owner.jsonc`); both share one D1 database that
-  bootstraps and migrates itself — no manual SQL.
+- One Worker codebase serves both sites (`wrangler.jsonc`,
+  `SITE=main`, and `wrangler.owner.jsonc`, `SITE=owner`); the backend
+  enforces host separation, and both share one D1 database that
+  bootstraps and migrates itself — no manual SQL. A company-standard
+  cleanup split the former 9,524-line `worker.js` into focused modules
+  (7,304-line router/domain core), removed dead code, stale deploy
+  configs and duplicate schema/index definitions, and trimmed docs to
+  only what is needed — behaviour preserved, tests green throughout.
 - Version **v1.2.1**. Source of truth is GitHub `main`:
   `origin` → `https://github.com/vishalgwu/blind-rfq-award-desk.git`.
   Cloudflare deploys from `main`, so the live sites update only
@@ -328,8 +366,13 @@ This is a working product, not a finished company. Plainly:
   password reset, and/or OIDC/SSO before real prices or money move.
 - Notifications are recorded in a webhook-ready outbox (`GET /api/notifications`)
   with channel/status/attempts fields; no email or SMS service is connected yet.
-- Basic per-IP rate limits guard intake/PDF and other writes (HTTP 429);
-  they are in-memory per Worker isolate, not a distributed quota.
+- Rate limits guard login (per IP and per account), intake/PDF, other
+  writes and expensive reads (HTTP 429); they are in-memory per Worker
+  isolate, not a distributed quota.
+- CSP still allows `'unsafe-inline'` because each frontend is a single
+  inline HTML file, and the buyer/dealer intake loads pdf.js/Tesseract.js
+  from a CDN at runtime (pinned where possible, CSP-scoped); splitting
+  the frontends or self-hosting those libraries would tighten this.
 - Payments, shipping, and contracts are modelled in the ledger and
   workflow; no bank, carrier, or e-signature service is connected.
 - Company verification (KYB) is an apply-and-approve flow, not a check
@@ -421,13 +464,17 @@ had to be true), **Action** (what was built), and **Result** (proof).
   hop; queries-per-request is the figure that transfers to production.
 - **Verified and deployed live.** *Situation:* a marketplace selling
   correctness cannot ship untested. *Task:* prove the rules, then
-  put it in front of people at zero cost. *Action:* 162 Node tests
+  put it in front of people at zero cost. *Action:* 177 Node tests
   (backend, auth, owner, security red-team, catalog, receipts,
   quote types, trust, risk controls, workspace), 22 Python
   tests, and 52/52 evals; deployed two Cloudflare Workers sharing
-  one self-bootstrapping D1 database on free tiers. *Result:* both
-  websites live on free tiers, dropdown login for Buyer 1–3 /
-  Dealer A–E plus separate owner login, no manual database setup.
+  one self-bootstrapping D1 database on free tiers; a later
+  principal-architect audit's findings (session coherence, host
+  separation, CSP/HSTS, KYB login, dead-code cleanup, modularizing the
+  9,524-line worker to a 7,304-line core) were fixed item by item.
+  *Result:* both websites live on free tiers, top-right dropdown
+  logout-first login for Buyer 1–3 / Dealer A–E plus separate owner
+  login, no manual database setup.
 
 ## For developers
 
@@ -436,9 +483,11 @@ Short map for a new engineer (or an AI agent) reading this repo:
 - **Start here:** this README, then `docs/PRODUCT.md` (what/why) and
   `docs/ARCHITECTURE.md` (how). Price sources: `docs/DATA_SOURCES.md`.
   Threats and open risks: `docs/SECURITY.md`.
-- **Backend entry:** `src/worker.js` — one Cloudflare Worker serving
-  the site and the JSON API under `/api/*` (auth, RFQs, quotes, award,
-  trades, market, intake, agents, notifications, owner).
+- **Backend entry:** `src/worker.js` (7,304 lines) — Cloudflare Worker
+  router/domain core serving the site and JSON API under `/api/*`;
+  focused modules beside it: `auth.js` (sessions/passwords),
+  `intake.js` + `pdf.js` (messy-file reading), `policy.js`,
+  `ratelimit.js`, `crypto.js`, `http.js`, `constants.js`, `util.js`.
 - **Database:** `db/schema.sql` is the readable schema + seed;
   `src/schema_sql.js` is the generated copy the Worker runs to
   bootstrap an empty D1. After any schema change run
