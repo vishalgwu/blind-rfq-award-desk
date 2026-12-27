@@ -2854,3 +2854,17 @@ test("anonymised quote alias: no sample id leak, award by alias", async () => {
     assert.ok(!loser.text.includes("quote-sample-c"), path);
   }
 });
+
+test("root homepage shows Buyer 1/2/3 + Dealer A-E chooser first, market below", () => {
+  const html = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
+  // Chooser renders immediately on dashboard (root), before bootstrap resolves.
+  const dash = html.slice(html.indexOf("function dashboardView()"));
+  assert.ok(dash.indexOf("entryPanelHtml()") < dash.indexOf('api("/api/bootstrap")'),
+    "entry panel must render before bootstrap fetch");
+  assert.match(html, /Choose how to enter/);
+  for (const label of ["Buyer 1", "Buyer 2", "Buyer 3",
+      "Dealer A", "Dealer B", "Dealer C", "Dealer D", "Dealer E"])
+    assert.ok(html.includes(label), label);
+  // Market prices section stays below the chooser on the homepage.
+  assert.ok(dash.indexOf("entryPanelHtml()") < dash.indexOf("<h2>Market prices</h2>"));
+});

@@ -1318,7 +1318,13 @@ function setView(html){ viewEl.innerHTML = html; window.scrollTo(0, 0); }
 
 /* ---------- Dashboard ---------- */
 function dashboardView(){
-  setView(loadingHtml());
+  /* Root homepage: the Buyer 1/2/3 + Dealer A-E chooser is the first
+     thing on the page, rendered immediately (not after bootstrap, and
+     not only behind #/login / Switch account). Market prices follow
+     below it in the dashboard body. */
+  setView('<h1>Home — ' + esc(actorLabel()) + '</h1>' + entryPanelHtml() +
+    loadingHtml());
+  bindEntryPanel();
   return Promise.all([
     api("/api/bootstrap").catch(function(e){ throw e; }),
     api("/api/health").catch(function(){ return null; }),
@@ -1412,7 +1418,7 @@ function dashboardView(){
       '<a class="btn secondary" href="#/rfqs">Browse RFQs</a>' +
       (session.role === "buyer" ? '<a class="btn secondary" href="#/rfqs/new">New request</a>' : "") +
       '</div></div>') +
-      chartCard(mark) +
+      '<h2>Market prices</h2>' + chartCard(mark) +
       (session.role === "market" ? "" : '<div class="card"><div class="spread"><h3 style="margin:0">' +
       (session.role === "dealer" ? "Requests to bid on" : "Your requests") + '</h3>' +
       '<a href="#/rfqs">View all</a></div>' +
@@ -2718,17 +2724,16 @@ function entryPanelHtml(){
     return entryCardHtml(a, i); }).join("");
   var dealers = SAMPLE_ACCOUNTS.slice(3).map(function(a, i){
     return entryCardHtml(a, i + 3); }).join("");
-  var head = session.user
-    ? '<h3 style="margin-top:0">You are logged in as ' +
-      esc(session.user.name) + ' (' + esc(actorLabel()) + ')</h3>' +
-      '<p class="lead">This is ' + esc(actorLabel()) +
-      '\u2019s own platform \u2014 only its requests and quotes. ' +
-      'Switch to any buyer or dealer below, or log out.</p>'
-    : '<h3 style="margin-top:0">Choose how to enter \u2014 ' +
-      'Log in as Buyer or Dealer</h3>' +
-      '<p class="lead">Pick a company: each logs in to its own ' +
+  var head = '<h3 style="margin-top:0">Choose how to enter \u2014 ' +
+    'Log in as Buyer or Dealer</h3>' + (session.user
+    ? '<p class="lead">You are logged in as ' +
+      esc(session.user.name) + ' (' + esc(actorLabel()) + ') \u2014 ' +
+      'only its requests and quotes. Switch to any buyer or dealer ' +
+      'below, or log out. Market prices are below.</p>'
+    : '<p class="lead">Pick a company: each logs in to its own ' +
       'platform with its own data. Sample login details are printed ' +
-      'on every card \u2014 just click, nothing to ask for.</p>';
+      'on every card \u2014 just click, nothing to ask for. ' +
+      'Market prices are below.</p>');
   return '<div class="card role-panel" id="entryPanel">' + head +
     '<p class="entry-group">Buyers</p><div class="entry-grid">' + buyers +
     '</div><p class="entry-group">Dealers</p><div class="entry-grid">' +
