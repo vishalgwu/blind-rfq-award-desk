@@ -15,6 +15,7 @@
 // plus UNIQUE(trades.rfq_id) makes exactly one winner possible, even
 // under simultaneous requests. See docs/FULLSTACK.md for the contract.
 
+import { SCHEMA_STATEMENTS } from "./schema_sql.js";
 const VERSION = "1.2.0";
 const STARTED_AT = new Date().toISOString();
 const GPU_CATALOG = ["A100", "H100", "H200", "B200", "B300"];
@@ -68,6 +69,13 @@ async function ensureCoreSchema(db) {
     "WHERE type = 'table' AND name IN " +
     "('trade_inspections','participant_applications')").all()).results;
   const have = new Set(probe.map((r) => r.t + "." + r.name));
+  if (![...have].some((k) => k.startsWith("rfqs."))) {
+    // Empty database: create schema + seed automatically, no manual SQL.
+    for (const stmt of SCHEMA_STATEMENTS)
+      await db.prepare(stmt).run();
+    _coreSchemaReady.add(db);
+    return;
+  }
   for (const [table, cols] of Object.entries(want))
     for (const [col, decl] of Object.entries(cols))
       if (!have.has(table + "." + col))
