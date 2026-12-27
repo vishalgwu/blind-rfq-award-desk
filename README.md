@@ -9,7 +9,16 @@
 </p>
 
 <p align="center">
-  <a href="https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev/"><strong>Open the live site →</strong></a>
+  <a href="https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev/"><strong>Buyer / Dealer site →</strong></a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="https://blind-rfq-owner.vishalfulsundar2024.workers.dev/"><strong>Owner dashboard →</strong></a>
+</p>
+
+<p align="center">
+  Two live websites, one database: buyers and dealers trade on the first;
+  the company owner controls everything from the second.
+  <br>
+  <strong>3 buyers · 5 dealers · 26 requests · 88 blind quotes · 38 cited real prices</strong>
 </p>
 
 <p align="center">
@@ -107,6 +116,7 @@ are stored only as salted PBKDF2 hashes):
 | Dealer C | `dealerc@dealer-c.example` | `DealerC-Sample-2026!` |
 | Dealer D | `dealerd@dealer-d.example` | `DealerD-Sample-2026!` |
 | Dealer E | `dealere@dealer-e.example` | `DealerE-Sample-2026!` |
+| **Owner** (separate site) | `owner@awarddesk.example` | `Owner-Sample-2026!` |
 
 ## Owner dashboard (separate site)
 
@@ -116,9 +126,12 @@ requests, quotes, trades, GMV, fees, escrow, settlement pipeline,
 people & KYB approvals, price marks, ledger, audit, notifications,
 intake review, policies, and system health. The owner can approve
 or reject new companies, but cannot bid, award, or move settlement.
-Sample owner login: `owner@awarddesk.example` /
-`Owner-Sample-2026!`. Deploy it as a second free Worker with
-[`docs/OWNER.md`](docs/OWNER.md).
+Live at [blind-rfq-owner.vishalfulsundar2024.workers.dev](https://blind-rfq-owner.vishalfulsundar2024.workers.dev/)
+— **Log in as Owner** with the Sample account in the table above
+(credentials are also printed and prefilled on its login page, same as
+**Log in as Buyer** / **Log in as Dealer** on the trading site).
+Sections: Overview, Requests, Quotes, Trades, People & KYB, Prices,
+Ledger & fees, Activity, Notifications, Intake review, Policies, System.
 
 ## Real data, clearly labelled
 
@@ -166,14 +179,17 @@ Everything runs on free tiers. No credit card, no paid services.
 # Tests — backend, login, owner, security red-team, and catalog (101 tests)
 node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs
 
-# Python core tests
+# Python core tests (21 tests)
 python3 -m unittest discover -s tests -p 'test_*.py'
 
 # File-reading quality checks (52 cases)
 node evals/run_evals.mjs
 
-# Deploy (Cloudflare account required; see docs/DEPLOYMENT.md)
+# Deploy buyer/dealer site (Cloudflare account required; docs/DEPLOYMENT.md)
 npx wrangler deploy
+
+# Deploy owner dashboard as a second free Worker (docs/OWNER.md)
+npx wrangler deploy --config wrangler.owner.jsonc
 ```
 
 ## Honest limits
