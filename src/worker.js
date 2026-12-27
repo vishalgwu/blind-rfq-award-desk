@@ -142,9 +142,12 @@ function collarFail(collar, what) {
 // Kill switch singleton (risk_controls). Reads never halt; only new
 // RFQs, quotes and awards do. Settlement of existing trades continues.
 async function riskControls(db) {
-  const row = await db.prepare(
-    "SELECT trading_halted, halt_reason, updated_by, updated_at " +
-    "FROM risk_controls WHERE id = 'global'").first();
+  let row = null;
+  try {
+    row = await db.prepare(
+      "SELECT trading_halted, halt_reason, updated_by, updated_at " +
+      "FROM risk_controls WHERE id = 'global'").first();
+  } catch { row = null; /* table not migrated yet: not halted */ }
   return { trading_halted: !!(row && row.trading_halted),
     halt_reason: (row && row.halt_reason) || "",
     halt_updated_by: (row && row.updated_by) || null,
@@ -660,6 +663,21 @@ async function ensureCoreSchemaInner(db) {
   };
   const batchSql = (list) =>
     db.batch(list.map((s) => db.prepare(s)));
+  // Batch first (one D1 query); if the batch is rejected as a whole
+  // (one bad statement rolls back every table in it), retry statement
+  // by statement so the good tables still land, and surface only the
+  // statements that truly failed.
+  const batchSqlFallback = async (list) => {
+    try { await batchSql(list); return; } catch { /* fall through */ }
+    const errors = [];
+    for (const sql of list) {
+      try { await db.prepare(sql).run(); } catch (err) {
+        errors.push(sql.slice(0, 60) + " :: " +
+          String(err && err.message || err));
+      }
+    }
+    if (errors.length) throw new Error(errors.join(" | "));
+  };
   const want = {
     rfqs: { condition_minimum: "TEXT",
       invited_dealers: "TEXT NOT NULL DEFAULT '[]'",
@@ -832,8 +850,10 @@ async function ensureCoreSchemaInner(db) {
       "PRAGMA defer_foreign_keys = OFF",
     ]));
   }
-  // All additive tables/indexes in one batch (IF NOT EXISTS).
-  await group("ddl", () => batchSql([
+  // Additive tables/indexes, one batch per family (IF NOT EXISTS),
+  // each with per-statement fallback: one rejected statement must
+  // not roll back every other table (production, 2026-12-27).
+  await group("ddl-core", () => batchSqlFallback([
     "CREATE TABLE IF NOT EXISTS trade_inspections (" +
     "id TEXT PRIMARY KEY, trade_id TEXT NOT NULL REFERENCES trades(id), " +
     "inspector_id TEXT NOT NULL REFERENCES participants(id), " +
@@ -859,6 +879,8 @@ async function ensureCoreSchemaInner(db) {
     "attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT, " +
     "sent_at TEXT, last_error TEXT)",
     ...TRUST_TABLES_SQL,
+  ]));
+  await group("ddl-risk", () => batchSqlFallback([
     "CREATE TABLE IF NOT EXISTS risk_controls (" +
     "id TEXT PRIMARY KEY CHECK (id = 'global'), " +
     "trading_halted INTEGER NOT NULL DEFAULT 0 " +
@@ -892,8 +914,14 @@ async function ensureCoreSchemaInner(db) {
     "ON trades(buyer_id, status)",
     "CREATE INDEX IF NOT EXISTS idx_trades_dealer_status " +
     "ON trades(dealer_id, status)",
+  ]));
+  await group("ddl-workspace", () => batchSqlFallback([
     ...ITEM7_TABLES_SQL,
+  ]));
+  await group("ddl-auth", () => batchSqlFallback([
     ...AUTH_TABLES_SQL,
+  ]));
+  await group("ddl-receipts", () => batchSqlFallback([
     ...RECEIPTS_DDL_SQL,
   ]));
   // Pre-alert databases have a notifications CHECK without the
@@ -927,14 +955,14 @@ async function ensureCoreSchemaInner(db) {
         "next_attempt_at, sent_at, last_error FROM notifications_old",
       "DROP TABLE notifications_old",
     ]));
-  await group("notification-indexes", () => batchSql([
+  await group("notification-indexes", () => batchSqlFallback([
     "CREATE INDEX IF NOT EXISTS idx_notifications_recipient " +
     "ON notifications(recipient_id, id)",
     "CREATE INDEX IF NOT EXISTS idx_notifications_outbox " +
     "ON notifications(status, next_attempt_at, id)",
   ]));
   // Backfills + seeds, three batches. All idempotent.
-  await group("backfill-1", () => batchSql([
+  await group("backfill-1", () => batchSqlFallback([
     // Global serial registry from pre-registry inspections (first
     // trade wins). json_each is built into SQLite/D1.
     "INSERT OR IGNORE INTO serial_registry (serial_normalized, " +
@@ -955,10 +983,10 @@ async function ensureCoreSchemaInner(db) {
     "'2026-11-20T00:00:00.000Z'), ('dealer-e','Dealer E','dealer'," +
     "'verified','2026-11-24T00:00:00.000Z')",
   ]));
-  await group("backfill-2", () => batchSql([
+  await group("backfill-2", () => batchSqlFallback([
     AUTH_SEED_SQL, OWNER_SEED_SQL, CITED_TOPUP_SQL, CITED_TOPUP2_SQL,
   ]));
-  await group("backfill-3", () => batchSql([
+  await group("backfill-3", () => batchSqlFallback([
     SAMPLE_RFQS_TOPUP_SQL, SAMPLE_QUOTES_TOPUP_SQL,
     ...CONDITION_BACKFILL_SQL, ...SAMPLE_DISTRIBUTION_SQL,
   ]));

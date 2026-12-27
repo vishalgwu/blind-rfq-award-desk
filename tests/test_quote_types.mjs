@@ -458,7 +458,7 @@ test("empty DB auto-bootstrap (src/schema_sql.js) carries new columns",
     assert.equal(wd.body.quote.status, "withdrawn");
   });
 
-test("migration D1 budget: old DB upgrades in <20 D1 calls, " +
+test("migration D1 budget: old DB upgrades in <25 D1 calls, " +
      "steady state <6 (free-plan 50/invocation)", async () => {
   // Regression 2026-12-27: ensureCoreSchema made ~99 sequential D1
   // calls on the production DB and every API route 503'd with
@@ -491,7 +491,7 @@ test("migration D1 budget: old DB upgrades in <20 D1 calls, " +
   let calls = countCalls();
   const boot = await call(env, "GET", "/api/bootstrap", buyer);
   assert.equal(boot.status, 200, JSON.stringify(boot.body).slice(0, 300));
-  assert.ok(calls() < 20, "migration D1 calls: " + calls());
+  assert.ok(calls() < 25, "migration D1 calls: " + calls());
   // New binding object = new isolate: marker path only.
   calls = countCalls();
   const boot2 = await call(env, "GET", "/api/bootstrap", buyer);

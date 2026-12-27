@@ -669,6 +669,13 @@
   /* Buyer vs Dealer login: two clear doors, sample credentials shown */
   .account{flex-wrap:wrap;justify-content:flex-end}
   .login-choices{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:16px 0}
+  .entry-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:12px 0}
+  .entry-card{border:1px solid rgba(115,115,115,.25);border-radius:18px;padding:14px 16px;background:var(--c-surface)}
+  .entry-card.buyer{border-top:6px solid var(--c-primary)}
+  .entry-card.dealer{border-top:6px solid var(--c-o5)}
+  .entry-card h4{margin:0 0 4px;font-size:16px;color:var(--c-ink)}
+  .entry-card .cred{display:block;font-size:12.5px;color:var(--c-grey);margin:0 0 10px;overflow-wrap:anywhere}
+  .entry-group{margin:0 0 4px;font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:var(--c-grey)}
   @media (max-width:760px){.login-choices{grid-template-columns:1fr}}
   .login-choice{border:1px solid rgba(115,115,115,.22);border-radius:22px;
     padding:20px 22px;background:var(--c-surface);
@@ -765,6 +772,7 @@
       <a class="btn secondary small" href="#/market">View Market prices</a>
       <a class="btn small" id="loginBuyerBtn" href="#/login/buyer">Log in as Buyer</a>
       <a class="btn secondary small" id="loginDealerBtn" href="#/login/dealer">Log in as Dealer</a>
+      <a class="btn secondary small" id="switchBtn" href="#/login" hidden>Switch account</a>
       <button class="btn secondary small" id="logoutBtn" type="button" hidden>Log out</button>
     </div>
   </div>
@@ -889,9 +897,11 @@ function setIdentity(user){
   var loginBuyerBtn = document.getElementById("loginBuyerBtn");
   var loginDealerBtn = document.getElementById("loginDealerBtn");
   var logoutBtn = document.getElementById("logoutBtn");
+  var switchBtn = document.getElementById("switchBtn");
   if (loginBuyerBtn) loginBuyerBtn.hidden = !!user;
   if (loginDealerBtn) loginDealerBtn.hidden = !!user;
   if (logoutBtn) logoutBtn.hidden = !user;
+  if (switchBtn) switchBtn.hidden = !user;
   if (typeof updateRoleChrome === "function") updateRoleChrome();
   if (typeof updateStatusBar === "function") updateStatusBar();
 }
@@ -912,13 +922,17 @@ function roleBannerHtml(){
     '<p>Logged in as ' + esc(label) + ' — your own requests and quotes only. ' +
     'Only dealers you invite see each request; dealers cannot see each other.</p></div>' +
     '<div class="role-actions"><a class="btn" href="#/rfqs">Review quotes &amp; award</a>' +
-    '<a class="btn secondary" href="#/rfqs/new">New request</a></div></div>';
+    '<a class="btn secondary" href="#/rfqs/new">New request</a>' +
+    '<a class="btn secondary" href="#/login">Switch account</a>' +
+    '<button class="btn secondary" type="button" data-logout>Log out</button></div></div>';
   if (session.role === "dealer") return '<div class="role-banner role-dealer">' +
     '<div><span class="role-chip"><span class="role-dot"></span>Viewing as ' + esc(label) + '</span>' +
     '<p>Logged in as ' + esc(label) + ' — requests you are invited to only, ' +
     'your own quote only, rivals hidden. Bid on invited requests below.</p></div>' +
     '<div class="role-actions"><a class="btn" href="#/rfqs">Bid on open requests</a>' +
-    '<a class="btn secondary" href="#/rfqs">My quotes</a></div></div>';
+    '<a class="btn secondary" href="#/rfqs">My quotes</a>' +
+    '<a class="btn secondary" href="#/login">Switch account</a>' +
+    '<button class="btn secondary" type="button" data-logout>Log out</button></div></div>';
   return '<div class="role-banner role-market">' +
     '<div><span class="role-chip"><span class="role-dot"></span>Market · public</span>' +
     '<p>Prices only. Log in as a buyer or dealer to see your own requests and quotes; ' +
@@ -933,7 +947,12 @@ function updateRoleChrome(){
     document.body.setAttribute("data-actor", session.actor);
   }
   var banner = document.getElementById("roleBanner");
-  if (banner) banner.innerHTML = roleBannerHtml();
+  if (banner){
+    banner.innerHTML = roleBannerHtml();
+    Array.prototype.forEach.call(banner.querySelectorAll("[data-logout]"),
+      function(btn){ btn.addEventListener("click", function(){
+        document.getElementById("logoutBtn").click(); }); });
+  }
   var av = document.getElementById("acctAvatar");
   if (av) av.textContent = session.role === "dealer"
     ? "D" + session.actor.slice(-1).toUpperCase()
@@ -1358,7 +1377,7 @@ function dashboardView(){
             '</span>' + step + '</a>';
         }).join("") + '</nav>';
     setView(
-      '<h1>Home — ' + esc(actorLabel()) + '</h1>' + loopStrip + rolePanel +
+      '<h1>Home — ' + esc(actorLabel()) + '</h1>' + entryPanelHtml() + loopStrip + rolePanel +
       '<p class="lead">A verified buyer posts a single request for quote for GPU hardware. ' +
       'Verified dealers answer blind — no dealer sees a rival\u2019s price. Quotes are normalised to a ' +
       'comparable landed cost, non-compliant quotes are flagged, and accepting one quote creates a ' +
@@ -1405,6 +1424,7 @@ function dashboardView(){
       tapeTable(tapeEvents.slice(0, 12)) + '</div>') +
       hardwareCard()
     );
+    bindEntryPanel();
     var guide = document.getElementById("guideBtn");
     if (guide) guide.addEventListener("click", function(){
       if (session.role !== "buyer"){ location.hash = "#/login/buyer"; return; }
@@ -1412,7 +1432,10 @@ function dashboardView(){
       location.hash = target ? "#/rfqs/" + encodeURIComponent(target.id) : "#/rfqs";
       toast("Walkthrough: compare the quotes, accept Dealer B, tick the binding acknowledgement.");
     });
-  }).catch(function(err){ setView(errorHtml(err)); });
+  }).catch(function(err){
+    setView('<h1>Home</h1>' + entryPanelHtml() + errorHtml(err));
+    bindEntryPanel();
+  });
 }
 function sparkline(values){
   if (!values || values.length < 2) return "";
@@ -2671,6 +2694,81 @@ var SAMPLE_ACCOUNTS = [
   ["Dealer D", "dealerd@dealer-d.example", "DealerD-Sample-2026!"],
   ["Dealer E", "dealere@dealer-e.example", "DealerE-Sample-2026!"]
 ];
+
+/* One-click entry panel: ALL sample accounts up front — Buyer 1/2/3
+   and Dealer A/B/C/D/E — on Home and on the login page. Signed in,
+   it says who you are and offers switch / log out instead of silently
+   dropping you into the previous account's view. */
+function entryCardHtml(acct, i){
+  var kind = i < 3 ? "buyer" : "dealer";
+  var short = acct[0].split(" \u00b7 ")[0];
+  var current = session.user && session.user.email === acct[1];
+  return '<div class="entry-card ' + kind + '"><h4>' + esc(acct[0]) +
+    (current ? ' <span class="badge b-sample">current</span>' : '') +
+    '</h4><span class="cred">' + esc(acct[1]) + '<br>' + esc(acct[2]) +
+    '</span><button class="btn' + (kind === "dealer" ? " secondary" : "") +
+    '" type="button" data-entry-login="' + i + '"' +
+    (current ? " disabled" : "") + '>' +
+    (current ? "Logged in as " + esc(short)
+      : (session.user ? "Switch to " : "Log in as ") + esc(short)) +
+    '</button></div>';
+}
+function entryPanelHtml(){
+  var buyers = SAMPLE_ACCOUNTS.slice(0, 3).map(function(a, i){
+    return entryCardHtml(a, i); }).join("");
+  var dealers = SAMPLE_ACCOUNTS.slice(3).map(function(a, i){
+    return entryCardHtml(a, i + 3); }).join("");
+  var head = session.user
+    ? '<h3 style="margin-top:0">You are logged in as ' +
+      esc(session.user.name) + ' (' + esc(actorLabel()) + ')</h3>' +
+      '<p class="lead">This is ' + esc(actorLabel()) +
+      '\u2019s own platform \u2014 only its requests and quotes. ' +
+      'Switch to any buyer or dealer below, or log out.</p>'
+    : '<h3 style="margin-top:0">Choose how to enter \u2014 ' +
+      'Log in as Buyer or Dealer</h3>' +
+      '<p class="lead">Pick a company: each logs in to its own ' +
+      'platform with its own data. Sample login details are printed ' +
+      'on every card \u2014 just click, nothing to ask for.</p>';
+  return '<div class="card role-panel" id="entryPanel">' + head +
+    '<p class="entry-group">Buyers</p><div class="entry-grid">' + buyers +
+    '</div><p class="entry-group">Dealers</p><div class="entry-grid">' +
+    dealers + '</div><div class="row">' +
+    '<a class="btn secondary" href="#/market">View Market prices</a>' +
+    (session.user
+      ? '<button class="btn secondary" type="button" data-entry-logout>' +
+        'Log out</button>' : '') +
+    '</div></div>';
+}
+function bindEntryPanel(){
+  Array.prototype.forEach.call(
+    document.querySelectorAll("[data-entry-login]"), function(btn){
+      btn.addEventListener("click", function(){
+        quickLoginAccount(
+          SAMPLE_ACCOUNTS[Number(btn.getAttribute("data-entry-login"))],
+          btn);
+      });
+    });
+  Array.prototype.forEach.call(
+    document.querySelectorAll("[data-entry-logout]"), function(btn){
+      btn.addEventListener("click", function(){
+        document.getElementById("logoutBtn").click(); });
+    });
+}
+function quickLoginAccount(acct, btn){
+  if (btn) btn.disabled = true;
+  return api("/api/auth/login", {method:"POST", body:{
+    email: acct[1], password: acct[2]
+  }}).then(function(d){
+    setIdentity(d.user);
+    toast("Logged in as " + d.user.name +
+      " \u2014 showing your own data only.");
+    location.hash = "#/rfqs";
+    loadMarketStrip(); checkHealth(); renderRoute();
+  }).catch(function(e){
+    toast(e.message || "Login failed");
+    if (btn) btn.disabled = false;
+  });
+}
 function loginView(mode){
   if (session.user){
     setView('<h1>Logged in</h1><div class="card">' +
@@ -2680,41 +2778,20 @@ function loginView(mode){
       '.</p><p class="muted">You see only your own company data. ' +
       'Log out to sign in as a different buyer or dealer.</p>' +
       '<div class="row"><a class="btn" href="#/rfqs">My requests</a>' +
-      '<button class="btn secondary" type="button" id="loginLogout">Log out</button></div></div>');
+      '<button class="btn secondary" type="button" id="loginLogout">Log out</button></div></div>' +
+      entryPanelHtml());
     document.getElementById("loginLogout").addEventListener("click", function(){
       document.getElementById("logoutBtn").click(); });
+    bindEntryPanel();
     return Promise.resolve();
   }
-  /* Two clear doors. Sample credentials are printed on the cards and
-     prefilled in the form, so a reviewer never has to ask for them. */
-  var buyer = SAMPLE_ACCOUNTS[0], dealer = SAMPLE_ACCOUNTS[3];
-  var focus = mode === "dealer" ? dealer : buyer;
+  var focus = mode === "dealer" ? SAMPLE_ACCOUNTS[3] : SAMPLE_ACCOUNTS[0];
   var focusLabel = mode === "dealer" ? "Dealer" : "Buyer";
-  function choiceCard(kind, acct, title, blurb){
-    return '<div class="login-choice ' + kind + '"><h3>' + title + '</h3>' +
-      '<p>' + blurb + '</p>' +
-      '<span class="cred">Email: <b>' + esc(acct[1]) + '</b><br>' +
-      'Password: <b>' + esc(acct[2]) + '</b></span>' +
-      '<button class="btn" type="button" data-quick-login="' + kind + '">' +
-      'Log in as ' + (kind === "buyer" ? "Buyer" : "Dealer") + '</button></div>';
-  }
-  var rows = SAMPLE_ACCOUNTS.map(function(a, i){
-    return '<tr><td>' + esc(a[0]) + '</td><td>' + esc(a[1]) + '</td><td>' +
-      esc(a[2]) + '</td><td><button class="btn secondary small" type="button" ' +
-      'data-sample="' + i + '">Use</button></td></tr>';
-  }).join("");
   setView('<h1>Log in as Buyer or Dealer</h1>' +
-    '<p class="lead">Pick your side. Each company logs in to its own platform: ' +
-    'your requests, your quotes, nothing of anyone else. ' +
-    'Sample login details are printed below \u2014 just click.</p>' +
-    '<div class="login-choices">' +
-    choiceCard("buyer", buyer, "Log in as Buyer",
-      "Buyer 1 \u00b7 Northwind AI \u2014 post requests, compare blind quotes, award one winner.") +
-    choiceCard("dealer", dealer, "Log in as Dealer",
-      "Dealer A \u2014 bid blind on requests you are invited to; rival prices stay hidden.") +
-    '</div>' +
-    '<p class="muted">Not trading? <a href="#/market">View Market prices</a> ' +
-    'without logging in.</p>' +
+    '<p class="lead">Pick your side and your company. Each company ' +
+    'logs in to its own platform: your requests, your quotes, nothing ' +
+    'of anyone else. All sample accounts are below \u2014 just click.</p>' +
+    entryPanelHtml() +
     '<div class="card"><h3 style="margin-top:0">Log in as ' + focusLabel +
     ' <span class="badge b-sample">Sample</span></h3>' +
     '<form id="loginForm">' +
@@ -2726,28 +2803,13 @@ function loginView(mode){
     esc(focus[2]) + '">' +
     '<p id="loginError" class="muted" role="alert"></p>' +
     '<button class="btn" type="submit" id="loginSubmit">Log in as ' + focusLabel +
-    '</button></form></div>' +
-    '<div class="card sample-more"><h3 style="margin-top:0">Other sample accounts ' +
-    '<span class="badge b-sample">Sample</span></h3>' +
-    '<p class="muted">Buyer 2/3 and Dealer B\u2013E, each with its own separate data.</p>' +
-    '<div style="overflow-x:auto"><table><thead><tr><th>Company</th><th>Email</th>' +
-    '<th>Password</th><th></th></tr></thead><tbody>' + rows +
-    '</tbody></table></div></div>');
+    '</button></form></div>');
+  bindEntryPanel();
   function fillAndSubmit(acct){
     document.getElementById("loginEmail").value = acct[1];
     document.getElementById("loginPassword").value = acct[2];
     document.getElementById("loginForm").requestSubmit();
   }
-  Array.prototype.forEach.call(document.querySelectorAll("[data-quick-login]"), function(btn){
-    btn.addEventListener("click", function(){
-      fillAndSubmit(btn.getAttribute("data-quick-login") === "dealer" ? dealer : buyer);
-    });
-  });
-  Array.prototype.forEach.call(document.querySelectorAll("[data-sample]"), function(btn){
-    btn.addEventListener("click", function(){
-      fillAndSubmit(SAMPLE_ACCOUNTS[Number(btn.getAttribute("data-sample"))]);
-    });
-  });
   document.getElementById("loginForm").addEventListener("submit", function(ev){
     ev.preventDefault();
     var btn = document.getElementById("loginSubmit");
