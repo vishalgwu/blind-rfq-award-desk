@@ -2871,6 +2871,23 @@ test("homepage has no account list; top-bar Buyer/Dealer dropdowns only", () => 
   assert.ok(html.includes('"/api/auth/logout"'));
   assert.ok(html.includes('"#/login/account-" + idx'));
   assert.ok(html.includes("btn.disabled = false"));
+  // Regression: loginView once called an undefined helper before
+  // attaching the submit handler, so Log in never posted (reported
+  // Buyer 1 -> Dealer B). No undefined entry-panel call may return,
+  // and the submit handler must be attached in loginView.
+  assert.ok(!html.includes("bindEntryPanel"), "no undefined login helper");
+  const login = html.slice(html.indexOf("function loginView(mode)"),
+    html.indexOf("function logout()"));
+  assert.ok(login.includes('getElementById("loginForm").addEventListener("submit"'));
+  assert.ok(login.includes('api("/api/auth/login"'));
+  // Simple logic only: top-right dropdowns are the ONLY login entry
+  // (no homepage/marketplace login buttons, no Switch account link);
+  // account click -> logout -> one prefilled login page -> Log in ->
+  // homepage desk.
+  assert.ok(!html.includes("#/login/buyer") && !html.includes("#/login/dealer"));
+  assert.ok(!html.includes("Switch account"));
+  assert.ok(login.includes('location.hash = "#/dashboard"'),
+    "login redirects to homepage desk");
   const dash = html.slice(html.indexOf("function dashboardView()"),
     html.indexOf("function sparkline"));
   assert.ok(dash.includes("<h2>Market prices</h2>"));

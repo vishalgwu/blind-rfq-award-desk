@@ -212,3 +212,54 @@ test("auth: logout->login cycles all 8 accounts repeat (5 rounds)", async () => 
     }
   }
 });
+
+test("auth: every buyer<->dealer cross switch (logout then login)", async () => {
+  const buyers = [
+    ["buyer1@northwind.example", "Buyer1-Sample-2026!", "buyer-1"],
+    ["buyer2@helios.example", "Buyer2-Sample-2026!", "buyer-2"],
+    ["buyer3@vertex.example", "Buyer3-Sample-2026!", "buyer-3"],
+  ];
+  const dealers = [
+    ["dealera@dealer-a.example", "DealerA-Sample-2026!", "dealer-a"],
+    ["dealerb@dealer-b.example", "DealerB-Sample-2026!", "dealer-b"],
+    ["dealerc@dealer-c.example", "DealerC-Sample-2026!", "dealer-c"],
+    ["dealerd@dealer-d.example", "DealerD-Sample-2026!", "dealer-d"],
+    ["dealere@dealer-e.example", "DealerE-Sample-2026!", "dealer-e"],
+  ];
+  // Includes the reported Buyer 1 -> Dealer B flow. Fresh env per
+  // source account keeps the login rate cap out of the matrix.
+  let crossIp = 0;
+  for (const [src, targets] of [[buyers, dealers], [dealers, buyers]]) {
+    for (const [sEmail, sPw, sPid] of src) {
+      const env = makeEnv();
+      // Unique IP per source: the per-IP login cap is isolate-global
+      // and this matrix performs >120 logins in one process.
+      const ip = { "x-forwarded-for": "10.9." + (++crossIp) + ".1" };
+      let r = await call(env, "POST", "/api/auth/login",
+        { headers: ip, body: { email: sEmail, password: sPw } });
+      assert.equal(r.status, 200, sEmail);
+      assert.equal(r.body.user.participant_id, sPid);
+      let token = r.body.session_token;
+      for (const [tEmail, tPw, tPid] of targets) {
+        const out = await call(env, "POST", "/api/auth/logout",
+          { headers: { authorization: "Bearer " + token }, body: {} });
+        assert.equal(out.status, 200, `${sPid} logout`);
+        r = await call(env, "POST", "/api/auth/login",
+          { headers: ip, body: { email: tEmail, password: tPw } });
+        assert.equal(r.status, 200, `${sPid} -> ${tPid}`);
+        assert.equal(r.body.user.participant_id, tPid);
+        token = r.body.session_token;
+        const me = await call(env, "GET", "/api/auth/me",
+          { headers: { authorization: "Bearer " + token } });
+        assert.equal(me.body.user.participant_id, tPid);
+        // Switch back to the source for the next target.
+        await call(env, "POST", "/api/auth/logout",
+          { headers: { authorization: "Bearer " + token }, body: {} });
+        r = await call(env, "POST", "/api/auth/login",
+          { headers: ip, body: { email: sEmail, password: sPw } });
+        assert.equal(r.status, 200, `${tPid} -> ${sPid}`);
+        token = r.body.session_token;
+      }
+    }
+  }
+});

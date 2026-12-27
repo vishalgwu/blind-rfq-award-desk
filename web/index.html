@@ -918,7 +918,6 @@ function roleBannerHtml(){
     'Only dealers you invite see each request; dealers cannot see each other.</p></div>' +
     '<div class="role-actions"><a class="btn" href="#/rfqs">Review quotes &amp; award</a>' +
     '<a class="btn secondary" href="#/rfqs/new">New request</a>' +
-    '<a class="btn secondary" href="#/login">Switch account</a>' +
     '<button class="btn secondary" type="button" data-logout>Log out</button></div></div>';
   if (session.role === "dealer") return '<div class="role-banner role-dealer">' +
     '<div><span class="role-chip"><span class="role-dot"></span>Viewing as ' + esc(label) + '</span>' +
@@ -926,14 +925,13 @@ function roleBannerHtml(){
     'your own quote only, rivals hidden. Bid on invited requests below.</p></div>' +
     '<div class="role-actions"><a class="btn" href="#/rfqs">Bid on open requests</a>' +
     '<a class="btn secondary" href="#/rfqs">My quotes</a>' +
-    '<a class="btn secondary" href="#/login">Switch account</a>' +
     '<button class="btn secondary" type="button" data-logout>Log out</button></div></div>';
   return '<div class="role-banner role-market">' +
     '<div><span class="role-chip"><span class="role-dot"></span>Market · public</span>' +
-    '<p>Prices only. Log in as a buyer or dealer to see your own requests and quotes; ' +
+    '<p>Prices only. Use the Log in as Buyer / Log in as Dealer menus ' +
+    'in the top-right corner to see your own requests and quotes; ' +
     'private requests, quotes and addresses stay hidden.</p></div>' +
-    '<div class="role-actions"><a class="btn" href="#/login/buyer">Log in as Buyer</a>' +
-    '<a class="btn secondary" href="#/login/dealer">Log in as Dealer</a>' +
+    '<div class="role-actions">' +
     '<a class="btn secondary" href="#/market">View Market prices</a></div></div>';
 }
 function updateRoleChrome(){
@@ -1411,7 +1409,7 @@ function dashboardView(){
     );
     var guide = document.getElementById("guideBtn");
     if (guide) guide.addEventListener("click", function(){
-      if (session.role !== "buyer"){ location.hash = "#/login/buyer"; return; }
+      if (session.role !== "buyer"){ location.hash = "#/login/account-0"; return; }
       var target = rfqs.filter(function(r){ return r.status === "open"; })[0] || rfqs[0];
       location.hash = target ? "#/rfqs/" + encodeURIComponent(target.id) : "#/rfqs";
       toast("Walkthrough: compare the quotes, accept Dealer B, tick the binding acknowledgement.");
@@ -2728,6 +2726,8 @@ function bindSampleLoginButtons(){
 function selectLoginAccount(idx, btn){
   var acct = SAMPLE_ACCOUNTS[idx];
   if (!acct) return Promise.resolve();
+  ["buyerMenu", "dealerMenu"].forEach(function(id){
+    var m = document.getElementById(id); if (m) m.hidden = true; });
   if (btn) btn.disabled = true;
   var wasLoggedIn = !!session.user;
   var done = function(){
@@ -2783,7 +2783,6 @@ function loginView(mode){
     '<p id="loginError" class="muted" role="alert"></p>' +
     '<button class="btn" type="submit" id="loginSubmit">Log in as ' + focusLabel +
     '</button></form></div>');
-  bindEntryPanel();
   function fillAndSubmit(acct){
     document.getElementById("loginEmail").value = acct[1];
     document.getElementById("loginPassword").value = acct[2];
@@ -2801,7 +2800,7 @@ function loginView(mode){
       btn.disabled = false;
       setIdentity(d.user);
       toast("Logged in as " + d.user.name + " \u2014 showing your own data only.");
-      location.hash = "#/rfqs";
+      location.hash = "#/dashboard";
       loadMarketStrip(); checkHealth();
     }).catch(function(e){
       err.textContent = e.message;
@@ -2827,9 +2826,8 @@ function workspaceView(){
   if (!session.user){
     setView('<h1>Watchlists &amp; fleet</h1><div class="card">' +
       '<p class="muted">Log in as your company to manage watchlists, ' +
-      'templates, API keys, webhooks and your fleet register.</p>' +
-      '<a class="btn" href="#/login/buyer">Log in as Buyer</a> ' +
-      '<a class="btn secondary" href="#/login/dealer">Log in as Dealer</a></div>');
+      'templates, API keys, webhooks and your fleet register. Use the ' +
+      'Log in as Buyer / Log in as Dealer menus in the top-right corner.</p></div>');
     return Promise.resolve();
   }
   setView('<h1>Watchlists &amp; fleet</h1>' +
@@ -3043,8 +3041,8 @@ function settingsView(){
     'what your company can see and do. Dealers never see rival quotes or the buyer street address.</p>' +
     (session.user
       ? '<button class="btn secondary" type="button" id="settingsLogout">Log out</button>'
-      : '<a class="btn" href="#/login/buyer">Log in as Buyer</a> ' +
-        '<a class="btn secondary" href="#/login/dealer">Log in as Dealer</a>') + '</div>' +
+      : '<p class="muted">Use the Log in as Buyer / Log in as Dealer ' +
+        'menus in the top-right corner.</p>') + '</div>' +
     '<div class="card"><h3>Trading safety</h3><div id="settingsRisk">' +
     '<p class="muted">Loading price collar, exposure limit and trading status…</p></div>' +
     '<p><a class="btn secondary" href="#/workspace">Watchlists, alerts, templates, API keys &amp; fleet</a></p></div>' +
