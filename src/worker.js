@@ -4096,7 +4096,11 @@ async function handleApi(request, env, url) {
       "db_not_configured");
   const path = url.pathname;
   const method = request.method;
-  await ensureCoreSchema(db);
+  try { await ensureCoreSchema(db); } catch (err) {
+    return fail(503, "database schema not loaded yet: run db/schema.sql " +
+      "once in the D1 console (" + String(err && err.message || err) + ")",
+      "schema_not_loaded");
+  }
   const bodyText = method === "POST" ? await request.text() : "";
   let body = null;
   if (bodyText) { try { body = JSON.parse(bodyText); } catch { body = null; } }
