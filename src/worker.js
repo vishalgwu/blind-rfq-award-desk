@@ -344,6 +344,7 @@ function rateLimit(request, env, path, method) {
 // existed; fresh databases get them from db/schema.sql. Once per isolate
 // per DB binding (WeakSet), PRAGMA-checked, idempotent.
 const _coreSchemaReady = new WeakSet();
+let _ensureErrors = [];
 // Idempotent cited-data top-up for already-bootstrapped databases:
 // INSERT OR IGNORE dedupes on the cited unique index, runs once per
 // isolate cold start, no reset needed. Mirrors db/schema.sql top-up.
@@ -636,7 +637,10 @@ const ITEM7_TABLES_SQL = [
 const CORE_SCHEMA_VERSION = "2026-12-27-batch-v2";
 async function ensureCoreSchema(db) {
   // Never throw: a migration failure must degrade, not 503 the API.
+  _ensureErrors = [];
   try { await ensureCoreSchemaInner(db); } catch (err) {
+    _ensureErrors.push("ensure: " +
+      String(err && err.message || err).slice(0, 300));
     console.error(JSON.stringify({ level: "error",
       message: "core schema ensure failed (degraded): " +
         String(err && err.message || err) }));
@@ -656,6 +660,8 @@ async function ensureCoreSchemaInner(db) {
   const group = async (name, fn) => {
     try { await fn(); } catch (err) {
       allOk = false;
+      _ensureErrors.push(name + ": " +
+        String(err && err.message || err).slice(0, 300));
       console.error(JSON.stringify({ level: "error",
         message: "core schema group failed (degraded, will retry): " +
           name + ": " + String(err && err.message || err) }));
@@ -983,8 +989,14 @@ async function ensureCoreSchemaInner(db) {
     "'2026-11-20T00:00:00.000Z'), ('dealer-e','Dealer E','dealer'," +
     "'verified','2026-11-24T00:00:00.000Z')",
   ]));
-  await group("backfill-2", () => batchSqlFallback([
-    AUTH_SEED_SQL, OWNER_SEED_SQL, CITED_TOPUP_SQL, CITED_TOPUP2_SQL,
+  await group("backfill-auth-seed", () => batchSqlFallback([
+    AUTH_SEED_SQL, OWNER_SEED_SQL,
+  ]));
+  await group("backfill-cited-1", () => batchSqlFallback([
+    CITED_TOPUP_SQL,
+  ]));
+  await group("backfill-cited-2", () => batchSqlFallback([
+    CITED_TOPUP2_SQL,
   ]));
   await group("backfill-3", () => batchSqlFallback([
     SAMPLE_RFQS_TOPUP_SQL, SAMPLE_QUOTES_TOPUP_SQL,
@@ -2134,19 +2146,20 @@ async function marketData(db) {
   // One batch: cited observations + receipt chain heads in window.
   // The mark is computed from receipts (settled trades) only; the
   // anonymised settled observations remain for history/back-compat.
-  const [obsRes, receiptRes] = await db.batch([
-    db.prepare(
-      "SELECT source, source_url, metric, gpu, configuration, condition, " +
-      "value_cents, value_low_cents, value_high_cents, unit, observed_date, " +
-      "accessed_date, note FROM market_observations WHERE kind = 'cited' " +
-      "ORDER BY gpu, metric, condition"),
-    db.prepare(
+  const obsRes = await db.prepare(
+    "SELECT source, source_url, metric, gpu, configuration, condition, " +
+    "value_cents, value_low_cents, value_high_cents, unit, observed_date, " +
+    "accessed_date, note FROM market_observations WHERE kind = 'cited' " +
+    "ORDER BY gpu, metric, condition").all();
+  let receiptRes = { results: [] };
+  try {
+    receiptRes = await db.prepare(
       "SELECT gpu, asset_type, condition, unit, unit_cents, quantity, " +
       "is_sample, settled_at FROM receipts WHERE " + RECEIPT_HEAD_WHERE +
       " AND settled_at >= ? AND settled_at <= ? " +
       "ORDER BY gpu, asset_type, condition, unit_cents")
-      .bind(windowStart.toISOString(), windowEnd.toISOString()),
-  ]);
+      .bind(windowStart.toISOString(), windowEnd.toISOString()).all();
+  } catch { /* receipts not migrated yet: cited prices still serve */ }
   const observations = obsRes.results.map((o) => ({
     ...o, condition: marketCondition(o.condition),
     label: "Real public data" }));
@@ -8182,7 +8195,7 @@ async function handleOwnerHealth(db, env) {
     started_at: STARTED_AT,
     uptime_seconds: Math.max(0, Math.floor(
       (Date.now() - Date.parse(STARTED_AT)) / 1000)),
-    counts, reconciliation: rec,
+    counts, reconciliation: rec, ensure_errors: _ensureErrors,
     config: { platform_fee_bps: platformFeeBps(env),
       risk: riskConfig(env),
       trading_halted: (await riskControls(db)).trading_halted,
