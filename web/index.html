@@ -666,6 +666,25 @@
   .loop-strip .loop-arrow{align-self:center;color:var(--c-primary);font-weight:800;font-size:17px}
   @media (max-width:760px){.loop-strip .loop-arrow{display:none}
     .loop-strip a.loop-step{flex:1 1 42%}}
+  /* Buyer vs Dealer login: two clear doors, sample credentials shown */
+  .account{flex-wrap:wrap;justify-content:flex-end}
+  .login-choices{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:16px 0}
+  @media (max-width:760px){.login-choices{grid-template-columns:1fr}}
+  .login-choice{border:1px solid rgba(115,115,115,.22);border-radius:22px;
+    padding:20px 22px;background:var(--c-surface);
+    box-shadow:0 8px 28px rgba(38,38,38,.06)}
+  .login-choice.buyer{border-top:8px solid var(--c-primary)}
+  .login-choice.dealer{border-top:8px solid var(--c-o5)}
+  .login-choice h3{margin:0 0 6px;font-size:19px;color:var(--c-ink)}
+  .login-choice p{margin:0 0 12px;color:var(--c-grey);font-size:14.5px}
+  .login-choice .cred{display:block;background:var(--c-bg);
+    border:1px dashed rgba(115,115,115,.35);border-radius:14px;
+    padding:12px 14px;margin:0 0 14px;font-size:14px;color:var(--c-ink);
+    overflow-wrap:anywhere}
+  .login-choice .cred b{color:var(--c-burnt)}
+  .login-choice .btn{width:100%;text-align:center}
+  .sample-more{font-size:13.5px}
+  .sample-more td,.sample-more th{padding:8px}
 </style>
 </head>
 <body>
@@ -702,8 +721,9 @@
     <div class="account">
       <span class="avatar" id="acctAvatar" aria-hidden="true">B</span>
       <span id="acctLabel" class="muted">Market · public prices</span>
-      <a class="btn secondary small" href="#/market">Market</a>
-      <a class="btn small" id="loginBtn" href="#/login">Log in</a>
+      <a class="btn secondary small" href="#/market">View Market prices</a>
+      <a class="btn small" id="loginBuyerBtn" href="#/login/buyer">Log in as Buyer</a>
+      <a class="btn secondary small" id="loginDealerBtn" href="#/login/dealer">Log in as Dealer</a>
       <button class="btn secondary small" id="logoutBtn" type="button" hidden>Log out</button>
     </div>
   </div>
@@ -825,9 +845,11 @@ function setIdentity(user){
     ? (user.name + " · " + actorLabel() +
        (user.sample_account ? " · Sample account" : ""))
     : "Market · public prices";
-  var loginBtn = document.getElementById("loginBtn");
+  var loginBuyerBtn = document.getElementById("loginBuyerBtn");
+  var loginDealerBtn = document.getElementById("loginDealerBtn");
   var logoutBtn = document.getElementById("logoutBtn");
-  if (loginBtn) loginBtn.hidden = !!user;
+  if (loginBuyerBtn) loginBuyerBtn.hidden = !!user;
+  if (loginDealerBtn) loginDealerBtn.hidden = !!user;
   if (logoutBtn) logoutBtn.hidden = !user;
   if (typeof updateRoleChrome === "function") updateRoleChrome();
   if (typeof updateStatusBar === "function") updateStatusBar();
@@ -860,8 +882,9 @@ function roleBannerHtml(){
     '<div><span class="role-chip"><span class="role-dot"></span>Market · public</span>' +
     '<p>Prices only. Log in as a buyer or dealer to see your own requests and quotes; ' +
     'private requests, quotes and addresses stay hidden.</p></div>' +
-    '<div class="role-actions"><a class="btn" href="#/login">Log in</a>' +
-    '<a class="btn secondary" href="#/market">See prices</a></div></div>';
+    '<div class="role-actions"><a class="btn" href="#/login/buyer">Log in as Buyer</a>' +
+    '<a class="btn secondary" href="#/login/dealer">Log in as Dealer</a>' +
+    '<a class="btn secondary" href="#/market">View Market prices</a></div></div>';
 }
 function updateRoleChrome(){
   if (document.body){
@@ -1189,11 +1212,13 @@ function dashboardView(){
         'Rival prices stay hidden; you only ever see your own quote.</p>' +
         '<div class="row"><a class="btn" href="#/rfqs">Bid on open requests</a>' +
         '<a class="btn secondary" href="#/rfqs">My quotes (' + myQuotes.length + ')</a></div></div>'
-      : '<div class="card role-panel"><h3 style="margin-top:0">Market home — prices only</h3>' +
-        '<p class="lead">Public cited prices and the settled-trade mark. ' +
-        'Private requests and individual quotes are hidden in this view.</p>' +
-        '<div class="row"><a class="btn" href="#/market">See prices</a>' +
-        '<a class="btn secondary" href="#/research">Research</a></div></div>';
+      : '<div class="card role-panel"><h3 style="margin-top:0">Choose how to enter</h3>' +
+        '<p class="lead">You are viewing public Market prices. Log in as a buyer to post ' +
+        'requests and compare quotes, or as a dealer to bid blind on invited requests. ' +
+        'Sample login details are shown on the next screen — nothing to ask for.</p>' +
+        '<div class="row"><a class="btn" href="#/login/buyer">Log in as Buyer</a>' +
+        '<a class="btn secondary" href="#/login/dealer">Log in as Dealer</a>' +
+        '<a class="btn secondary" href="#/market">View Market prices</a></div></div>';
     var loopStrip =
       '<nav class="loop-strip" aria-label="How the desk works">' +
       ["Post request","Blind quotes","Award one","Inspect &amp; settle","Settled price"]
@@ -1252,7 +1277,7 @@ function dashboardView(){
     );
     var guide = document.getElementById("guideBtn");
     if (guide) guide.addEventListener("click", function(){
-      if (session.role !== "buyer"){ location.hash = "#/login"; return; }
+      if (session.role !== "buyer"){ location.hash = "#/login/buyer"; return; }
       var target = rfqs.filter(function(r){ return r.status === "open"; })[0] || rfqs[0];
       location.hash = target ? "#/rfqs/" + encodeURIComponent(target.id) : "#/rfqs";
       toast("Walkthrough: compare the quotes, accept Dealer B, tick the binding acknowledgement.");
@@ -2170,12 +2195,12 @@ var SAMPLE_ACCOUNTS = [
   ["Dealer D", "dealerd@dealer-d.example", "DealerD-Sample-2026!"],
   ["Dealer E", "dealere@dealer-e.example", "DealerE-Sample-2026!"]
 ];
-function loginView(){
+function loginView(mode){
   if (session.user){
     setView('<h1>Logged in</h1><div class="card">' +
       '<p>You are logged in as <b>' + esc(session.user.name) + '</b> (' +
       esc(session.user.email) + '), ' + esc(actorLabel()) +
-      (session.user.sample_account ? ' · <span class="badge b-sample">Sample account</span>' : '') +
+      (session.user.sample_account ? ' \u00b7 <span class="badge b-sample">Sample account</span>' : '') +
       '.</p><p class="muted">You see only your own company data. ' +
       'Log out to sign in as a different buyer or dealer.</p>' +
       '<div class="row"><a class="btn" href="#/rfqs">My requests</a>' +
@@ -2184,37 +2209,67 @@ function loginView(){
       document.getElementById("logoutBtn").click(); });
     return Promise.resolve();
   }
+  /* Two clear doors. Sample credentials are printed on the cards and
+     prefilled in the form, so a reviewer never has to ask for them. */
+  var buyer = SAMPLE_ACCOUNTS[0], dealer = SAMPLE_ACCOUNTS[3];
+  var focus = mode === "dealer" ? dealer : buyer;
+  var focusLabel = mode === "dealer" ? "Dealer" : "Buyer";
+  function choiceCard(kind, acct, title, blurb){
+    return '<div class="login-choice ' + kind + '"><h3>' + title + '</h3>' +
+      '<p>' + blurb + '</p>' +
+      '<span class="cred">Email: <b>' + esc(acct[1]) + '</b><br>' +
+      'Password: <b>' + esc(acct[2]) + '</b></span>' +
+      '<button class="btn" type="button" data-quick-login="' + kind + '">' +
+      'Log in as ' + (kind === "buyer" ? "Buyer" : "Dealer") + '</button></div>';
+  }
   var rows = SAMPLE_ACCOUNTS.map(function(a, i){
     return '<tr><td>' + esc(a[0]) + '</td><td>' + esc(a[1]) + '</td><td>' +
       esc(a[2]) + '</td><td><button class="btn secondary small" type="button" ' +
       'data-sample="' + i + '">Use</button></td></tr>';
   }).join("");
-  setView('<h1>Log in</h1>' +
-    '<p class="lead">Buyers and dealers log in to their own platform: your requests, ' +
-    'your quotes, nothing of anyone else. Market prices stay public — ' +
-    '<a href="#/market">see prices without logging in</a>.</p>' +
-    '<div class="card"><form id="loginForm">' +
+  setView('<h1>Log in as Buyer or Dealer</h1>' +
+    '<p class="lead">Pick your side. Each company logs in to its own platform: ' +
+    'your requests, your quotes, nothing of anyone else. ' +
+    'Sample login details are printed below \u2014 just click.</p>' +
+    '<div class="login-choices">' +
+    choiceCard("buyer", buyer, "Log in as Buyer",
+      "Buyer 1 \u00b7 Northwind AI \u2014 post requests, compare blind quotes, award one winner.") +
+    choiceCard("dealer", dealer, "Log in as Dealer",
+      "Dealer A \u2014 bid blind on requests you are invited to; rival prices stay hidden.") +
+    '</div>' +
+    '<p class="muted">Not trading? <a href="#/market">View Market prices</a> ' +
+    'without logging in.</p>' +
+    '<div class="card"><h3 style="margin-top:0">Log in as ' + focusLabel +
+    ' <span class="badge b-sample">Sample</span></h3>' +
+    '<form id="loginForm">' +
     '<label for="loginEmail">Email</label>' +
-    '<input id="loginEmail" type="email" autocomplete="username" required ' +
-    'placeholder="buyer1@northwind.example">' +
+    '<input id="loginEmail" type="email" autocomplete="username" required value="' +
+    esc(focus[1]) + '">' +
     '<label for="loginPassword">Password</label>' +
-    '<input id="loginPassword" type="password" autocomplete="current-password" required>' +
+    '<input id="loginPassword" type="text" autocomplete="current-password" required value="' +
+    esc(focus[2]) + '">' +
     '<p id="loginError" class="muted" role="alert"></p>' +
-    '<button class="btn" type="submit" id="loginSubmit">Log in</button>' +
-    '</form></div>' +
-    '<div class="card"><h3 style="margin-top:0">Sample accounts ' +
+    '<button class="btn" type="submit" id="loginSubmit">Log in as ' + focusLabel +
+    '</button></form></div>' +
+    '<div class="card sample-more"><h3 style="margin-top:0">Other sample accounts ' +
     '<span class="badge b-sample">Sample</span></h3>' +
-    '<p class="muted">Seeded accounts for review. Each one sees only its own data — ' +
-    'log in as Dealer A, then as Buyer 1, and compare.</p>' +
+    '<p class="muted">Buyer 2/3 and Dealer B\u2013E, each with its own separate data.</p>' +
     '<div style="overflow-x:auto"><table><thead><tr><th>Company</th><th>Email</th>' +
     '<th>Password</th><th></th></tr></thead><tbody>' + rows +
     '</tbody></table></div></div>');
+  function fillAndSubmit(acct){
+    document.getElementById("loginEmail").value = acct[1];
+    document.getElementById("loginPassword").value = acct[2];
+    document.getElementById("loginForm").requestSubmit();
+  }
+  Array.prototype.forEach.call(document.querySelectorAll("[data-quick-login]"), function(btn){
+    btn.addEventListener("click", function(){
+      fillAndSubmit(btn.getAttribute("data-quick-login") === "dealer" ? dealer : buyer);
+    });
+  });
   Array.prototype.forEach.call(document.querySelectorAll("[data-sample]"), function(btn){
     btn.addEventListener("click", function(){
-      var a = SAMPLE_ACCOUNTS[Number(btn.getAttribute("data-sample"))];
-      document.getElementById("loginEmail").value = a[1];
-      document.getElementById("loginPassword").value = a[2];
-      document.getElementById("loginForm").requestSubmit();
+      fillAndSubmit(SAMPLE_ACCOUNTS[Number(btn.getAttribute("data-sample"))]);
     });
   });
   document.getElementById("loginForm").addEventListener("submit", function(ev){
@@ -2227,7 +2282,7 @@ function loginView(){
       password: document.getElementById("loginPassword").value
     }}).then(function(d){
       setIdentity(d.user);
-      toast("Logged in as " + d.user.name + " — showing your own data only.");
+      toast("Logged in as " + d.user.name + " \u2014 showing your own data only.");
       location.hash = "#/rfqs";
       loadMarketStrip(); checkHealth();
     }).catch(function(e){
@@ -2261,7 +2316,8 @@ function settingsView(){
     'what your company can see and do. Dealers never see rival quotes or the buyer street address.</p>' +
     (session.user
       ? '<button class="btn secondary" type="button" id="settingsLogout">Log out</button>'
-      : '<a class="btn" href="#/login">Log in</a>') + '</div>' +
+      : '<a class="btn" href="#/login/buyer">Log in as Buyer</a> ' +
+        '<a class="btn secondary" href="#/login/dealer">Log in as Dealer</a>') + '</div>' +
     '<div class="card"><h3>Sample data</h3>' +
     '<p class="muted">Reset restores the seeded sample scenario in the database ' +
     '(one open H100 RFQ, three blind quotes) and clears trades, audit and sample observations. ' +
@@ -3017,7 +3073,7 @@ function currentRoute(){
   if (parts[0] === "audit" || parts[0] === "activity") return {name:"activity"};
   if (parts[0] === "participants") return {name:"participants"};
   if (parts[0] === "settings") return {name:"settings"};
-  if (parts[0] === "login") return {name:"login"};
+  if (parts[0] === "login") return {name:"login", mode:parts[1] || ""};
   return {name:"dashboard"};
 }
 var CRUMBS = {dashboard:["Trading Desk"], rfqs:["Trading","RFQ Blotter"], "rfq-new":["Trading","RFQs","Create RFQ"],
@@ -3042,7 +3098,7 @@ function renderRoute(){
       (key === "intake" && route.name === "intake-detail");
     a.className = active ? "active" : "";
   });
-  if (route.name === "login") return loginView();
+  if (route.name === "login") return loginView(route.mode);
   if (!session.user && ["rfqs","rfq-new","rfq-detail","intake",
       "intake-detail"].includes(route.name)) return loginView();
   if (route.name === "dashboard") return dashboardView();
