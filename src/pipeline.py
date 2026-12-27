@@ -21,7 +21,25 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rfq_desk import CATALOG  # noqa: E402
 
 METRICS = {"reference_value", "median_ask", "rental_median"}
-UNITS = {"usd_per_node", "usd_per_gpu_hour"}
+UNITS = {"usd_per_node", "usd_per_gpu_hour", "usd_per_gpu", "usd_per_rack"}
+
+
+def _catalog_slugs() -> set[str]:
+    """Observation slugs validate against the full hardware catalog
+    (src/catalog.json: NVIDIA + AMD + Intel SKUs), not only the narrower
+    tradeable set in rfq_desk.CATALOG — cited market data legitimately
+    covers GPUs the desk does not yet trade. Unknown slugs still reject."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "catalog.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            slugs = {s["gpu_slug"] for s in json.load(fh)["skus"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        slugs = set()
+    return slugs | CATALOG
+
+
+KNOWN_SLUGS = _catalog_slugs()
 CONDITIONS = {"used", "new", "n/a"}
 REQUIRED = ["source", "source_url", "metric", "gpu_slug", "configuration",
             "condition", "unit", "observed_date", "accessed_date"]
@@ -47,7 +65,7 @@ def validate_observation(obs: dict, today: date | None = None) -> list[str]:
         errors.append(f"unknown unit {obs['unit']}")
     if obs["condition"] not in CONDITIONS:
         errors.append(f"unknown condition {obs['condition']}")
-    if obs["gpu_slug"] not in CATALOG:
+    if obs["gpu_slug"] not in KNOWN_SLUGS:
         errors.append(f"unknown gpu_slug {obs['gpu_slug']}")
     if not str(obs["source_url"]).startswith("https://"):
         errors.append("source_url must be https")
@@ -70,6 +88,13 @@ def validate_observation(obs: dict, today: date | None = None) -> list[str]:
         errors.append("usd_per_node value implausibly small; unit mismatch?")
     if point is not None and obs["unit"] == "usd_per_gpu_hour" and point > 100_000:
         errors.append("usd_per_gpu_hour value implausibly large; unit mismatch?")
+    # Bare-card appraisals run thousands to tens of thousands of dollars;
+    # a rack is millions. Same mismatch guard, per legitimate unit.
+    if point is not None and obs["unit"] == "usd_per_gpu" \
+            and not 100_000 <= point <= 10_000_000:
+        errors.append("usd_per_gpu value outside bare-card range; unit mismatch?")
+    if point is not None and obs["unit"] == "usd_per_rack" and point < 10_000_000:
+        errors.append("usd_per_rack value implausibly small; unit mismatch?")
     try:
         observed = date.fromisoformat(obs["observed_date"])
         accessed = date.fromisoformat(obs["accessed_date"])
