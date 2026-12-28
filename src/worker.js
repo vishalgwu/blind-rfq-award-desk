@@ -588,7 +588,7 @@ const ITEM7_TABLES_SQL = [
 // Core-schema migration version. Bump whenever ensureCoreSchema gains
 // a step; the marker row in system_secrets lets steady-state cold
 // starts skip the whole migration after one probe query.
-const CORE_SCHEMA_VERSION = "2026-12-27-batch-v3";
+const CORE_SCHEMA_VERSION = "2026-12-28-batch-v4";
 async function ensureCoreSchema(db) {
   // Never throw: a migration failure must degrade, not 503 the API.
   _ensureErrors = [];
