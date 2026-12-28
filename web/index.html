@@ -646,6 +646,8 @@
     background:var(--c-surface);border:1px solid rgba(115,115,115,.25);border-radius:16px;
     box-shadow:0 16px 40px rgba(38,38,38,.16);padding:8px}
   .login-menu[hidden]{display:none}
+  [hidden]{display:none!important}
+  input::placeholder{color:#a8a29e;font-style:italic;opacity:1}
   .login-menu button{display:block;width:100%;text-align:left;background:none;border:0;
     padding:10px 12px;border-radius:10px;cursor:pointer;font:inherit;color:var(--c-ink)}
   .login-menu button:hover,.login-menu button:focus{background:var(--c-bg)}
@@ -909,7 +911,8 @@ function setIdentity(user, opts){
     : {role:"market", actor:"market", user:null};
   var label = document.getElementById("acctLabel");
   if (label) label.textContent = nextUser
-    ? (nextUser.name + " \u00b7 " + actorLabel() +
+    ? ((nextUser.name && nextUser.name !== actorLabel()
+         ? nextUser.name + " \u00b7 " + actorLabel() : actorLabel()) +
        (nextUser.sample_account ? " \u00b7 Sample account" : ""))
     : "Market \u00b7 public prices";
   var logoutBtn = document.getElementById("logoutBtn");
@@ -1049,8 +1052,7 @@ function roleBannerHtml(){
     '<p>Prices only. Use the Log in as Buyer / Log in as Dealer menus ' +
     'in the top-right corner to see your own requests and quotes; ' +
     'private requests, quotes and addresses stay hidden.</p></div>' +
-    '<div class="role-actions">' +
-    '<a class="btn secondary" href="#/market">View Market prices</a></div></div>';
+    '</div></div>';
 }
 function updateRoleChrome(){
   if (document.body){
@@ -1335,7 +1337,9 @@ function rfqDelivery(r){
   var state = pick(r, ["delivery_state","deliveryState"], null);
   var street = pick(r, ["delivery_street","deliveryStreet"], null);
   if (city || street) return [street, city, state].filter(Boolean).join(", ");
-  if (state) return state + " (city/street hidden until award)";
+  if (state) return state + (r.status === "open"
+    ? " (city/street hidden until award)"
+    : " (city/street shared only with the winning dealer)");
   return "—";
 }
 function tradeWinner(t){ return pick(t, ["winner_name","dealer_name","dealerName","winner","winner_id","dealer_id","dealerId"], "—"); }
@@ -1372,14 +1376,13 @@ function unwrapRfqs(list){
 function myResultText(r){
   if (!r) return "";
   if (r.outcome === "won")
-    return "You won" + (r.rank ? " — rank " + r.rank + " of " + r.of +
-      " compliant bids (" + r.label + ")" : "");
+    return "You won" + (r.rank ? " — rank " + r.rank +
+      " among compliant bids (" + r.label + ")" : "");
   if (r.rank === null || r.rank === undefined)
     return "Unranked" + (r.exclusion
       ? " — " + String(r.exclusion).replace(/_/g, "-") : "") +
       ((r.reasons || []).length ? ": " + r.reasons.join("; ") : "");
-  return "Rank " + r.rank + " of " + r.of + " compliant bids (" +
-    r.label + ")";
+  return "Rank " + r.rank + " among compliant bids (" + r.label + ")";
 }
 function myResultChip(r){
   if (!r) return "";
@@ -1535,7 +1538,18 @@ function tapeTable(events){
 
 /* Views */
 var viewEl = null;
-function setView(html){ viewEl.innerHTML = html; window.scrollTo(0, 0); }
+var viewSeq = 0;
+function setView(html){
+  var seq = ++viewSeq;
+  if (html === loadingHtml()){
+    /* Avoid a loading flash/linger on fast API responses. */
+    setTimeout(function(){
+      if (seq === viewSeq){ viewEl.innerHTML = html; }
+    }, 250);
+    return;
+  }
+  viewEl.innerHTML = html; window.scrollTo(0, 0);
+}
 
 /* ---------- Dashboard ---------- */
 function dashboardView(){
@@ -1569,8 +1583,8 @@ function dashboardView(){
     var firstOpen = inbox[0];
     var rolePanel = session.role === "buyer"
       ? '<div class="card role-panel"><h3 style="margin-top:0">' + esc(actorLabel()) + ' home — quotes waiting for you</h3>' +
-        '<p class="lead">' + open + ' open request(s) · ' + allQuotes.length +
-        ' quote(s) you can compare. Open a request, check landed cost and compliance, then award one winner.</p>' +
+        '<p class="lead">' + open + ' open request(s) visible to you · ' +
+        allQuotes.length + ' quote(s) on them that you can compare. Open a request, check landed cost and compliance, then award one winner.</p>' +
         '<div class="row">' + (firstOpen
           ? '<a class="btn" href="#/rfqs/' + encodeURIComponent(firstOpen.id) + '">Review quotes &amp; award</a>' : "") +
         '<a class="btn secondary" href="#/rfqs/new">New request</a>' +
@@ -1578,7 +1592,8 @@ function dashboardView(){
       : session.role === "dealer"
       ? '<div class="card role-panel"><h3 style="margin-top:0">' + esc(actorLabel()) +
         ' home — your inbox</h3><p class="lead">' + inbox.length +
-        ' open request(s) to bid on · ' + myQuotes.length + ' quote(s) from you. ' +
+        ' open request(s) invited to you · ' + myQuotes.length +
+        ' quote(s) from you. ' +
         'Rival prices stay hidden; you only ever see your own quote.</p>' +
         '<div class="row"><a class="btn" href="#/rfqs">Bid on open requests</a>' +
         '<a class="btn secondary" href="#/rfqs">My quotes (' + myQuotes.length + ')</a></div></div>'
@@ -1599,8 +1614,12 @@ function dashboardView(){
       'binding trade tracked to settlement. The price mark comes from settled trades only: a quote is ' +
       'an opinion, a settled trade is a receipt.</p>' +
       '<div class="metrics" aria-label="Key metrics">' +
-        '<div class="metric"><span class="klabel">Open RFQs</span><b>' + open + '</b><small>in the database</small></div>' +
-        '<div class="metric"><span class="klabel">Blind quotes</span><b>' + (quoteCount === null ? "—" : quoteCount) + '</b><small>submitted by verified dealers</small></div>' +
+        '<div class="metric"><span class="klabel">Open RFQs</span><b>' + open + '</b><small>' +
+          (session.role === "market" ? "log in to see your requests"
+            : "visible to " + esc(actorLabel()) + " only") + '</small></div>' +
+        '<div class="metric"><span class="klabel">Blind quotes</span><b>' + (quoteCount === null ? "—" : quoteCount) + '</b><small>' +
+          (session.role === "market" ? "private — log in to see yours"
+            : "visible to you on those requests") + '</small></div>' +
         '<div class="metric"><span class="klabel">Settled-trade mark</span><b>' + (mark.mark_cents === null ? "—" : fmt(mark.mark_cents)) + '</b>' +
           '<small>n=' + mark.n + ', ' + esc(mark.confidence) + ' confidence' +
           (mark.n > 0 && mark.n < 3 ? ' · value suppressed below n=3' : '') +
@@ -1848,9 +1867,9 @@ function createRfqView(){
         '<option value="AS_IS">As-is — untested</option></select>') +
       field("Warranty floor (months)", '<input id="f-warranty" type="number" min="0" max="120" step="1" value="12">', "warranty") +
       field("Max lead time (days)", '<input id="f-lead" type="number" min="1" max="365" step="1" value="45">', "lead") +
-      field("Delivery city", '<input id="f-city" type="text" placeholder="Dallas" autocomplete="address-level2">', "city") +
-      field("Delivery state", '<input id="f-state" type="text" placeholder="TX" maxlength="2" style="text-transform:uppercase">', "state") +
-      field("Delivery street", '<input id="f-street" type="text" placeholder="1 Example Way" autocomplete="street-address">', "street") +
+      field("Delivery city (required)", '<input id="f-city" type="text" placeholder="e.g. Dallas — type your city" autocomplete="address-level2">', "city") +
+      field("Delivery state (required)", '<input id="f-state" type="text" placeholder="e.g. TX" maxlength="2" style="text-transform:uppercase">', "state") +
+      field("Delivery street (required, private)", '<input id="f-street" type="text" placeholder="e.g. 1 Example Way — type your street" autocomplete="street-address">', "street") +
     '</div>' +
     '<fieldset class="invite-picker"><legend>Invite dealers</legend>' +
     '<p class="muted" style="margin:4px 0 8px">Only invited dealers get this ' +
@@ -1859,7 +1878,9 @@ function createRfqView(){
     ["a","b","c","d","e"].map(function(x){
       return '<label class="invite-opt"><input type="checkbox" ' +
         'class="f-invite" value="dealer-' + x + '" checked> Dealer ' +
-        x.toUpperCase() + '</label>';
+        x.toUpperCase() + ' · ' +
+        ({a:"Apex Silicon",b:"Meridian Hardware",c:"Cobalt Systems",
+          d:"Ironpeak Trading",e:"Solstice Compute"})[x] + '</label>';
     }).join("") +
     '</div><div class="field-err" id="err-invite"></div></fieldset>' +
     '<div class="row"><button class="btn" id="rfqSubmit" type="submit">Post RFQ to invited dealers</button>' +
@@ -2010,7 +2031,9 @@ function buyerQuotesCard(rfq, quotes){
       ? ((q.landed_unit_cents - best) / best * 100) : null;
     var barW = best && q.landed_unit_cents ? Math.min(100, Math.round(best / q.landed_unit_cents * 100)) : 0;
     return '<tr><td class="num">' + (qi + 1) + '</td><td><b>' + esc(quoteWho(q, qi)) + '</b>' + status +
-      (q.dealer_name ? "" : '<div class="muted">identity hidden until award</div>') +
+      (q.dealer_name ? "" : '<div class="muted">' +
+        (canAward ? "identity hidden until award"
+          : "identity not revealed — only the winner is named") + '</div>') +
       '<div>' + quoteTypeBadge(q) + '</div></td>' +
       '<td class="num">' + fmt(q.unit_cents) + '</td>' +
       '<td class="num">' + fmt(q.shipping_cents) + '</td>' +
@@ -2038,7 +2061,10 @@ function dealerQuoteCard(rfq, quotes){
     return q.is_own || (q.dealer_id || q.dealerId) === session.actor;
   })[0] || quotes[0];
   var blindNote = '<p class="muted">Blind market: you cannot see any other dealer\u2019s price, ' +
-    'identity, or your rank before award. After award you see only your own rank — never a rival\u2019s price or who won. The buyer\u2019s city and street stay hidden until award. ' +
+    'identity, or your rank before award. After award you see only your own rank — never a rival\u2019s price or who won. ' +
+    (rfq.status === "open"
+      ? "The buyer\u2019s city and street stay hidden until award. "
+      : "The buyer\u2019s city and street are shared only with the winning dealer. ") +
     'One live quote per dealer per RFQ. A firm quote can be awarded; an indicative quote is a ' +
     'labelled price indication only and cannot be awarded until you convert it to firm. ' +
     'You may withdraw your quote any time before an award, then resubmit (the version number goes up).</p>';
@@ -2085,7 +2111,7 @@ function dealerQuoteCard(rfq, quotes){
     field("Quote type", '<select id="q-type">' +
       '<option value="firm" selected>Firm — can be awarded, binding if accepted</option>' +
       '<option value="indicative">Indicative — price indication only, cannot be awarded</option></select>') +
-    field("Unit price per node (USD)", '<input id="q-price" type="number" min="1" step="any" placeholder="213000">', "qprice") +
+    field("Unit price per node (USD, required)", '<input id="q-price" type="number" min="1" step="any" placeholder="e.g. 213000 — enter your price">', "qprice") +
     field("Shipping total (USD)", '<input id="q-shipping" type="number" min="0" step="any" value="0">', "qship") +
     field("Condition offered", '<select id="q-grade">' +
       '<option value="NEW">NEW — new</option>' +
@@ -2895,11 +2921,11 @@ var SAMPLE_ACCOUNTS = [
   ["Buyer 1 · Northwind AI", "buyer1@northwind.example", "Buyer1-Sample-2026!"],
   ["Buyer 2 · Helios Compute", "buyer2@helios.example", "Buyer2-Sample-2026!"],
   ["Buyer 3 · Vertex Labs", "buyer3@vertex.example", "Buyer3-Sample-2026!"],
-  ["Dealer A", "dealera@dealer-a.example", "DealerA-Sample-2026!"],
-  ["Dealer B", "dealerb@dealer-b.example", "DealerB-Sample-2026!"],
-  ["Dealer C", "dealerc@dealer-c.example", "DealerC-Sample-2026!"],
-  ["Dealer D", "dealerd@dealer-d.example", "DealerD-Sample-2026!"],
-  ["Dealer E", "dealere@dealer-e.example", "DealerE-Sample-2026!"]
+  ["Dealer A · Apex Silicon", "dealera@dealer-a.example", "DealerA-Sample-2026!"],
+  ["Dealer B · Meridian Hardware", "dealerb@dealer-b.example", "DealerB-Sample-2026!"],
+  ["Dealer C · Cobalt Systems", "dealerc@dealer-c.example", "DealerC-Sample-2026!"],
+  ["Dealer D · Ironpeak Trading", "dealerd@dealer-d.example", "DealerD-Sample-2026!"],
+  ["Dealer E · Solstice Compute", "dealere@dealer-e.example", "DealerE-Sample-2026!"]
 ];
 
 /* Top-bar dropdowns are the only login entry. Choosing an account

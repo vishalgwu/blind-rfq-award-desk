@@ -2893,3 +2893,23 @@ test("homepage has no account list; top-bar Buyer/Dealer dropdowns only", () => 
   assert.ok(dash.includes("<h2>Market prices</h2>"));
   assert.ok(!dash.includes("data-entry-login"));
 });
+
+test("CTO polish: rank/placeholder/naming/copy/count-scope regressions", () => {
+  const html = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
+  const owner = readFileSync(new URL("../owner/index.html", import.meta.url), "utf8");
+  assert.ok(!html.includes('" of " + r.of'), "rank must not print undefined count");
+  assert.ok(html.includes("among compliant bids"));
+  assert.ok(html.includes("e.g. Dallas — type your city"));
+  assert.ok(html.includes("e.g. 213000 — enter your price"));
+  assert.ok(html.includes("Dealer A · Apex Silicon"));
+  assert.ok(html.includes("Dealer B · Meridian Hardware"));
+  assert.ok(html.includes("identity not revealed — only the winner is named"));
+  assert.ok(html.includes("city/street shared only with the winning dealer"));
+  assert.ok(html.includes("visible to \" + esc(actorLabel()) + \" only"));
+  assert.ok(html.includes("[hidden]{display:none!important}"),
+    "hidden Log out must not be overridden by .btn display");
+  assert.ok(owner.includes("[hidden]{display:none!important}"));
+  assert.ok(owner.includes("Open requests (company-wide)"));
+  assert.equal((html.match(/View Market prices/g) || []).length, 1,
+    "no duplicate View Market prices");
+});

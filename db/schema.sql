@@ -481,11 +481,11 @@ INSERT OR IGNORE INTO participants (id, name, role, kyb_status, joined_at) VALUE
   ('buyer-1',  'Northwind AI', 'buyer',  'verified', '2026-11-02T00:00:00.000Z'),
   ('buyer-2',  'Helios Compute', 'buyer', 'verified', '2026-11-03T00:00:00.000Z'),
   ('buyer-3',  'Vertex Labs',    'buyer', 'verified', '2026-11-04T00:00:00.000Z'),
-  ('dealer-a', 'Dealer A',     'dealer', 'verified', '2026-11-05T00:00:00.000Z'),
-  ('dealer-b', 'Dealer B',     'dealer', 'verified', '2026-11-09T00:00:00.000Z'),
-  ('dealer-c', 'Dealer C',     'dealer', 'verified', '2026-11-16T00:00:00.000Z'),
-  ('dealer-d', 'Dealer D',     'dealer', 'verified', '2026-11-20T00:00:00.000Z'),
-  ('dealer-e', 'Dealer E',     'dealer', 'verified', '2026-11-24T00:00:00.000Z');
+  ('dealer-a', 'Apex Silicon',     'dealer', 'verified', '2026-11-05T00:00:00.000Z'),
+  ('dealer-b', 'Meridian Hardware',     'dealer', 'verified', '2026-11-09T00:00:00.000Z'),
+  ('dealer-c', 'Cobalt Systems',     'dealer', 'verified', '2026-11-16T00:00:00.000Z'),
+  ('dealer-d', 'Ironpeak Trading',     'dealer', 'verified', '2026-11-20T00:00:00.000Z'),
+  ('dealer-e', 'Solstice Compute',     'dealer', 'verified', '2026-11-24T00:00:00.000Z');
 
 -- Seed: Sample login accounts (passwords documented in README/login
 -- screen for review only; hashes below, never plaintext in the DB).

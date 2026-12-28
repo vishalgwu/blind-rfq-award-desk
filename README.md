@@ -18,7 +18,7 @@
   Two live websites, one database: buyers and dealers trade on the first;
   the company owner controls everything from the second.
   <br>
-  <strong>v1.2.1 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 177 Node tests</strong>
+  <strong>v1.2.1 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 178 Node tests</strong>
 </p>
 
 <p align="center">
@@ -464,7 +464,7 @@ had to be true), **Action** (what was built), and **Result** (proof).
   hop; queries-per-request is the figure that transfers to production.
 - **Verified and deployed live.** *Situation:* a marketplace selling
   correctness cannot ship untested. *Task:* prove the rules, then
-  put it in front of people at zero cost. *Action:* 177 Node tests
+  put it in front of people at zero cost. *Action:* 178 Node tests
   (backend, auth, owner, security red-team, catalog, receipts,
   quote types, trust, risk controls, workspace), 22 Python
   tests, and 52/52 evals; deployed two Cloudflare Workers sharing
