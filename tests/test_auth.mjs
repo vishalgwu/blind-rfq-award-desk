@@ -1,6 +1,6 @@
 // Login/session tests in PRODUCTION mode: AUTH_ALLOW_HEADER_ACTORS is
 // OFF (as pinned in wrangler.jsonc), so x-role/x-actor headers must
-// not impersonate anyone. Run: node --test tests/test_auth.mjs
+// not impersonate anyone.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -55,7 +55,6 @@ const DEALERA = { email: "dealera@dealer-a.example",
 
 test("auth: login, me, own data only, logout invalidates", async () => {
   const env = makeEnv();
-  // No login: private surfaces closed, market prices public.
   assert.equal((await call(env, "GET", "/api/rfqs")).status, 401);
   assert.equal((await call(env, "GET", "/api/auth/me")).status, 401);
   const mkt = await call(env, "GET", "/api/market");
@@ -282,19 +281,16 @@ test("frontend identity guards: owner reject, races, multi-tab, logout", () => {
   assert.ok(html.includes("SAMPLE_ACCOUNTS.slice(0, 3)"));
   assert.ok(html.includes("SAMPLE_ACCOUNTS.slice(3)"));
   // C2: owner/non-participant users are never adopted on the main
-  // site; the owner session is cleared and a clear message shown.
   assert.ok(html.includes("function isParticipantUser(user)"));
   assert.ok(html.includes("That is the owner account. Use a buyer"));
   assert.ok(html.includes("function clearOwnerSession()"));
   assert.ok(html.includes('"owner_dashboard_only"'));
   // C3: generation guard + AbortController in api(); stale responses
-  // are ignored so private data cannot paint after logout/switch.
   assert.ok(html.includes("identityGeneration++"));
   assert.ok(html.includes("new AbortController()"));
-  assert.ok(html.includes("function stalePromise()"));
-  assert.ok(html.includes("if (stale()) return stalePromise();"));
+  assert.ok(html.includes("function stalePromise(opts)"));
+  assert.ok(html.includes("if (stale()) return stalePromise(opts);"));
   // C4: revalidate on focus/visibility/storage/pageshow and before
-  // mutating actions; 401s recover to the market home.
   assert.ok(html.includes('window.addEventListener("focus"'));
   assert.ok(html.includes('document.addEventListener("visibilitychange"'));
   assert.ok(html.includes('window.addEventListener("storage"'));
@@ -304,14 +300,12 @@ test("frontend identity guards: owner reject, races, multi-tab, logout", () => {
   assert.ok(html.includes("function handleUnauthorized()"));
   assert.ok(html.includes('"session_invalid"'));
   // C5: logout success only on server confirmation; failure keeps
-  // the identity and offers retry.
   assert.ok(html.includes("Log out failed"));
   assert.ok(html.includes("still logged in as"));
   assert.ok(!html.includes('.catch(function(){ return null; })\n' +
     '    .then(function(){\n      setIdentity(null);\n' +
     '      toast("Logged out'));
   // Double-select + init race: both dropdowns disabled until the
-  // identity resolves and for the whole switch.
   assert.match(html, /id="loginBuyerBtn" type="button" disabled/);
   assert.match(html, /id="loginDealerBtn" type="button" disabled/);
   assert.ok(html.includes("function updateLoginMenuState()"));

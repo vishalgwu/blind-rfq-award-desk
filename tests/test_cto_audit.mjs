@@ -1,4 +1,4 @@
-// Fresh CTO audit regressions (v1.2.5): sample-1 binding-trade
+// CTO audit regressions: sample-1 binding-trade
 // invariant across Buyer/Dealer/Owner, loser Activity blindness,
 // seeded audit completeness, sample deadline roll on cold start,
 // owner System epoch/sessions, and frontend stale-route guards.

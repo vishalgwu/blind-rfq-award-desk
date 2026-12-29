@@ -22,14 +22,12 @@ test("1: dealer Buy option disabled with explanation; buyer Sell kept", () => {
     'session.role==="dealer" ? " disabled" : " selected"'));
   assert.ok(html.includes("Dealers cannot post Buy requests"));
   assert.ok(html.includes("(buyers only)"));
-  // Buyer keeps both sides, dealer defaults to Sell.
   assert.ok(html.includes(
     "'<option value=\"sell\"' + (session.role===\"dealer\"?\" selected\":\"\")"));
   assert.ok(html.includes("Switch the side to Sell."));
 });
 
 test("2: invites unchecked by default, explicit invite-all toggle", () => {
-  // No pre-checked invite box and no auto-check in the picker sync.
   assert.ok(!html.includes('\'" checked> \' + esc(label)'));
   assert.ok(!html.includes("else if (!el.checked) el.checked = true"));
   assert.ok(html.includes('id="inviteAll"'));
@@ -37,7 +35,6 @@ test("2: invites unchecked by default, explicit invite-all toggle", () => {
     "Invite all verified participants eligible for this side"));
   assert.ok(html.includes("Nobody is invited by default"));
   // Toggle on = deliberate omission (server invites all eligible);
-  // toggle off = explicit ticked list is sent and required.
   assert.ok(html.includes("delete body.invited_dealers"));
   assert.ok(html.includes("inviteAll || body.invited_dealers.length >= 1"));
   assert.ok(html.includes(
@@ -100,7 +97,6 @@ test("5: rank feedback explains rank-1 loss and cancellation", () => {
   assert.match(cancelled, /no settlement to join/);
   assert.match(cancelled, /creator, the winner and the winning price stay hidden/);
   assert.match(cancelled, /Cancelled/);
-  // Forward-compatible backend signal on my_result itself.
   assert.match(myResultCard({ ...base, trade_status: "cancelled" }),
     /trade cancelled/);
   const wonCancelled = myResultCard(
@@ -128,7 +124,6 @@ test("13: sample-account header on both login dropdowns", () => {
   assert.ok(html.includes("Sample accounts (for review)"));
   assert.ok(html.includes("bm.innerHTML = head + items("));
   assert.ok(html.includes("dm.innerHTML = head + items("));
-  // Logins stay public/prefilled/unmasked by design.
   assert.ok(html.includes("Buyer1-Sample-2026!"));
   assert.ok(html.includes('id="loginPassword" type="text"'));
 });
@@ -137,7 +132,7 @@ test("14: logged-out Settings is login-gated", () => {
   assert.ok(html.includes(
     '"intake-detail","workspace","settings"].includes(route.name)'));
   const settings = html.slice(html.indexOf("function settingsView(){"),
-    html.indexOf("/* ---------- Intake ---------- */"));
+    html.indexOf("/* Intake */"));
   assert.ok(settings.includes("if (!session.user){"));
   assert.ok(settings.includes(
     "Log in as Buyer or Dealer to see your price collar"));
@@ -157,7 +152,6 @@ test("15b: logged-out 404 lists public routes only", () => {
 
 test("16: loading placeholders clear when content paints", () => {
   // Invite loading is a separate node removed on success and error,
-  // before checkboxes paint.
   assert.ok(html.includes('id="inviteLoading"'));
   assert.ok((html.match(/loading\.remove\(\)/g) || []).length >= 2);
   assert.ok(html.includes("clear before checkboxes paint"));
@@ -165,10 +159,9 @@ test("16: loading placeholders clear when content paints", () => {
   // over it; pagination clears stale rows into a loading row that
   // applyFilters then replaces.
   const list = html.slice(html.indexOf("function rfqListView(route){"),
-    html.indexOf("/* ---------- Create RFQ ---------- */"));
+    html.indexOf("/* Create RFQ */"));
   assert.ok(!list.includes("setView(loadingHtml())"));
   assert.ok(list.includes('bodyEl.innerHTML = \'<p class="muted">Loading…</p>\''));
-  // Detail content replaces the loading view in one setView(body).
   assert.ok(html.includes("setView(body);\n  bindDetailEvents"));
 });
 

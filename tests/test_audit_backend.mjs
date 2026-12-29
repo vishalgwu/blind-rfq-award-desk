@@ -84,7 +84,6 @@ test("session: browser login is cookie-only, API login gets token, " +
     { headers: { ...ip, origin: "http://test",
         "x-return-session-token": "1" }, body: BUYER1 });
   assert.equal(browserOptIn.body.session_token, undefined);
-  // The browserOptIn login revoked the first browser session.
   assert.equal((await call(env, "GET", "/api/auth/me",
     { headers: { cookie } })).status, 401);
   // Non-browser API client: token returned, and it revokes prior.
@@ -137,7 +136,6 @@ test("csrf: cross-origin mutating blocked incl DELETE + login; " +
     "/api/rfq-templates/tpl-x/delete",
     { ...buyer, headers: { "sec-fetch-site": "cross-site",
         cookie: "rfq_session=ses_whatever" } })).status, 403);
-  // Same-origin DELETE reaches the handler (404 = no such template).
   assert.equal((await call(env, "DELETE",
     "/api/rfq-templates/tpl-x/delete",
     { ...buyer, headers: { origin: "http://test" } })).status, 404);
@@ -147,7 +145,6 @@ test("csrf: cross-origin mutating blocked incl DELETE + login; " +
         "content-type": "text/plain" },
       body: JSON.stringify(BUYER1) });
   assert.equal(form.status, 415);
-  // Bodyless mutation with no content-type stays legal.
   assert.equal((await call(env, "POST", "/api/auth/logout",
     { headers: { origin: "http://test" } })).status, 200);
 });
@@ -172,7 +169,6 @@ test("rate: audit/verify GET capped; per-account login failures " +
       .status, 401);
   assert.equal((await call(env, "POST", "/api/auth/login",
     { headers: ip2, body: creds })).status, 429);
-  // A different IP is not locked out by that bucket.
   assert.equal((await call(env, "POST", "/api/auth/login",
     { headers: freshIp(), body: creds })).status, 200);
 });

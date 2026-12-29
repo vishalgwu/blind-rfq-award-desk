@@ -43,7 +43,6 @@ KNOWN_SLUGS = _catalog_slugs()
 # Canonical condition terms; legacy lowercase words (new/used) and
 # letter grades are accepted on input and normalised to canonical.
 # Rental rows keep condition "n/a" (not a hardware condition lane).
-CONDITIONS = {"NEW", "REFURBISHED", "USED", "AS_IS", "n/a"}
 
 
 def canonical_condition(value) -> str | None:

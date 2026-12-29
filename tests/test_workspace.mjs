@@ -179,7 +179,6 @@ test("quote price alert goes to creator only", async () => {
   const alert = notes.find((n) => n.event_type === "price_alert" &&
     n.detail.quote_id);
   assert.ok(alert && alert.detail.unit_cents === 20500000);
-  // Anonymised pre-award even to the creator (notification + webhook).
   assert.equal(alert.detail.dealer_id, undefined);
   assert.equal(alert.detail.dealer_name, undefined);
   assert.equal(alert.detail.anonymised, true);

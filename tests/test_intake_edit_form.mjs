@@ -1,10 +1,10 @@
-// Owner intake edit full form (v1.2.12): replaces the prompt()-
+// Owner intake edit full form: replaces the prompt()-
 // based Edit-before-approve with an inline form. Extracts the
 // owner SPA script and exercises the pure form helpers, plus
 // static assertions that the intake flow has no prompt/alert.
 // Server-side edit protections stay covered by
 // tests/test_p1_audit_fixes.mjs (owner intake edit test).
-// Run: node --test tests/test_intake_edit_form.mjs
+//
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -59,17 +59,14 @@ test("form renders prefilled known fields with plain labels", () => {
   const form = O.intakeEditFormHtml(row);
   assert.match(form, /id="intakeEditForm"/);
   assert.match(form, /Edit extracted fields/);
-  // Prefilled values: number, money as dollars, text.
   assert.match(form, /name="quantity"[^>]*value="4"/);
   assert.match(form, /name="unit_cents"[^>]*value="213000\.00"/);
   assert.match(form, /name="shipping_cents"[^>]*value="2500\.00"/);
   assert.match(form, /name="delivery_city"[^>]*value="Austin"/);
-  // Selects with the extracted value selected.
   assert.match(form, /<select[^>]*name="gpu"/);
   assert.match(form, /<option value="H100" selected>H100<\/option>/);
   assert.match(form, /<option value="buy" selected>Buy<\/option>/);
   assert.match(form, /<option value="USED" selected>Used<\/option>/);
-  // Plain-English labels, missing field offered blank.
   assert.match(form, /Unit price \(USD\)/);
   assert.match(form, /Warranty \(months\) \(missing\)/);
   assert.match(form, /name="warranty_months"[^>]*value=""/);
@@ -78,7 +75,6 @@ test("form renders prefilled known fields with plain labels", () => {
   assert.ok(!form.includes("api_secret"));
   assert.ok(!form.includes("should-never-render"));
   assert.ok(!form.includes('name="nested"'));
-  // Save + Cancel controls and an inline error slot.
   assert.match(form, /data-intake-edit-save/);
   assert.match(form, /data-intake-edit-cancel/);
   assert.match(form, /data-intake-edit-error[^>]*hidden/);
@@ -133,10 +129,8 @@ test("no prompt/alert anywhere in the intake edit flow", () => {
   const flow = html.slice(start, end);
   assert.ok(!flow.includes("prompt("), flow);
   assert.ok(!flow.includes("alert("), flow);
-  // Cancel discards locally: clears the host, sends nothing.
   assert.match(flow, /cancel\.onclick = \(\) => \{ host\.innerHTML = ""/);
   // Save posts changed fields to the existing owner endpoint and
-  // API errors land in the inline error element, values kept.
   assert.match(flow, /\/api\/owner\/intake\/\$\{/);
   assert.match(flow, /body: \{ fields: edits \}/);
   assert.match(flow, /showError\(e\.message\)/);

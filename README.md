@@ -18,7 +18,7 @@
   Two live websites, one database: buyers and dealers trade on the first;
   the company owner controls everything from the second.
   <br>
-  <strong>v1.2.14 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 267 Node tests</strong>
+  <strong>v1.2.15 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 280 Node tests</strong>
 </p>
 
 <p align="center">
@@ -127,9 +127,10 @@ The company owner gets a **separate control-room website** showing
 the whole company (requests, quotes, trades, GMV, fees, escrow,
 settlement, KYB, prices, ledger, audit, notifications, workspace,
 intake review, trust & disputes, policies, risk controls, system
-health). The owner can approve/reject companies, decide four-eyes
-approvals, halt trading, set exposure limits and freeze/resolve
-disputes, but cannot bid, award, or move settlement. Live at
+health). The owner can approve/reject companies, edit and approve/reject
+intake submissions, decide four-eyes approvals, halt trading, set
+exposure limits, freeze/resolve disputes and release serials, but
+cannot bid, award, or move settlement. Live at
 [blind-rfq-owner.vishalfulsundar2024.workers.dev](https://blind-rfq-owner.vishalfulsundar2024.workers.dev/)
 — **Log in as Owner** with the Sample account above (also printed
 and prefilled on its login page).
@@ -266,7 +267,7 @@ Owner dashboard ──────┘    sessions · blindness in SQL · ledger 
   `SITE=main`, and `wrangler.owner.jsonc`, `SITE=owner`); the backend
   enforces host separation, and both share one D1 database that
   bootstraps and migrates itself — no manual SQL.
-- Version **v1.2.14**. Source of truth is GitHub `main`:
+- Version **v1.2.15**. Source of truth is GitHub `main`:
   `origin` → `https://github.com/vishalgwu/blind-rfq-award-desk.git`.
   Cloudflare deploys from `main`, so the live sites update only
   when a new version is committed and pushed — never by editing
@@ -378,8 +379,9 @@ had to be true), **Action** (what was built), and **Result** (proof).
   platform, but the company owner cannot see the whole business.
   *Task:* full oversight without trading power. *Action:* built a
   separate owner website (overview, money/fees, KYB approvals,
-  ledger, audit, workspace, trust & disputes, policies, risk
-  controls, system health) that cannot bid, award,
+  ledger, audit, workspace, intake review, trust & disputes,
+  policies, risk controls, system health) with KYB/intake/dispute/
+  serial/risk control powers that cannot bid, award,
   or move settlement. *Result:* owner dashboard live as a second
   site; buyer/dealer sessions are rejected from owner endpoints.
 - **Latency engineered, not hoped for.** *Situation:* the first
@@ -396,9 +398,9 @@ had to be true), **Action** (what was built), and **Result** (proof).
   hop; queries-per-request is the figure that transfers to production.
 - **Verified and deployed live.** *Situation:* a marketplace selling
   correctness cannot ship untested. *Task:* prove the rules, then
-  put it in front of people at zero cost. *Action:* 267 Node tests
+  put it in front of people at zero cost. *Action:* 280 Node tests
   (backend, auth, owner, security red-team, catalog, receipts,
-  quote types, trust, risk controls, workspace), 22 Python
+  quote types, trust, risk controls, workspace), 26 Python
   tests, and 54/54 evals; deployed two Cloudflare Workers sharing
   one self-bootstrapping D1 database on free tiers.
   *Result:* both websites live on free tiers, top-right dropdown
@@ -474,7 +476,6 @@ Short map for a new engineer (or an AI agent) reading this repo:
 - [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — how the live sites are deployed
 - [`docs/RUNBOOK.md`](docs/RUNBOOK.md) — signals, incidents, rollback
 - [`docs/REQUIREMENTS_COVERAGE.md`](docs/REQUIREMENTS_COVERAGE.md) — requirements evidence
-- [`docs/adr/`](docs/adr/) — architecture decisions: blindness, atomic award, settled-only mark
 
 ## License
 

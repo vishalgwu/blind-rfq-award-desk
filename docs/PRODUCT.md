@@ -72,7 +72,7 @@ legality are decided by the server.
   warranty floor, lead-time cap, delivery address, invited dealers)
   soliciting blind firm quotes from verified dealers.
 - **Sell-side RFQs / listings** — a verified holder offers a fleet;
-  every other verified participant bids blind; the creator awards one
+  invited verified participants bid blind; the creator awards one
   bid. Economics mirror the buy side (winner pays creator;
   `payer_id`/`payee_id` on every trade).
 - **Blind quoting** — bidders see only their own quote and the delivery

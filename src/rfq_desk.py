@@ -29,7 +29,6 @@ from datetime import datetime, timedelta, timezone
 # stored legacy grade columns are a mirror only (AS_IS mirrors to
 # 'C', the closest legacy lane, for databases created before AS_IS
 # existed) and the canonical condition columns are authoritative.
-CONDITION_TERMS = ("NEW", "REFURBISHED", "USED", "AS_IS")
 CONDITION_RANK = {"NEW": 4, "REFURBISHED": 3, "USED": 2, "AS_IS": 1}
 LEGACY_GRADE_TO_CONDITION = {"A": "NEW", "B": "REFURBISHED",
                              "C": "USED", "D": "AS_IS"}
@@ -38,7 +37,6 @@ CONDITION_TO_LEGACY_GRADE = {"NEW": "A", "REFURBISHED": "B",
 _CONDITION_ALIASES = {"SEALED": "NEW", "NEW_SEALED": "NEW",
                       "REFURB": "REFURBISHED", "LIKE_NEW": "REFURBISHED",
                       "PRE_OWNED": "USED", "USED_TESTED": "USED"}
-GRADES = {"A": 4, "B": 3, "C": 2, "D": 1}  # legacy letters, same rank
 
 
 def normalize_condition(value) -> str | None:
@@ -107,6 +105,17 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat()
 
 
+def _is_int(value) -> bool:
+    # bool is an int subclass: True must never pass as quantity/price.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _require_int(value, field: str, lo: int, hi: int) -> int:
+    if not _is_int(value) or not lo <= value <= hi:
+        raise DeskError(422, f"{field} must be an integer {lo}..{hi}")
+    return value
+
+
 class RFQDesk:
     def __init__(self, db_path: str = ":memory:"):
         self.db = sqlite3.connect(db_path, check_same_thread=False)
@@ -117,7 +126,7 @@ class RFQDesk:
             self.db.execute("PRAGMA journal_mode = WAL")
         self._schema()
 
-    # -- schema ---------------------------------------------------------
+    # -- schema
     def _schema(self) -> None:
         schema_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                    "schema.sql")
@@ -146,7 +155,7 @@ class RFQDesk:
             " WHERE condition IS NULL")
         self.db.commit()
 
-    # -- helpers --------------------------------------------------------
+    # -- helpers
     def _audit(self, entity, entity_id, actor, event, old, new, payload=None):
         self.db.execute(
             "INSERT INTO audit_events (entity_type, entity_id, actor_org_id,"
@@ -196,7 +205,7 @@ class RFQDesk:
             "INSERT INTO idempotency_keys VALUES (?,?,?,?,?)",
             (org_id, key, endpoint, digest, json.dumps(response)))
 
-    # -- seed -----------------------------------------------------------
+    # -- seed
     def seed_demo(self) -> None:
         orgs = [
             ("buyer-1", "Northwind AI (buyer)", "buyer", "verified"),
@@ -211,9 +220,11 @@ class RFQDesk:
             "INSERT OR IGNORE INTO organizations VALUES (?,?,?,?)", orgs)
         self.db.commit()
 
-    # -- RFQ ------------------------------------------------------------
+    # -- RFQ
     def create_rfq(self, buyer_org_id: str, spec: dict,
                    idempotency_key: str | None = None) -> dict:
+        if not isinstance(spec, dict):
+            raise DeskError(422, "spec must be a JSON object")
         replay = self._idem_replay(buyer_org_id, idempotency_key, "create_rfq", spec)
         if replay is not None:
             return replay
@@ -221,7 +232,8 @@ class RFQDesk:
         errors = []
         if spec.get("asset_type") not in ASSET_TYPES:
             errors.append("asset_type must be bare, node or rack")
-        elif int(spec.get("gpu_count_per_node", 8)) \
+        elif not _is_int(spec.get("gpu_count_per_node", 8)) \
+                or spec.get("gpu_count_per_node", 8) \
                 not in GPU_COUNTS_BY_ASSET[spec["asset_type"]]:
             errors.append(
                 f"gpu_count_per_node is incompatible with a "
@@ -236,7 +248,7 @@ class RFQDesk:
                 f"{spec['gpu_slug']} catalog value {catalog['gpu_memory_gb']} GB")
         if spec.get("gpu_slug") not in CATALOG:
             errors.append("unknown gpu_slug")
-        if not isinstance(spec.get("quantity"), int) or not 1 <= spec["quantity"] <= 1000:
+        if not _is_int(spec.get("quantity")) or not 1 <= spec["quantity"] <= 1000:
             errors.append("quantity must be 1..1000")
         condition_minimum = normalize_condition(
             spec.get("grade_minimum", spec.get("condition_minimum")))
@@ -248,11 +260,17 @@ class RFQDesk:
         deadline = spec.get("delivery_deadline")
         if deadline and deadline < _now().date().isoformat():
             errors.append("delivery_deadline is in the past")
+        for field, lo, hi in (("quote_deadline_days", 1, 365),
+                              ("warranty_min_months", 0, 120),
+                              ("max_lead_time_days", 0, 730)):
+            v = spec.get(field)
+            if v is not None and (not _is_int(v) or not lo <= v <= hi):
+                errors.append(f"{field} must be an integer {lo}..{hi}")
         if errors:
             raise DeskError(422, "; ".join(errors))
 
         rfq_id = f"rfq-{uuid.uuid4().hex[:10]}"
-        quote_days = int(spec.get("quote_deadline_days", 3))
+        quote_days = spec.get("quote_deadline_days", 3)
         with self.db:
             self.db.execute(
                 "INSERT INTO rfqs (id, buyer_org_id, asset_type, gpu_slug,"
@@ -263,7 +281,7 @@ class RFQDesk:
                 " max_lead_time_days, quote_deadline_at, warranty_min_months, created_at)"
                 " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (rfq_id, buyer_org_id, spec["asset_type"], spec["gpu_slug"],
-                 int(spec.get("gpu_count_per_node", 8)), spec["quantity"],
+                 spec.get("gpu_count_per_node", 8), spec["quantity"],
                  CONDITION_TO_LEGACY_GRADE[condition_minimum],
                  condition_minimum,
                  int(bool(spec.get("grade_is_exact"))),
@@ -273,7 +291,7 @@ class RFQDesk:
                  spec.get("delivery_street"), deadline,
                  spec.get("max_lead_time_days"),
                  _iso(_now() + timedelta(days=quote_days)),
-                 int(spec.get("warranty_min_months", 0)), _iso(_now())))
+                 spec.get("warranty_min_months", 0), _iso(_now())))
             self._audit("rfq", rfq_id, buyer_org_id, "rfq_created", None, "open")
             result = {"id": rfq_id, "status": "open",
                       "grade_minimum": condition_minimum,
@@ -310,9 +328,11 @@ class RFQDesk:
             self._audit("rfq", rfq_id, buyer_org_id, "rfq_cancelled", "open", "cancelled")
         return {"id": rfq_id, "status": "cancelled"}
 
-    # -- quotes ---------------------------------------------------------
+    # -- quotes
     def submit_quote(self, rfq_id: str, dealer_org_id: str, quote: dict,
                      idempotency_key: str | None = None) -> dict:
+        if not isinstance(quote, dict):
+            raise DeskError(422, "quote must be a JSON object")
         payload = {"rfq_id": rfq_id, **quote}
         replay = self._idem_replay(dealer_org_id, idempotency_key, "submit_quote", payload)
         if replay is not None:
@@ -323,9 +343,22 @@ class RFQDesk:
             raise DeskError(404, "rfq not found")
         if rfq["status"] != "open":
             raise DeskError(409, "rfq is not open for quotes")
-        price = quote.get("unit_price_cents")
-        if not isinstance(price, int) or price <= 0:
-            raise DeskError(422, "unit_price_cents must be a positive integer (cents)")
+        price = _require_int(quote.get("unit_price_cents"),
+                             "unit_price_cents", 1, 10**12)
+        shipping = _require_int(quote.get("shipping_cents", 0),
+                                "shipping_cents", 0, 10**12)
+        quantity_offered = _require_int(
+            quote.get("quantity_offered", rfq["quantity"]),
+            "quantity_offered", 1, 1000)
+        lead_days = _require_int(quote.get("lead_time_days"),
+                                 "lead_time_days", 0, 730)
+        warranty = _require_int(quote.get("warranty_months"),
+                                "warranty_months", 0, 120)
+        expires_days = quote.get("expires_in_days", 2)
+        if isinstance(expires_days, bool) or \
+                not isinstance(expires_days, (int, float)) or \
+                not -365 <= expires_days <= 365 or expires_days == 0:
+            raise DeskError(422, "expires_in_days must be a number 0..365")
         condition = normalize_condition(
             quote.get("grade_offered", quote.get("condition")))
         if condition is None:
@@ -333,7 +366,7 @@ class RFQDesk:
                                  " USED or AS_IS (legacy A, B, C, D also"
                                  " accepted)")
         quote_id = f"q-{uuid.uuid4().hex[:10]}"
-        expires = _now() + timedelta(days=float(quote.get("expires_in_days", 2)))
+        expires = _now() + timedelta(days=float(expires_days))
         try:
             with self.db:
                 self.db.execute(
@@ -343,19 +376,22 @@ class RFQDesk:
                     " warranty_months, config_json, expires_at, created_at)"
                     " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (quote_id, rfq_id, dealer_org_id, price,
-                     int(quote.get("shipping_cents", 0)),
-                     int(quote.get("quantity_offered", rfq["quantity"])),
+                     shipping, quantity_offered,
                      CONDITION_TO_LEGACY_GRADE[condition], condition,
-                     int(quote["lead_time_days"]),
-                     int(quote["warranty_months"]),
+                     lead_days, warranty,
                      json.dumps(quote.get("config", {})), _iso(expires), _iso(_now())))
                 self._audit("quote", quote_id, dealer_org_id, "quote_submitted", None, "submitted")
                 result = {"id": quote_id, "status": "submitted",
                           "grade_offered": condition,
                           "condition": condition}
                 self._idem_store(dealer_org_id, idempotency_key, "submit_quote", payload, result)
-        except sqlite3.IntegrityError:
-            raise DeskError(409, "dealer already has an active quote on this RFQ")
+        except sqlite3.IntegrityError as exc:
+            # Only the active-quote unique index is a 409; other
+            # constraint failures are validation errors, not duplicates.
+            if "UNIQUE" in str(exc):
+                raise DeskError(
+                    409, "dealer already has an active quote on this RFQ")
+            raise DeskError(422, f"quote rejected by schema: {exc}")
         return result
 
     def _quote_view(self, rfq: sqlite3.Row, q: sqlite3.Row) -> dict:
@@ -415,7 +451,7 @@ class RFQDesk:
         views.sort(key=lambda v: (not v["compliant"], v["landed_unit_cents"]))
         return views
 
-    # -- award ----------------------------------------------------------
+    # -- award
     def accept_quote(self, rfq_id: str, buyer_org_id: str, quote_id: str,
                      binding_ack: bool = False) -> dict:
         if not binding_ack:
@@ -476,7 +512,7 @@ class RFQDesk:
         return {"trade_id": trade_id, "status": "confirmed",
                 "total_price_cents": total}
 
-    # -- settlement -----------------------------------------------------
+    # -- settlement
     def transition_trade(self, trade_id: str, actor_org_id: str,
                          to_status: str, note: str = "") -> dict:
         with self.db:
@@ -491,6 +527,23 @@ class RFQDesk:
             allowed = SETTLEMENT_TRANSITIONS.get(trade["status"], set())
             if to_status not in allowed:
                 raise DeskError(409, f"illegal transition {trade['status']} -> {to_status}")
+            # Actor matrix (mirrors the Worker): payer-only money/
+            # inspection acts, payee-only shipped; ops may act for
+            # either side. The payee can never settle its own trade.
+            if actor["type"] != "ops":
+                payer_only = {"payment_secured", "delivered",
+                              "inspection_passed", "inspection_failed",
+                              "settled"}
+                if to_status in payer_only and \
+                        actor_org_id != trade["buyer_org_id"]:
+                    raise DeskError(
+                        403, "only the payer can confirm "
+                        f"{to_status}; the payee cannot release its "
+                        "own escrow")
+                if to_status == "shipped" and \
+                        actor_org_id != trade["dealer_org_id"]:
+                    raise DeskError(
+                        403, "only the payee/seller can mark shipped")
             settled_at = _iso(_now()) if to_status == "settled" else trade["settled_at"]
             self.db.execute(
                 "UPDATE trades SET status=?, version=version+1, settled_at=? WHERE id=?",
@@ -539,7 +592,7 @@ class RFQDesk:
         return [{k: r[k] for k in r.keys()} for r in rows]
 
 
-    # -- ledger / reconciliation / metrics ------------------------------
+    # -- ledger / reconciliation / metrics
     def _ledger(self, trade_id: str, memo: str, lines: list[tuple]) -> str:
         """Write one balanced double-entry journal. Caller owns transaction."""
         debits = sum(d for _, d, _ in lines)
@@ -617,7 +670,7 @@ class RFQDesk:
                 "reconciliation_ok": self.reconcile()["ok"],
                 "as_of": _iso(_now())}
 
-    # -- pricing --------------------------------------------------------
+    # -- pricing
     def price_mark(self, gpu_slug: str, asset_type: str = "node",
                    grade: str = "USED") -> dict:
         """Median settled-trade mark per condition lane, computed in

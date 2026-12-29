@@ -29,9 +29,10 @@ import {
 } from "./constants.js";
 import {
   nowIso, uid, isInt, pageParam, medianCents, parseJsonSafe, safeDecode,
+  envNum,
 } from "./util.js";
 import {
-  hashOf, sha256Hex, canonical, bytesToHex, pbkdf2Hex, timingSafeEqualHex,
+  sha256Hex, canonical, bytesToHex, pbkdf2Hex, timingSafeEqualHex,
   isAdminToken, hmacHex,
 } from "./crypto.js";
 import { json, jsonCached, fail } from "./http.js";
@@ -51,7 +52,7 @@ import {
   thresholds, evaluatePolicies, loadActivePolicies, policyVersions,
   policyRule, thresholdFromPolicies, policyDecisionStmt,
   policyDecisionStmtGated, detectDestination,
-  handleListPolicies, handleCreatePolicy,
+  handleListPolicies, handleCreatePolicy, handleActivatePolicy,
 } from "./policy.js";
 
 // Risk controls
@@ -61,11 +62,11 @@ import {
 // All four are env-tunable; invalid env values fall back to defaults.
 function riskConfig(env) {
   const mult = (v, d, ok) => {
-    const n = parseFloat(v);
+    const n = envNum(v);
     return Number.isFinite(n) && ok(n) ? n : d;
   };
   const cents = (v, d) => {
-    const n = Number(v);
+    const n = envNum(v);
     return Number.isSafeInteger(n) && n > 0 && n <= d * 100 ? n : d;
   };
   return {
@@ -1458,13 +1459,23 @@ async function handleAgentActions(db, auth, agentUid, url) {
     "SELECT * FROM agents WHERE agent_uid = ? AND owner_participant_id = ?")
     .bind(agentUid, auth.actor).first();
   if (!row) return fail(404, "agent not found", "not_found");
-  let limit = parseInt(url.searchParams.get("limit") || "100", 10);
-  if (!Number.isInteger(limit) || limit < 1 || limit > 500)
+  const limit = pageParam(url, "limit", 100, 1, 500);
+  if (limit === null)
     return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  const before = pageParam(url, "before", null, 1, Number.MAX_SAFE_INTEGER);
+  if (url.searchParams.get("before") !== null && before === null)
+    return fail(422, "before must be an action id cursor", "invalid_cursor");
   const rows = (await db.prepare(
-    "SELECT * FROM agent_actions WHERE agent_uid = ? ORDER BY id LIMIT ?")
-    .bind(agentUid, limit).all()).results;
-  return json({ agent_uid: agentUid, actions: rows });
+    "SELECT * FROM agent_actions WHERE agent_uid = ? " +
+    (before ? "AND id < ? " : "") +
+    "ORDER BY id DESC LIMIT ?")
+    .bind(...(before ? [agentUid, before, limit + 1]
+      : [agentUid, limit + 1])).all()).results;
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
+  return json({ agent_uid: agentUid, actions: page,
+    has_more: hasMore,
+    next_before: hasMore && page.length ? page[page.length - 1].id : null });
 }
 async function handleAuditVerify(db, auth) {
   if (auth.role === "market")
@@ -2279,6 +2290,12 @@ async function rfqDetails(db, rfqs, auth) {
 }
 
 async function marketData(db) {
+  // mark_suppression policy min_n is the publication floor (default
+  // 3, never below 3: fewer receipts would republish one trade).
+  const markRule = policyRule(await loadActivePolicies(db),
+    "mark_suppression");
+  const markMinN = Math.max(3,
+    Number.isInteger(markRule && markRule.min_n) ? markRule.min_n : 3);
   // Rolling 90-day window ending now; future-dated receipts excluded.
   const windowEnd = new Date();
   const windowStart = new Date(
@@ -2326,7 +2343,7 @@ async function marketData(db) {
     return [...groups.values()].map((g) => {
       const rows = g.rows.slice()
         .sort((a, b) => a.unit_cents - b.unit_cents);
-      const n = rows.length, published = n >= 3;
+      const n = rows.length, published = n >= markMinN;
       // Spread/extremes only at n>=5: at n=3 min/max/q1/q3 republish
       // individual settled trades exactly.
       const spread = n >= 5;
@@ -2347,8 +2364,8 @@ async function marketData(db) {
         min_cents: min, max_cents: max,
         range_cents: spread ? max - min : null,
         ...window,
-        suppressed: n > 0 && n < 3,
-        confidence: n < 3 ? "low" : "normal",
+        suppressed: n > 0 && n < markMinN,
+        confidence: n < markMinN ? "low" : "normal",
         sample,
         label: sample ? "Sample settled trades only"
           : "Settled trades only; quotes never enter the mark",
@@ -2589,8 +2606,10 @@ async function handleNotifications(db, auth, url) {
   if (auth.role === "market" || !auth.actor)
     return fail(403, "market role has no notifications", "forbidden");
   const limit = pageParam(url, "limit", 50, 1, 200);
-  if (limit === null)
-    return fail(422, "limit must be an integer 1-200", "invalid_limit");
+  const offset = pageOffset(url);
+  if (limit === null || offset === null)
+    return fail(422, "limit must be an integer 1-200, offset >= 0",
+      "invalid_limit");
   // RFQ notifications use the same visibility predicate as detail:
   // creator, invited, or quoted. A recipient-only row must not link
   // to an RFQ whose detail would 404.
@@ -2606,8 +2625,9 @@ async function handleNotifications(db, auth, url) {
       "n.next_attempt_at, n.sent_at, n.last_error " +
       "FROM notifications n WHERE n.recipient_id = ? AND " +
       visibleNotification +
-      " ORDER BY n.created_at DESC, n.id DESC LIMIT ?")
-      .bind(auth.actor, auth.actor, auth.actor, auth.actor, limit),
+      " ORDER BY n.created_at DESC, n.id DESC LIMIT ? OFFSET ?")
+      .bind(auth.actor, auth.actor, auth.actor, auth.actor, limit,
+        offset),
     db.prepare("SELECT COUNT(*) AS total, " +
       "SUM(n.read_at IS NULL) AS unread FROM notifications n " +
       "WHERE n.recipient_id = ? AND " + visibleNotification)
@@ -2616,6 +2636,8 @@ async function handleNotifications(db, auth, url) {
   const rows = rowsRes.results;
   return json({ unread_count: unreadRes.results[0].unread || 0,
     total_count: unreadRes.results[0].total || 0,
+    ...pageMeta(offset, limit, rows.length,
+      unreadRes.results[0].total || 0),
     notifications: rows.map((r) => {
     let detail = {};
     try { detail = JSON.parse(r.detail_json || "{}"); } catch { detail = {}; }
@@ -2824,11 +2846,16 @@ async function generateRfqWatchlistAlerts(db, rfq) {
 async function generateQuotePriceAlerts(db, rfq, quote) {
   if (quote.quote_type === "indicative" ||
       quote.status === "withdrawn") return 0;
+  // Landed comparison: unit + shipping/quantity must be at/below
+  // the per-unit maximum, not the bare unit price.
+  const qty = rfq.quantity || 1;
+  const landedTotal = quote.unit_cents * qty + (quote.shipping_cents || 0);
   const watches = (await db.prepare(
     "SELECT * FROM watchlists WHERE status = 'active' AND gpu = ? " +
-    "AND participant_id = ? AND max_price_cents >= ?")
-    .bind(rfq.gpu, rfq.buyer_id, quote.unit_cents).all()).results
-    .filter((w) => (w.side === "any" || w.side === rfq.side) &&
+    "AND participant_id = ?")
+    .bind(rfq.gpu, rfq.buyer_id).all()).results
+    .filter((w) => landedTotal <= w.max_price_cents * qty &&
+      (w.side === "any" || w.side === rfq.side) &&
       CONDITION_RANK[conditionOf(quote, "condition", "grade")] >=
         CONDITION_RANK[w.condition.toUpperCase()]);
   // Only the opaque alias rides the alert (notification + webhook):
@@ -2849,7 +2876,9 @@ async function generateQuotePriceAlerts(db, rfq, quote) {
       // Anonymised pre-award: no dealer_id/name, even to the creator
       // (this detail also rides webhook deliveries).
       anonymised: true,
-      unit_cents: quote.unit_cents, grade: quote.grade,
+      unit_cents: quote.unit_cents,
+      landed_unit_cents: Math.round(landedTotal / qty),
+      shipping_cents: quote.shipping_cents || 0, grade: quote.grade,
       max_price_cents: w.max_price_cents,
       label: "Blind quote at or below your watchlist max; " +
         "visible to you as RFQ creator only",
@@ -3197,7 +3226,8 @@ async function authenticateApiKey(request, db) {
 function webhookView(h) {
   return { id: h.id, participant_id: h.participant_id, name: h.name,
     url: h.url, event_types: parseJsonSafe(h.event_types_json, []),
-    status: h.status, created_at: h.created_at,
+    status: h.revoked_at ? "revoked" : h.status,
+    created_at: h.created_at,
     updated_at: h.updated_at, revoked_at: h.revoked_at };
 }
 // SSRF guard for webhook URLs. Deliveries are queued in the outbox
@@ -3311,16 +3341,30 @@ async function handleWebhookAction(db, auth, id, action) {
   const row = await getOwnRow(db, "webhooks", id, auth.actor);
   if (!row) return fail(404, "webhook not found", "not_found");
   if (action === "disable" || action === "revoke") {
-    await db.prepare("UPDATE webhooks SET status = 'disabled', " +
-      "revoked_at = ?, updated_at = ? WHERE id = ?")
-      .bind(nowIso(), nowIso(), id).run();
+    // Disable is reversible; revoke is terminal (revoked_at set,
+    // secret hash cleared) so a leaked secret can never be revived
+    // by enable. Schema status stays active|disabled.
+    if (action === "revoke")
+      await db.prepare("UPDATE webhooks SET status = 'disabled', " +
+        "revoked_at = ?, secret_hash = '', updated_at = ? WHERE id = ?")
+        .bind(nowIso(), nowIso(), id).run();
+    else
+      await db.prepare("UPDATE webhooks SET status = 'disabled', " +
+        "updated_at = ? WHERE id = ? AND revoked_at IS NULL")
+        .bind(nowIso(), id).run();
     return json({ webhook: webhookView(
       await getOwnRow(db, "webhooks", id, auth.actor)) });
   }
   if (action === "enable") {
-    await db.prepare("UPDATE webhooks SET status = 'active', " +
-      "revoked_at = NULL, updated_at = ? WHERE id = ?")
+    if (row.revoked_at)
+      return fail(409, "webhook was revoked and cannot be re-enabled; " +
+        "create a new webhook for a fresh secret", "webhook_revoked");
+    const upd = await db.prepare("UPDATE webhooks SET status = 'active', " +
+      "updated_at = ? WHERE id = ? AND revoked_at IS NULL")
       .bind(nowIso(), id).run();
+    if (!upd.meta || upd.meta.changes !== 1)
+      return fail(409, "webhook was revoked and cannot be re-enabled",
+        "webhook_revoked");
     return json({ webhook: webhookView(
       await getOwnRow(db, "webhooks", id, auth.actor)) });
   }
@@ -3349,13 +3393,19 @@ async function handleWebhookAction(db, auth, id, action) {
 async function handleListWebhookDeliveries(db, auth, url) {
   const bad = requireParticipant(auth); if (bad) return bad;
   const limit = pageParam(url, "limit", 50, 1, 200);
-  if (limit === null)
-    return fail(422, "limit must be an integer 1-200", "invalid_limit");
+  const offset = pageOffset(url);
+  if (limit === null || offset === null)
+    return fail(422, "limit must be an integer 1-200, offset >= 0",
+      "invalid_limit");
   const rows = (await db.prepare(
     "SELECT * FROM webhook_deliveries WHERE participant_id = ? " +
-    "ORDER BY created_at DESC, id DESC LIMIT ?")
-    .bind(auth.actor, limit).all()).results;
-  return json({ deliveries: rows.map((r) => ({
+    "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
+    .bind(auth.actor, limit + 1, offset).all()).results;
+  const hasMore = rows.length > limit;
+  return json({ ...pageMeta(offset, limit,
+      Math.min(rows.length, limit),
+      hasMore ? offset + limit + 1 : offset + rows.length),
+    deliveries: rows.slice(0, limit).map((r) => ({
     id: r.id, webhook_id: r.webhook_id, event_type: r.event_type,
     rfq_id: r.rfq_id,
     payload: (() => { const raw = parseJsonSafe(r.payload_json, {});
@@ -3546,28 +3596,29 @@ async function idemLookup(db, actor, key, endpoint, bodyText) {
     "WHERE actor_id = ? AND key = ? AND endpoint = ?")
     .bind(actor, key, endpoint).first();
   if (!row) return null;
-  if (row.request_hash !== hashOf(bodyText))
+  if (row.request_hash !== await sha256Hex(bodyText))
     return fail(409, "Idempotency-Key reused with a different payload",
       "idempotency_conflict");
   return json(JSON.parse(row.response_json), row.status_code);
 }
-function idemStoreStmt(db, actor, key, endpoint, bodyText, status, payload) {
+async function idemStoreStmt(db, actor, key, endpoint, bodyText, status, payload) {
   if (!key) return null;
   return db.prepare(
     "INSERT OR IGNORE INTO idempotency_keys " +
     "(actor_id, key, endpoint, request_hash, status_code, response_json) " +
     "VALUES (?,?,?,?,?,?)")
-    .bind(actor, key, endpoint, hashOf(bodyText), status, JSON.stringify(payload));
+    .bind(actor, key, endpoint, await sha256Hex(bodyText), status,
+      JSON.stringify(payload));
 }
 
-function idemStoreStmtGated(db, actor, key, endpoint, bodyText, status,
+async function idemStoreStmtGated(db, actor, key, endpoint, bodyText, status,
     payload, gateSql, gateBinds = []) {
   if (!key) return null;
   return db.prepare(
     "INSERT OR IGNORE INTO idempotency_keys " +
     "(actor_id, key, endpoint, request_hash, status_code, response_json) " +
     "SELECT ?,?,?,?,?,? WHERE " + gateSql)
-    .bind(actor, key, endpoint, hashOf(bodyText), status,
+    .bind(actor, key, endpoint, await sha256Hex(bodyText), status,
       JSON.stringify(payload), ...gateBinds);
 }
 
@@ -4011,7 +4062,7 @@ async function handleCreateRfq(db, auth, body, env, opts = {}) {
         quote_deadline_at: rfq.quote_deadline_at }, rfq.created_at),
     notifyStmt(db, p.id, "quote_deadline", rfq.id,
       { side, gpu, due_at: rfq.quote_deadline_at }, rfq.created_at));
-  const idem = idemStoreStmtGated(db, auth.actor, opts.idemKey,
+  const idem = await idemStoreStmtGated(db, auth.actor, opts.idemKey,
     "POST /api/rfqs", opts.bodyText, 201, payload,
     "EXISTS (SELECT 1 FROM rfqs WHERE id = ?)", [rfq.id]);
   if (idem) createStmts.push(idem);
@@ -4249,7 +4300,7 @@ async function handleSubmitQuote(db, auth, rfqId, body, idemKey, bodyText, env, 
       [quote.id, quote.version, quote.created_at, quote.id,
         quote.version]),
   ];
-  const idem = idemStoreStmtGated(db, auth.actor, idemKey, endpoint,
+  const idem = await idemStoreStmtGated(db, auth.actor, idemKey, endpoint,
     bodyText, 201, payload,
     "EXISTS (SELECT 1 FROM quotes WHERE id = ? AND version = ? " +
     "AND created_at = ? AND status = 'submitted')",
@@ -4355,7 +4406,7 @@ async function handleWithdrawQuote(db, auth, rfqId, quoteId, idemKey,
   const payload = { quote: quoteView(rfq,
     { ...quote, status: "withdrawn", withdrawn_at: when },
     { label: "Your quote", isOwn: true, revealIdentity: true }) };
-  const idem = idemStoreStmt(db, auth.actor, idemKey, endpoint, bodyText,
+  const idem = await idemStoreStmt(db, auth.actor, idemKey, endpoint, bodyText,
     200, payload);
   if (idem) await idem.run();
   return json(payload, 200);
@@ -4411,7 +4462,7 @@ async function handleConvertQuote(db, auth, rfqId, quoteId, idemKey,
   const payload = { quote: quoteView(rfq,
     { ...quote, quote_type: "firm", version },
     { label: "Your quote", isOwn: true, revealIdentity: true }) };
-  const idem = idemStoreStmt(db, auth.actor, idemKey, endpoint, bodyText,
+  const idem = await idemStoreStmt(db, auth.actor, idemKey, endpoint, bodyText,
     200, payload);
   if (idem) await idem.run();
   return json(payload, 200);
@@ -4681,7 +4732,7 @@ async function handleAward(db, env, auth, rfqId, body, idemKey, bodyText) {
         trade_id: tradeId } }
       : { required: false,
         threshold_cents: cfg.four_eyes_threshold_cents } };
-  const idem = idemStoreStmt(db, auth.actor, idemKey, endpoint, bodyText,
+  const idem = await idemStoreStmt(db, auth.actor, idemKey, endpoint, bodyText,
     200, payload);
   if (idem) await idem.run();
   await db.batch([
@@ -4989,7 +5040,7 @@ async function handleTransition(db, auth, tradeId, body, idemKey, bodyText) {
       : {}) };
   const payload = { trade: tradeView(predicted),
     receipt: receiptView(issuedReceipt) };
-  const idem = idemStoreStmtGated(db, auth.actor, idemKey, endpoint,
+  const idem = await idemStoreStmtGated(db, auth.actor, idemKey, endpoint,
     bodyText, 200, payload, gate, gateBinds);
   if (idem) stmts.push(idem);
   const batchOut = await db.batch(stmts);
@@ -5007,8 +5058,10 @@ async function handleDealerInbox(db, auth, url) {
   if (auth.role === "market")
     return fail(403, "market role has no dealer inbox", "forbidden");
   const limit = pageParam(url, "limit", 50, 1, 100);
-  if (limit === null)
-    return fail(422, "limit must be an integer 1-100", "invalid_limit");
+  const offset = pageOffset(url);
+  if (limit === null || offset === null)
+    return fail(422, "limit must be an integer 1-100, offset >= 0",
+      "invalid_limit");
   const rows = (await db.prepare(
     "SELECT r.*, p.name AS buyer_name, q.id AS _own_quote_id, " +
     "q.status AS _own_quote_status, q.unit_cents AS _own_unit_cents, " +
@@ -5021,10 +5074,15 @@ async function handleDealerInbox(db, auth, url) {
     "AND " + INVITED_EXISTS_R + " " +
     "AND (r.quote_deadline_at IS NULL OR r.quote_deadline_at > ?) " +
     "ORDER BY r.quote_deadline_at IS NULL, r.quote_deadline_at, " +
-    "r.created_at, r.id LIMIT ?")
-    .bind(auth.actor, auth.actor, auth.role, auth.actor, nowIso(), limit)
+    "r.created_at, r.id LIMIT ? OFFSET ?")
+    .bind(auth.actor, auth.actor, auth.role, auth.actor, nowIso(),
+      limit + 1, offset)
     .all()).results;
-  return json({ inbox: rows.map((r) => ({
+  const inboxHasMore = rows.length > limit;
+  return json({ ...pageMeta(offset, limit,
+      Math.min(rows.length, limit),
+      inboxHasMore ? offset + limit + 1 : offset + rows.length),
+    inbox: rows.slice(0, limit).map((r) => ({
     rfq: rfqView(r, auth),
     time_remaining_seconds: r.quote_deadline_at
       ? Math.floor((Date.parse(r.quote_deadline_at) - Date.now()) / 1000)
@@ -5098,14 +5156,20 @@ async function handleExtendDeadline(db, auth, rfqId, body) {
   if (next <= nowIso() || Date.parse(next) > Date.now() + 30 * 86400e3)
     return fail(422, "quote_deadline_at must be in the future, within 30 days",
       "invalid_quote_deadline_at");
-  if (rfq.quote_deadline_at && next <= rfq.quote_deadline_at)
+  if (!rfq.quote_deadline_at)
+    return fail(422, "RFQ has no quote deadline to extend",
+      "deadline_not_extended");
+  if (next <= rfq.quote_deadline_at)
     return fail(422, "extension must be later than the current deadline " +
       rfq.quote_deadline_at, "deadline_not_extended");
   const when = nowIso();
+  // Deadline predicate in the UPDATE: a concurrent extension that
+  // already moved it later wins; this write can never move it back.
   const updated = await db.prepare(
     "UPDATE rfqs SET quote_deadline_at = ?, status = 'open' " +
-    "WHERE id = ? AND status IN ('open','expired')")
-    .bind(next, rfqId).run();
+    "WHERE id = ? AND status IN ('open','expired') " +
+    "AND quote_deadline_at IS NOT NULL AND quote_deadline_at < ?")
+    .bind(next, rfqId, next).run();
   if (!updated.meta || updated.meta.changes !== 1)
     return fail(409, "RFQ state changed concurrently; reload and retry",
       "state_conflict");
@@ -5816,21 +5880,37 @@ async function handleApplyParticipant(db, body) {
       201);
   const id = uid("org");
   const when = nowIso();
-  await db.batch([
+  // Gated inserts: the dup predicate is re-checked at write time so
+  // concurrent applies with one email create exactly one application;
+  // the loser gets the same anti-enumeration fake-201 shape.
+  const noDup = "NOT EXISTS (SELECT 1 FROM participants p " +
+    "JOIN participant_applications a ON a.participant_id = p.id " +
+    "WHERE a.contact_email = ? AND p.kyb_status IN ('pending','verified')) " +
+    "AND NOT EXISTS (SELECT 1 FROM users WHERE email = ?) " +
+    "AND NOT EXISTS (SELECT 1 FROM owner_users WHERE email = ?)";
+  const out = await db.batch([
     db.prepare(
       "INSERT INTO participants (id, name, role, kyb_status, region, " +
-      "joined_at) VALUES (?,?,?,'pending',?,?)")
-      .bind(id, orgName, type, region, when),
+      "joined_at) SELECT ?,?,?,'pending',?,? WHERE " + noDup)
+      .bind(id, orgName, type, region, when, email, email, email),
     db.prepare(
       "INSERT INTO participant_applications (participant_id, region, " +
-      "contact_email, applied_at) VALUES (?,?,?,?)")
-      .bind(id, region, email, when),
+      "contact_email, applied_at) SELECT ?,?,?,? WHERE EXISTS " +
+      "(SELECT 1 FROM participants WHERE id = ?)")
+      .bind(id, region, email, when, id),
     // Audit redacts the contact email; rfq_id column carries the
     // participant id for application events (no RFQ exists yet).
-    auditStmt(db, id, "participant", id, id, "kyb_application_submitted",
+    auditStmtGated(db, id, "participant", id, id,
+      "kyb_application_submitted",
       { org_name: orgName, type, region,
-        contact_email: redactPii(email).redacted }, when),
+        contact_email: redactPii(email).redacted }, when,
+      "EXISTS (SELECT 1 FROM participants WHERE id = ?)", [id]),
   ]);
+  if (!out[0].meta || out[0].meta.changes !== 1)
+    return json({ application: { participant_id: uid("org"),
+      org_name: orgName, type, region, kyb_status: "pending",
+      note: "KYB review pending; trading is disabled until approved." } },
+      201);
   return json({ application: { participant_id: id, org_name: orgName,
     type, region, kyb_status: "pending",
     note: "KYB review pending; trading is disabled until approved." } }, 201);
@@ -5951,37 +6031,77 @@ async function handleActivity(db, auth, url) {
   const limit = pageParam(url, "limit", 50, 1, 200);
   if (limit === null)
     return fail(422, "limit must be an integer 1-200", "invalid_limit");
-  // One hardcoded JOIN query: visibility + blindness in WHERE, trade
-  // parties joined for audit redaction, LIMIT in SQL.
-  const rows = (await db.prepare(
-    "SELECT a.*, t.buyer_id AS _trade_buyer, t.dealer_id AS _trade_dealer, " +
-    "r.buyer_id AS _creator, wq.dealer_id AS _winner, " +
-    "t.quote_id AS _winner_quote, ap.name AS _actor_name, " +
-    "cp.name AS _creator_name, wp.name AS _winner_name " +
-    "FROM audit_events a JOIN rfqs r ON r.id = a.rfq_id " +
-    "LEFT JOIN participants ap ON ap.id = a.actor_id " +
-    "LEFT JOIN participants cp ON cp.id = r.buyer_id " +
-    "LEFT JOIN trades t ON t.rfq_id = a.rfq_id " +
-    "LEFT JOIN quotes wq ON wq.id = t.quote_id " +
-    "LEFT JOIN participants wp ON wp.id = wq.dealer_id " +
-    // Visibility identical to canSeeRfq (creator / invited /
-    // quoted): an activity row must never surface metadata for an
-    // RFQ whose detail would 404 (e.g. a four-eyes approver who
-    // acted on someone else's RFQ).
-    "WHERE (r.buyer_id = ? OR " + INVITED_EXISTS_R + " OR EXISTS " +
-    "  (SELECT 1 FROM quotes q WHERE q.rfq_id = a.rfq_id " +
-    "   AND q.dealer_id = ?)) " +
-    "AND NOT (r.buyer_id != ? AND a.actor_id != ? " +
-    "  AND a.event IN ('quote_submitted','quote_withdrawn'," +
-    "'quote_resubmitted','quote_converted_to_firm','intake_confirmed'," +
-    "'award_approval_requested','award_approval_approved'," +
-    "'award_approval_rejected','award_approval_consumed')) " +
-    "ORDER BY a.created_at DESC, a.id DESC LIMIT ?")
-    .bind(auth.actor, auth.actor, auth.actor, auth.actor, auth.actor, limit)
-    .all()).results;
+  // Cursor: "created_at|id" of the last row of the previous page.
+  const rawBefore = url.searchParams.get("before") || "";
+  let cursor = null;
+  if (rawBefore) {
+    const [at, idText] = rawBefore.split("|");
+    const id = Number(idText);
+    if (!at || !Number.isInteger(id) || id < 1)
+      return fail(422, "before must be a cursor from next_before",
+        "invalid_cursor");
+    cursor = { at, id };
+  }
+  // Visibility is partly JS-side (auditRowVisible), so LIMIT in SQL
+  // alone would return short/empty pages full of invisible rival
+  // events. Overfetch in cursor chunks until limit+1 visible rows
+  // (the +1 proves has_more) or the raw stream is exhausted.
+  const visibleRows = [];
+  let scanned = 0, lastRaw = null, exhausted = false;
+  while (visibleRows.length <= limit && scanned < 5000) {
+    const chunk = Math.min(500, (limit + 1) * 2);
+    const rows = (await db.prepare(
+      "SELECT a.*, t.buyer_id AS _trade_buyer, t.dealer_id AS _trade_dealer, " +
+      "r.buyer_id AS _creator, wq.dealer_id AS _winner, " +
+      "t.quote_id AS _winner_quote, ap.name AS _actor_name, " +
+      "cp.name AS _creator_name, wp.name AS _winner_name " +
+      "FROM audit_events a JOIN rfqs r ON r.id = a.rfq_id " +
+      "LEFT JOIN participants ap ON ap.id = a.actor_id " +
+      "LEFT JOIN participants cp ON cp.id = r.buyer_id " +
+      "LEFT JOIN trades t ON t.rfq_id = a.rfq_id " +
+      "LEFT JOIN quotes wq ON wq.id = t.quote_id " +
+      "LEFT JOIN participants wp ON wp.id = wq.dealer_id " +
+      // Visibility identical to canSeeRfq (creator / invited /
+      // quoted): an activity row must never surface metadata for an
+      // RFQ whose detail would 404 (e.g. a four-eyes approver who
+      // acted on someone else's RFQ).
+      "WHERE (r.buyer_id = ? OR " + INVITED_EXISTS_R + " OR EXISTS " +
+      "  (SELECT 1 FROM quotes q WHERE q.rfq_id = a.rfq_id " +
+      "   AND q.dealer_id = ?)) " +
+      "AND NOT (r.buyer_id != ? AND a.actor_id != ? " +
+      "  AND a.event IN ('quote_submitted','quote_withdrawn'," +
+      "'quote_resubmitted','quote_converted_to_firm','intake_confirmed'," +
+      "'award_approval_requested','award_approval_approved'," +
+      "'award_approval_rejected','award_approval_consumed')) " +
+      (cursor ? "AND (a.created_at < ? OR (a.created_at = ? AND a.id < ?)) "
+        : "") +
+      "ORDER BY a.created_at DESC, a.id DESC LIMIT ?")
+      .bind(auth.actor, auth.actor, auth.actor, auth.actor, auth.actor,
+        ...(cursor ? [cursor.at, cursor.at, cursor.id] : []), chunk)
+      .all()).results;
+    if (!rows.length) { exhausted = true; break; }
+    scanned += rows.length;
+    lastRaw = rows[rows.length - 1];
+    cursor = { at: lastRaw.created_at, id: lastRaw.id };
+    for (const row of rows) {
+      if (auditRowVisible(row, auth,
+          row._trade_buyer ? { buyer_id: row._trade_buyer,
+            dealer_id: row._trade_dealer } : null, row._creator))
+        visibleRows.push(row);
+      if (visibleRows.length > limit) break;
+    }
+    if (rows.length < chunk) { exhausted = true; break; }
+  }
+  const hasMore = visibleRows.length > limit || !exhausted;
+  const pageRows = visibleRows.slice(0, limit);
+  const nextBefore = !hasMore ? null
+    : visibleRows.length > limit && pageRows.length
+      ? pageRows[pageRows.length - 1].created_at + "|" +
+        pageRows[pageRows.length - 1].id
+      : lastRaw ? lastRaw.created_at + "|" + lastRaw.id : null;
   // Quote labels for RFQs the caller created (their quote_submitted
   // actors are anonymised to "Quote N"); one extra hardcoded query.
-  const ownRfqIds = [...new Set(rows
+  const ownRfqIds = [...new Set(pageRows
     .filter((r) => r._creator === auth.actor).map((r) => r.rfq_id))];
   const labelsByRfq = {};
   if (ownRfqIds.length) {
@@ -5996,11 +6116,7 @@ async function handleActivity(db, auth, url) {
         "Quote " + counters[q.rfq_id];
     }
   }
-  const visible = rows
-    .filter((row) => auditRowVisible(row, auth,
-      row._trade_buyer ? { buyer_id: row._trade_buyer,
-        dealer_id: row._trade_dealer } : null, row._creator))
-    .map((row) => auditView(row, auth,
+  const visible = pageRows.map((row) => auditView(row, auth,
     row._trade_buyer ? { buyer_id: row._trade_buyer,
       dealer_id: row._trade_dealer, winner_id: row._winner,
       quote_id: row._winner_quote } : null,
@@ -6009,7 +6125,8 @@ async function handleActivity(db, auth, url) {
       actorNames: { [row.actor_id]: row._actor_name,
         [row._creator]: row._creator_name,
         ...(row._winner ? { [row._winner]: row._winner_name } : {}) } }));
-  return json({ activity: visible });
+  return json({ activity: visible, has_more: hasMore,
+    next_before: nextBefore });
 }
 async function handleMarketHistory(db, url) {
   const gpu = url.searchParams.get("gpu");
@@ -6272,6 +6389,10 @@ async function handleReset(db) {
       "BEFORE DELETE ON receipts " +
       "BEGIN SELECT RAISE(ABORT, 'receipts are immutable'); END"),
     db.prepare("DELETE FROM sessions"),
+    db.prepare("DELETE FROM owner_sessions"),
+    db.prepare("DELETE FROM agent_actions"),
+    db.prepare("DELETE FROM agents"),
+    db.prepare("DELETE FROM participant_exposure_limits"),
     db.prepare("DELETE FROM webhook_deliveries"),
     db.prepare("DELETE FROM webhooks"),
     db.prepare("DELETE FROM api_keys"),
@@ -6292,6 +6413,15 @@ async function handleReset(db) {
     db.prepare("DELETE FROM trades"),
     db.prepare("DELETE FROM quotes"),
     db.prepare("DELETE FROM rfqs"),
+    // Non-sample companies/logins/applications do not survive a
+    // reseed; the 8 Sample participants and their logins stay.
+    db.prepare("DELETE FROM participant_applications WHERE " +
+      "participant_id NOT IN ('buyer-1','buyer-2','buyer-3'," +
+      "'dealer-a','dealer-b','dealer-c','dealer-d','dealer-e')"),
+    db.prepare("DELETE FROM users WHERE is_sample = 0"),
+    db.prepare("DELETE FROM participants WHERE id NOT IN " +
+      "('buyer-1','buyer-2','buyer-3','dealer-a','dealer-b'," +
+      "'dealer-c','dealer-d','dealer-e')"),
     db.prepare("DELETE FROM idempotency_keys"),
     db.prepare("DELETE FROM intake_submissions"),
     db.prepare("DELETE FROM feedback"),
@@ -6427,7 +6557,7 @@ async function handleIntakeCreate(db, env, auth, body, opts = {}) {
   if (typeof content !== "string" ||
       (!content.trim() && !opts.ocrRequired))
     return fail(400, "content_text is required", "invalid_content");
-  const maxCharsRaw = parseInt(env.INTAKE_MAX_CHARS || "", 10);
+  const maxCharsRaw = envNum(env.INTAKE_MAX_CHARS || "");
   const maxChars = Number.isInteger(maxCharsRaw) && maxCharsRaw >= 1000 &&
     maxCharsRaw <= 2000000 ? maxCharsRaw : INTAKE_MAX_CHARS;
   if (content.length > maxChars)
@@ -6470,7 +6600,9 @@ async function handleIntakeCreate(db, env, auth, body, opts = {}) {
       extraction.source = conflicts.length ? "merged_conflicts" : "merged";
     }
   }
-  const v = await validateExtraction(db, extraction);
+  const policies = await loadActivePolicies(db);
+  const v = await validateExtraction(db, extraction,
+    policyRule(policies, "price_sanity"));
   const contentHash = await sha256Hex(redacted);
   const dup = await db.prepare(
     "SELECT id FROM intake_submissions WHERE actor_id = ? " +
@@ -6487,7 +6619,6 @@ async function handleIntakeCreate(db, env, auth, body, opts = {}) {
   if (opts.ocrRequired) reviewFlags.push("ocr_required");
   if (opts.pdf && opts.pdf.flags && opts.pdf.flags.length)
     reviewFlags.push(...opts.pdf.flags);
-  const policies = await loadActivePolicies(db);
   const destination = detectDestination(body, extraction.fields, redacted);
   const policyDecisions = evaluatePolicies(policies, {
     confidence: v.overall,
@@ -6582,14 +6713,19 @@ async function handleIntakeList(db, auth, url) {
   if (auth.role === "market")
     return fail(403, "market role cannot view intake", "forbidden");
   const limit = pageParam(url, "limit", 50, 1, 100);
-  if (limit === null)
-    return fail(422, "limit must be an integer 1-100", "invalid_limit");
+  const offset = pageOffset(url);
+  if (limit === null || offset === null)
+    return fail(422, "limit must be an integer 1-100, offset >= 0",
+      "invalid_limit");
   const rows = (await db.prepare(
     "SELECT * FROM intake_submissions WHERE actor_id = ? " +
-    "ORDER BY created_at DESC, id DESC LIMIT ?")
-    .bind(auth.actor, limit).all()).results;
-  const intakes = rows.map(intakeView);
-  return json({ intakes, intake: intakes });
+    "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
+    .bind(auth.actor, limit + 1, offset).all()).results;
+  const hasMore = rows.length > limit;
+  const intakes = rows.slice(0, limit).map(intakeView);
+  return json({ intakes, intake: intakes,
+    ...pageMeta(offset, limit, intakes.length,
+      hasMore ? offset + limit + 1 : offset + rows.length) });
 }
 
 async function getOwnIntake(db, auth, id) {
@@ -6652,6 +6788,13 @@ async function handleIntakeConfirm(db, env, auth, id, body, opts = {}) {
       (guardAll.injection_flags || []).length)
     return fail(403, "owner approval required for flagged intake",
       "owner_approval_required");
+  // Export-control-flagged intake: a human confirm is the review,
+  // but an agent must never self-confirm a flagged destination.
+  if (auth.agent && guardAll.owner_approved !== true &&
+      (guardAll.review_flags || []).some((f) =>
+        String(f).startsWith("export_control_review")))
+    return fail(403, "export-control review required; a human must " +
+      "confirm this intake", "export_control_review_required");
   const fields = { ...(extraction.fields || {}),
     ...((body && body.fields) || {}) };
   if (auth.agent) delete fields.price_collar_ack;
@@ -6791,7 +6934,7 @@ async function handleIntakeConfirm(db, env, auth, id, body, opts = {}) {
         pii_redacted: true, actor_is_agent: !!auth.agent,
         action: "intake:confirm" }), when, gate, gateBinds),
   ];
-  const idem = idemStoreStmtGated(db, auth.actor, opts.idemKey,
+  const idem = await idemStoreStmtGated(db, auth.actor, opts.idemKey,
     endpoint, opts.bodyText, 201, confirmPayload, gate, gateBinds);
   if (idem) finalizeStmts.push(idem);
   let finalizeOut;
@@ -6985,12 +7128,18 @@ async function handleListFeedback(db, auth, url) {
   if (auth.role === "market")
     return fail(403, "market role cannot view feedback", "forbidden");
   const limit = pageParam(url, "limit", 50, 1, 100);
-  if (limit === null)
-    return fail(422, "limit must be an integer 1-100", "invalid_limit");
+  const offset = pageOffset(url);
+  if (limit === null || offset === null)
+    return fail(422, "limit must be an integer 1-100, offset >= 0",
+      "invalid_limit");
   const rows = (await db.prepare(
-    "SELECT * FROM feedback WHERE actor_id = ? ORDER BY id DESC LIMIT ?")
-    .bind(auth.actor, limit).all()).results;
-  return json({ feedback: rows.map(feedbackView) });
+    "SELECT * FROM feedback WHERE actor_id = ? " +
+    "ORDER BY id DESC LIMIT ? OFFSET ?")
+    .bind(auth.actor, limit + 1, offset).all()).results;
+  const hasMore = rows.length > limit;
+  return json({ feedback: rows.slice(0, limit).map(feedbackView),
+    ...pageMeta(offset, limit, Math.min(rows.length, limit),
+      hasMore ? offset + limit + 1 : offset + rows.length) });
 }
 const CALIBRATION_BUCKETS = [[0, 0.5], [0.5, 0.8], [0.8, 0.9],
   [0.9, 0.95], [0.95, 1.01]];
@@ -7158,8 +7307,8 @@ async function fourEyesGate(db, env, auth, rfq, quote, totalCents,
      await hasQuoted(db, rfq.id, row.approver_id)));
   if (await approverIsBidder(approved)) {
     await db.prepare(
-      "UPDATE award_approvals SET status = 'expired' WHERE id = ?")
-      .bind(approved.id).run();
+      "UPDATE award_approvals SET status = 'expired' WHERE id = ? " +
+      "AND status = 'approved'").bind(approved.id).run();
     approved = null;
   }
   if (approved) return { approval: approved };
@@ -7197,8 +7346,8 @@ async function fourEyesGate(db, env, auth, rfq, quote, totalCents,
       await approverIsBidder(pending))) {
     // Terms changed since the request: supersede, never silently reuse.
     await db.prepare(
-      "UPDATE award_approvals SET status = 'expired' WHERE id = ?")
-      .bind(pending.id).run();
+      "UPDATE award_approvals SET status = 'expired' WHERE id = ? " +
+      "AND status = 'pending'").bind(pending.id).run();
     pending = null;
   }
   if (!pending) {
@@ -7209,6 +7358,7 @@ async function fourEyesGate(db, env, auth, rfq, quote, totalCents,
       status: "pending", decided_by: null, decided_at: null,
       trade_id: null, created_at: when,
       expires_at: new Date(Date.now() + 72 * 3600e3).toISOString() };
+    try {
     await db.batch([
       db.prepare(
         "INSERT INTO award_approvals (id, rfq_id, quote_id, " +
@@ -7224,6 +7374,17 @@ async function fourEyesGate(db, env, auth, rfq, quote, totalCents,
           approver_id: approverId, total_cents: totalCents,
           threshold_cents: cfg.four_eyes_threshold_cents }, when),
     ]);
+    } catch (err) {
+      // Concurrent request won the partial-unique index: reuse its
+      // pending approval instead of surfacing a 500.
+      if (!/unique|constraint/i.test(String(err && err.message || err)))
+        throw err;
+      const winner = await db.prepare(
+        "SELECT * FROM award_approvals WHERE rfq_id = ? AND quote_id = ? " +
+        "AND status = 'pending'").bind(rfq.id, quote.id).first();
+      if (!winner) throw err;
+      pending = winner;
+    }
   }
   return { error: fail(409, "four-eyes approval required: the award " +
     "total is above the " + cfg.four_eyes_threshold_cents +
@@ -7298,8 +7459,8 @@ async function decideApproval(db, approvalId, decision, deciderId,
     if (rfq && (isInvited(rfq, deciderId) ||
         await hasQuoted(db, row.rfq_id, deciderId))) {
       await db.prepare(
-        "UPDATE award_approvals SET status = 'expired' WHERE id = ?")
-        .bind(row.id).run();
+        "UPDATE award_approvals SET status = 'expired' WHERE id = ? " +
+        "AND status = 'pending'").bind(row.id).run();
       return fail(403, "a bidder on this RFQ cannot approve its " +
         "award; the creator must request a new approval",
         "approver_is_bidder");
@@ -7308,8 +7469,9 @@ async function decideApproval(db, approvalId, decision, deciderId,
   const when = nowIso();
   if (row.status === "pending" && row.expires_at <= when) {
     await db.prepare(
-      "UPDATE award_approvals SET status = 'expired' WHERE id = ?")
-      .bind(row.id).run();
+      "UPDATE award_approvals SET status = 'expired' WHERE id = ? " +
+      "AND status = 'pending' AND expires_at <= ?")
+      .bind(row.id, when).run();
     return fail(409, "approval request has expired; the creator " +
       "must request a new one", "approval_expired");
   }
@@ -7317,33 +7479,51 @@ async function decideApproval(db, approvalId, decision, deciderId,
     return fail(409, "approval is already " + row.status,
       "approval_decided");
   const status = decision === "approve" ? "approved" : "rejected";
-  const upd = await db.prepare(
-    "UPDATE award_approvals SET status = ?, decided_by = ?, " +
-    "decided_at = ? WHERE id = ? AND status = 'pending'")
-    .bind(status, deciderId, when, row.id).run();
-  if (!upd.meta || upd.meta.changes !== 1)
-    return fail(409, "approval was decided concurrently",
+  // Decision + audit in one batch; expiry is in the UPDATE predicate
+  // so a decision landing after expiry cannot bind, and the audit
+  // row is gated on this batch's decision actually landing.
+  const out = await db.batch([
+    db.prepare(
+      "UPDATE award_approvals SET status = ?, decided_by = ?, " +
+      "decided_at = ? WHERE id = ? AND status = 'pending' " +
+      "AND expires_at > ?")
+      .bind(status, deciderId, when, row.id, when),
+    auditStmtGated(db, row.rfq_id, "award_approval", row.id, deciderId,
+      decision === "approve" ? "award_approval_approved"
+        : "award_approval_rejected",
+      { approval_id: row.id, quote_id: row.quote_id,
+        requested_by: row.requested_by, approver_kind: deciderKind,
+        total_cents: row.total_cents }, when,
+      "EXISTS (SELECT 1 FROM award_approvals WHERE id = ? " +
+      "AND status = ? AND decided_by = ? AND decided_at = ?)",
+      [row.id, status, deciderId, when]),
+  ]);
+  if (!out[0].meta || out[0].meta.changes !== 1)
+    return fail(409, "approval was decided concurrently or expired",
       "approval_decided");
-  await auditStmt(db, row.rfq_id, "award_approval", row.id, deciderId,
-    decision === "approve" ? "award_approval_approved"
-      : "award_approval_rejected",
-    { approval_id: row.id, quote_id: row.quote_id,
-      requested_by: row.requested_by, approver_kind: deciderKind,
-      total_cents: row.total_cents }, when).run();
   const fresh = await db.prepare(
     "SELECT * FROM award_approvals WHERE id = ?").bind(row.id).first();
   return json({ approval: approvalView(fresh,
     deciderKind === "owner" ? true : deciderId) });
 }
-async function handleListApprovals(db, auth) {
+async function handleListApprovals(db, auth, url) {
   if (auth.role === "market" || !auth.actor)
     return fail(403, "login required", "forbidden");
+  const limit = url ? pageParam(url, "limit", 100, 1, 500) : 100;
+  const offset = url ? pageOffset(url) : 0;
+  if (limit === null || offset === null)
+    return fail(422, "limit must be an integer 1-500, offset >= 0",
+      "invalid_limit");
   const rows = (await db.prepare(
     "SELECT * FROM award_approvals WHERE requested_by = ? " +
-    "OR approver_id = ? ORDER BY created_at DESC, id DESC LIMIT 100")
-    .bind(auth.actor, auth.actor).all()).results;
-  return json({ approvals: rows.map((r) =>
-    approvalView(r, auth.actor)) });
+    "OR approver_id = ? ORDER BY created_at DESC, id DESC " +
+    "LIMIT ? OFFSET ?")
+    .bind(auth.actor, auth.actor, limit + 1, offset).all()).results;
+  const hasMore = rows.length > limit;
+  return json({ approvals: rows.slice(0, limit).map((r) =>
+      approvalView(r, auth.actor)),
+    ...pageMeta(offset, limit, Math.min(rows.length, limit),
+      hasMore ? offset + limit + 1 : offset + rows.length) });
 }
 async function handleRiskStatus(db, env) {
   const risk = await riskControls(db);
@@ -7373,8 +7553,10 @@ async function handleRiskMe(db, env, auth) {
 // account, audit event, notification, policy and intake — because
 // operating the venue (KYB decisions, stuck settlements, fee/escrow
 // reconciliation, price-mark integrity, abuse) is impossible blind.
-// Safe actions only: KYB approve/reject. The owner cannot award,
-// quote, move settlement, or edit policies here; trading stays with
+// Write powers are control-room only: KYB and intake approve/reject,
+// intake field edit, dispute freeze/resolve, serial release, trading
+// halt/resume, exposure limits, four-eyes decisions. The owner cannot
+// award, quote, move settlement, or edit policies here; trading stays with
 // the parties, policy changes stay operator-token gated. Buyer/dealer
 // sessions get 403, no session 401, header actors never qualify.
 async function requireOwner(request, db) {
@@ -7389,6 +7571,18 @@ async function requireOwner(request, db) {
 }
 function ownerLimit(url, fallback = 100) {
   return pageParam(url, "limit", fallback, 1, 500);
+}
+// Offset paging for list endpoints: ?offset=N (strict digits).
+// Responses add has_more/next_offset so rows past the limit are
+// reachable instead of silently truncated.
+function pageOffset(url) {
+  return pageParam(url, "offset", 0, 0, 1000000);
+}
+function pageMeta(offset, limit, returned, total) {
+  const hasMore = total !== undefined && total !== null
+    ? offset + returned < total : returned === limit;
+  return { offset, has_more: hasMore,
+    next_offset: hasMore ? offset + returned : null };
 }
 // A trade is Sample if its RFQ is seeded Sample OR either party is a
 // Sample login — QA trades posted by sample accounts on fresh RFQs
@@ -7542,8 +7736,10 @@ async function handleOwnerOverview(db, env) {
 }
 async function handleOwnerRfqs(db, url) {
   const limit = ownerLimit(url);
-  if (limit === null)
-    return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  const offset = pageOffset(url);
+  if (limit === null || offset === null)
+    return fail(422, "limit must be an integer 1-500, offset >= 0",
+      "invalid_limit");
   const partRows = (await db.prepare(
     "SELECT id, name, role FROM participants").all()).results;
   const partById = Object.fromEntries(partRows.map((p) => [p.id, p]));
@@ -7552,11 +7748,13 @@ async function handleOwnerRfqs(db, url) {
     "(SELECT COUNT(*) FROM quotes q WHERE q.rfq_id = r.id) " +
     "AS quote_count FROM rfqs r " +
     "JOIN participants p ON p.id = r.buyer_id " +
-    "ORDER BY r.created_at DESC, r.id DESC LIMIT ?")
-    .bind(limit).all()).results;
+    "ORDER BY r.created_at DESC, r.id DESC LIMIT ? OFFSET ?")
+    .bind(limit, offset).all()).results;
   const total = (await db.prepare(
     "SELECT COUNT(*) AS n FROM rfqs").first()).n;
-  return json({ total_count: total, rfqs: rows.map((r) => {
+  return json({ total_count: total,
+    ...pageMeta(offset, limit, rows.length, total),
+    rfqs: rows.map((r) => {
     const view = rfqView(r, { actor: r.buyer_id });
     view.invited_participants = (view.invited_dealers || []).map((id) => ({
       id, name: (partById[id] || {}).name || id,
@@ -7566,8 +7764,10 @@ async function handleOwnerRfqs(db, url) {
 }
 async function handleOwnerQuotes(db, url) {
   const limit = ownerLimit(url, 200);
-  if (limit === null)
-    return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  const offset = pageOffset(url);
+  if (limit === null || offset === null)
+    return fail(422, "limit must be an integer 1-500, offset >= 0",
+      "invalid_limit");
   const rows = (await db.prepare(
     "SELECT q.*, p.name AS dealer_name, p.role AS dealer_role, " +
     "cp.role AS _creator_role, r.status AS _rfq_status, r.gpu AS _gpu, " +
@@ -7579,11 +7779,13 @@ async function handleOwnerQuotes(db, url) {
     "JOIN participants p ON p.id = q.dealer_id " +
     "JOIN rfqs r ON r.id = q.rfq_id " +
     "JOIN participants cp ON cp.id = r.buyer_id " +
-    "ORDER BY q.created_at DESC, q.id DESC LIMIT ?")
-    .bind(limit).all()).results;
+    "ORDER BY q.created_at DESC, q.id DESC LIMIT ? OFFSET ?")
+    .bind(limit, offset).all()).results;
   const total = (await db.prepare(
     "SELECT COUNT(*) AS n FROM quotes").first()).n;
-  return json({ total_count: total, quotes: rows.map((q) => ({
+  return json({ total_count: total,
+    ...pageMeta(offset, limit, rows.length, total),
+    quotes: rows.map((q) => ({
     // Owner sees all identities, pre- and post-award.
     ...quoteView({ quantity: q._quantity, status: q._rfq_status,
       grade_minimum: q._grade_minimum,
@@ -7598,8 +7800,10 @@ async function handleOwnerQuotes(db, url) {
 }
 async function handleOwnerTrades(db, url) {
   const limit = ownerLimit(url);
-  if (limit === null)
-    return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  const offset = pageOffset(url);
+  if (limit === null || offset === null)
+    return fail(422, "limit must be an integer 1-500, offset >= 0",
+      "invalid_limit");
   const rows = (await db.prepare(
     "SELECT t.*, d.name AS dealer_name, b.name AS buyer_name, " +
     "wq.dealer_id AS winner_id, wp.name AS winner_name, " +
@@ -7613,11 +7817,13 @@ async function handleOwnerTrades(db, url) {
     "LEFT JOIN users ub ON ub.participant_id = t.buyer_id " +
     "LEFT JOIN users ud ON ud.participant_id = t.dealer_id " +
     "JOIN rfqs r ON r.id = t.rfq_id " +
-    "ORDER BY t.created_at DESC, t.id DESC LIMIT ?")
-    .bind(limit).all()).results;
+    "ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?")
+    .bind(limit, offset).all()).results;
   const total = (await db.prepare(
     "SELECT COUNT(*) AS n FROM trades").first()).n;
-  return json({ total_count: total, trades: rows.map((t) => ({
+  return json({ total_count: total,
+    ...pageMeta(offset, limit, rows.length, total),
+    trades: rows.map((t) => ({
     ...tradeView(t), buyer_name: t.buyer_name, gpu: t.gpu,
     side: t.side })) });
 }
@@ -7671,8 +7877,10 @@ async function handleOwnerMarket(db) {
 }
 async function handleOwnerLedger(db, url) {
   const limit = ownerLimit(url, 100);
-  if (limit === null)
-    return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  const offset = pageOffset(url);
+  if (limit === null || offset === null)
+    return fail(422, "limit must be an integer 1-500, offset >= 0",
+      "invalid_limit");
   const [balRes, entryRes] = await db.batch([
     db.prepare("SELECT account, " +
       "SUM(debit_cents) - SUM(credit_cents) AS balance_cents, " +
@@ -7681,11 +7889,17 @@ async function handleOwnerLedger(db, url) {
       "FROM ledger_entries GROUP BY account ORDER BY account"),
     db.prepare("SELECT id, journal_id, trade_id, account, " +
       "debit_cents, credit_cents, memo, created_at " +
-      "FROM ledger_entries ORDER BY id DESC LIMIT ?").bind(limit),
+      "FROM ledger_entries ORDER BY id DESC LIMIT ? OFFSET ?")
+      .bind(limit + 1, offset),
   ]);
+  const entryRows = entryRes.results;
+  const entryHasMore = entryRows.length > limit;
   return json({ balances: balRes.results,
     reconciliation: await reconciliation(db),
-    entries: entryRes.results });
+    ...pageMeta(offset, limit,
+      Math.min(entryRows.length, limit),
+      entryHasMore ? offset + limit + 1 : offset + entryRows.length),
+    entries: entryRows.slice(0, limit) });
 }
 async function handleOwnerAudit(db, url) {
   const limit = ownerLimit(url, 100);
@@ -7746,8 +7960,10 @@ async function handleOwnerAudit(db, url) {
 }
 async function handleOwnerNotifications(db, url) {
   const limit = ownerLimit(url, 100);
-  if (limit === null)
-    return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  const offset = pageOffset(url);
+  if (limit === null || offset === null)
+    return fail(422, "limit must be an integer 1-500, offset >= 0",
+      "invalid_limit");
   const [rowsRes, countRes, totalRes] = await db.batch([
     db.prepare("SELECT n.id, n.recipient_id, p.name AS recipient_name, " +
       "p.role AS recipient_role, " +
@@ -7756,7 +7972,8 @@ async function handleOwnerNotifications(db, url) {
       "n.next_attempt_at, n.sent_at, n.last_error " +
       "FROM notifications n " +
       "JOIN participants p ON p.id = n.recipient_id " +
-      "ORDER BY n.created_at DESC, n.id DESC LIMIT ?").bind(limit),
+      "ORDER BY n.created_at DESC, n.id DESC LIMIT ? OFFSET ?")
+      .bind(limit, offset),
     db.prepare("SELECT channel, status, COUNT(*) AS n " +
       "FROM notifications GROUP BY channel, status " +
       "ORDER BY channel, status"),
@@ -7773,6 +7990,8 @@ async function handleOwnerNotifications(db, url) {
   ]);
   const totals = totalRes.results[0] || {};
   return json({
+    ...pageMeta(offset, limit, rowsRes.results.length,
+      totals.total || 0),
     counts: countRes.results,
     totals: { total: totals.total || 0, failed: totals.failed || 0,
       pending: totals.pending || 0, sent: totals.sent || 0,
@@ -7788,8 +8007,10 @@ async function handleOwnerNotifications(db, url) {
 }
 async function handleOwnerIntake(db, url) {
   const limit = ownerLimit(url, 100);
-  if (limit === null)
-    return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  const offset = pageOffset(url);
+  if (limit === null || offset === null)
+    return fail(422, "limit must be an integer 1-500, offset >= 0",
+      "invalid_limit");
   const status = url.searchParams.get("status");
   if (status && !["draft", "needs_review", "rejected",
       "confirming", "confirmed"].includes(status))
@@ -7799,19 +8020,37 @@ async function handleOwnerIntake(db, url) {
     "FROM intake_submissions i " +
     "JOIN participants p ON p.id = i.actor_id " +
     (status ? "WHERE i.status = ? " : "") +
-    "ORDER BY i.created_at DESC, i.id DESC LIMIT ?")
-    .bind(...(status ? [status, limit] : [limit])).all()).results;
-  // Duplicate flag: same actor + same redacted-content hash seen
-  // before (identical CSV/phone-note resubmissions). The earliest
-  // submission is the original; later ones point at it.
-  const seenHash = new Map();
+    "ORDER BY i.created_at DESC, i.id DESC LIMIT ? OFFSET ?")
+    .bind(...(status ? [status, limit, offset] : [limit, offset]))
+    .all()).results;
+  const total = (await db.prepare(
+    "SELECT COUNT(*) AS n FROM intake_submissions" +
+    (status ? " WHERE status = ?" : ""))
+    .bind(...(status ? [status] : [])).first()).n;
+  // Duplicate flag is global, not page-relative: earliest submission
+  // per actor+content hash across the whole table is the original.
   const dupOf = new Map();
-  for (const r of [...rows].reverse()) {
-    const key = r.actor_id + "|" + r.content_hash;
-    if (seenHash.has(key)) dupOf.set(r.id, seenHash.get(key));
-    else seenHash.set(key, r.id);
+  if (rows.length) {
+    const firsts = (await db.prepare(
+      "SELECT actor_id, content_hash, MIN(created_at) AS first_at " +
+      "FROM intake_submissions GROUP BY actor_id, content_hash " +
+      "HAVING COUNT(*) > 1").all()).results;
+    const firstByKey = new Map();
+    for (const f of firsts) {
+      const orig = await db.prepare(
+        "SELECT id FROM intake_submissions WHERE actor_id = ? " +
+        "AND content_hash = ? ORDER BY created_at, id LIMIT 1")
+        .bind(f.actor_id, f.content_hash).first();
+      if (orig) firstByKey.set(f.actor_id + "|" + f.content_hash, orig.id);
+    }
+    for (const r of rows) {
+      const orig = firstByKey.get(r.actor_id + "|" + r.content_hash);
+      if (orig && orig !== r.id) dupOf.set(r.id, orig);
+    }
   }
-  return json({ intake: rows.map((r) => ({
+  return json({ total_count: total,
+    ...pageMeta(offset, limit, rows.length, total),
+    intake: rows.map((r) => ({
     ...intakeView(r), actor_id: r.actor_id,
     actor_name: r.actor_name, actor_role: r.actor_role,
     duplicate_of: dupOf.get(r.id) || null })) });
@@ -8683,6 +8922,10 @@ async function handleApi(request, env, url) {
       return await handleListPolicies(db, url);
     if (path === "/api/policies" && method === "POST")
       return await handleCreatePolicy(db, env, request, auth, body);
+    am = path.match(/^\/api\/policies\/([^/]+)\/activate$/);
+    if (am && method === "POST")
+      return await handleActivatePolicy(db, env, request, auth,
+        safeDecode(am[1]));
     if (path === "/api/feedback" && method === "POST")
       return await handleCreateFeedback(db, auth, body);
     if (path === "/api/feedback" && method === "GET")
@@ -8697,7 +8940,7 @@ async function handleApi(request, env, url) {
     if (path === "/api/participants" && method === "GET")
       return await handleParticipants(db, auth);
     if (path === "/api/award-approvals" && method === "GET")
-      return await handleListApprovals(db, auth);
+      return await handleListApprovals(db, auth, url);
     let apm = path.match(
       /^\/api\/award-approvals\/([^/]+)\/(approve|reject)$/);
     if (apm && method === "POST") {

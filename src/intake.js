@@ -5,7 +5,7 @@
 import {
   GPU_CATALOG, ISO_COUNTRIES, USPS_STATES, normalizeCondition,
 } from "./constants.js";
-import { isInt, medianCents } from "./util.js";
+import { isInt, medianCents, envNum } from "./util.js";
 
 // Pipeline (each stage audited, no PII in audit):
 //   1 size/type limits + content sniffing
@@ -681,6 +681,12 @@ export function extractDeterministic(text, sourceType, intent) {
       /^[^,\n]+,[^,\n]+,[^,\n]+/m.test(text))) {
     csvRows = parseCsvIntake(text);
     if (csvRows && csvRows.items.length) {
+      for (const item of csvRows.items) {
+        if (item._schema_errors) {
+          schemaErrors.push(...item._schema_errors);
+          delete item._schema_errors;
+        }
+      }
       const first = csvRows.items[0];
       for (const [k, v] of Object.entries(first)) set(k, v, 0.9);
       if (csvRows.items.length > 1) {
@@ -928,6 +934,7 @@ const CSV_HEADER_MAP = [
   [/^(price|unit[ _]?price([ _]?usd)?|asking|amount|cost)(\s*\(?usd\)?)?$/, "unit_cents"],
   [/^(shipping|freight)$/, "shipping_cents"],
   [/^(grade|condition|grade_minimum|condition_minimum)$/, "grade"],
+  [/^warranty_?years?$/, "warranty_years"],
   [/^(warranty.*|warranty_?months?)$/, "warranty_months"],
   [/^(lead.*|lead_?days?|delivery_?days?)$/, "max_lead_days"],
   [/^(state|delivery_?state|location|location[ _]?state)$/, "delivery_state"],
@@ -978,9 +985,19 @@ function parseCsvIntake(text) {
         const g = GPU_ALIASES.find(([re]) => re.test(v));
         if (g) item.gpu = g[1]; else item.gpu_raw = v.toUpperCase();
       } else if (field === "quantity" || field === "warranty_months" ||
+                 field === "warranty_years" ||
                  field === "max_lead_days") {
-        const n = parseInt(v.replace(/\D/g, ""), 10);
-        if (Number.isInteger(n)) item[field] = n;
+        // Strict integer: "-5", "2 years", "1.5", "12-18" are not
+        // silently digit-stripped into a different number; junk is
+        // kept as an unknown field for human review.
+        const cleaned = v.replace(/,/g, "").trim();
+        if (/^-?\d+$/.test(cleaned)) {
+          const n = parseInt(cleaned, 10);
+          if (field === "warranty_years")
+            item.warranty_months = n * 12;
+          else item[field] = n;
+        } else keepUnknownField(item,
+          headers[i].replace(/\s+/g, "_"), v);
       } else if (field === "unit_cents_exact" ||
                  field === "shipping_cents_exact") {
         // *_cents columns are already cents: verbatim integer, never
@@ -992,8 +1009,11 @@ function parseCsvIntake(text) {
           if (item[target] !== undefined && item[target] !== cents)
             keepUnknownField(item, headers[i].replace(/\s+/g, "_"), v);
           else item[target] = cents;
-        } else keepUnknownField(item,
-          headers[i].replace(/\s+/g, "_"), v);
+        } else {
+          keepUnknownField(item, headers[i].replace(/\s+/g, "_"), v);
+          (item._schema_errors ||= []).push(
+            target + "_column_invalid");
+        }
       } else if (field === "unit_cents" || field === "shipping_cents") {
         const cents = parseMoneyToCents(v) ??
           (/^\d+$/.test(v) ? parseInt(v, 10) * 100 : null);
@@ -1081,7 +1101,7 @@ const INTAKE_LLM_SCHEMA = {
 };
 export async function llmExtract(env, redactedText) {
   const controller = new AbortController();
-  const timeoutRaw = parseInt(env.INTAKE_LLM_TIMEOUT_MS || "8000", 10);
+  const timeoutRaw = envNum(env.INTAKE_LLM_TIMEOUT_MS || "8000");
   const timeoutMs = Number.isInteger(timeoutRaw) && timeoutRaw >= 1000 &&
     timeoutRaw <= 60000 ? timeoutRaw : 8000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1154,7 +1174,7 @@ const INTAKE_QUESTIONS = {
   unit_cents: "What is the unit price per node?",
   rfq_id: "Which open RFQ is this quote for?",
 };
-export async function validateExtraction(db, extraction) {
+export async function validateExtraction(db, extraction, priceRule) {
   const { kind, fields } = extraction;
   const schemaErrors = [];
   if (fields.gpu && !GPU_CATALOG.includes(fields.gpu))
@@ -1170,8 +1190,13 @@ export async function validateExtraction(db, extraction) {
     else schemaErrors.push("grade_invalid");
   }
   if (fields.unit_cents !== undefined &&
-      (!isInt(fields.unit_cents) || fields.unit_cents <= 0))
+      (!isInt(fields.unit_cents) || fields.unit_cents <= 0 ||
+       fields.unit_cents > 1000000000000))
     schemaErrors.push("unit_cents_invalid");
+  if (fields.shipping_cents !== undefined &&
+      (!isInt(fields.shipping_cents) || fields.shipping_cents < 0 ||
+       fields.shipping_cents > 1000000000000))
+    schemaErrors.push("shipping_cents_invalid");
   if (fields.warranty_months !== undefined &&
       (!isInt(fields.warranty_months) || fields.warranty_months < 0 ||
        fields.warranty_months > 120))
@@ -1227,8 +1252,12 @@ export async function validateExtraction(db, extraction) {
     if (refs.length) {
       const ref = medianCents(refs);
       const ratio = fields.unit_cents / ref;
-      if (ratio > 3 || ratio < 0.2)
-        priceSanity = { flag: ratio > 3 ? "price_far_above_market"
+      const minRatio = priceRule && priceRule.min_ratio > 0
+        ? priceRule.min_ratio : 0.2;
+      const maxRatio = priceRule && priceRule.max_ratio > minRatio
+        ? priceRule.max_ratio : 3;
+      if (ratio > maxRatio || ratio < minRatio)
+        priceSanity = { flag: ratio > maxRatio ? "price_far_above_market"
             : "price_far_below_market",
           reference_cents: ref, reference_n: refs.length,
           reference_metric: metric,

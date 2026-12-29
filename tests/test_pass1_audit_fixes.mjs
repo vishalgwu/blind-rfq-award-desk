@@ -1,4 +1,4 @@
-// Pass 0 + Pass 1 cleanup-audit fixes (v1.2.14): atomic settlement,
+// Cleanup-audit fixes: atomic settlement,
 // conditional quote/award writes, intake/KYB race guards, SITE
 // fail-closed, idempotency replay, bootstrap limits, cancel/expire.
 // Sample logins stay public/prefilled by design.

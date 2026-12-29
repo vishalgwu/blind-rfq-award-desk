@@ -93,10 +93,12 @@ Every RFQ has a `side`. The `buyer_id` column is the RFQ **creator**
   redaction work identically on both sides.
 
 Intake submissions are cleared on reset.
-Seeded Sample scenario: buy RFQ (4× H100, Dealer B best compliant) and
-sell RFQ (Dealer A offers 8× A100 REFURBISHED; Dealer B $92k/node and
-Dealer C $95k/node live bids; a $90k bid expired 2026-12-20 and is
-non-compliant with reason `expired`).
+Reset reseeds the Sample board: 26 labelled Sample requests (17 buy /
+9 sell) with 88 blind quotes across 3 buyers + 5 dealers, incl. buy
+`rfq-sample-1` (4× H100, Dealer B best compliant) and sell
+`rfq-sample-sell-1` (Dealer A offers 8× A100 REFURBISHED; invited
+Dealer B $92k, Dealer D $93.5k, Dealer C $95k live bids; Buyer 1's
+$90k bid expired, non-compliant with reason `expired`).
 
 ## API contract
 
@@ -129,8 +131,8 @@ visible on the board.
 
 | Endpoint | Who | Notes |
 |---|---|---|
-| `GET /api/health` | anyone | `{ok, db, version, started_at, uptime_seconds, counts, reconciliation}`; 503 if books don't reconcile |
-| `GET /api/participants` | buyer/dealer (logged in) | verified directory `{id, name, role, verified, joined}` for invite/approver pickers — anonymous 401, Market 403; never public (id→company roster) |
+| `GET /api/health` | anyone | anonymous `{ok, db, version, trading_halted, halt_reason}`; logged-in adds `{started_at, uptime_seconds, reconciliation}` (scoped to caller); never table counts (owner-only `/api/owner/health`); 503 if books don't reconcile |
+| `GET /api/participants` | buyer/dealer (logged in) | blindness-safe directory `{participants, counts, self}` for invite/approver pickers: others are id+role+label only, name only for self/post-award counterparties, never joined/region — anonymous 401, Market 403; full named roster is owner-only |
 | `GET /api/activity?limit=` | buyer/dealer | recent audit events, role-filtered; rival `quote_submitted` events and winning amounts never shown to non-parties |
 | `GET /api/bootstrap` | any role | `{participants: [], rfqs:[detail…], market}` role-filtered; no participant roster (directory is the authenticated endpoint above) |
 | `GET /api/rfqs?status=&side=&gpu=&limit=&offset=` | buyer/dealer | own + open + involved, blind-filtered details; `{rfqs, total, limit, offset}` (limit 1–100, default 50) |
@@ -139,7 +141,7 @@ visible on the board.
 | `POST /api/rfqs/:id/deadline` | RFQ creator | `{quote_deadline_at}` extension only (later than current, future, ≤30d), audited `rfq_deadline_extended`. Quotes after the deadline → 409 `quote_deadline_passed` |
 | `GET /api/rfqs/:id` | buyer/dealer | `{rfq, quotes, trade, audit, my_result}` role-filtered; `my_result` is the caller's own post-award rank feedback (null pre-award / creator / non-bidder) |
 | `GET /api/rfqs/:id/my-result` | bidder | `{my_result:{rfq_id, outcome:won\|lost, rank, of, label, tied, ranked, exclusion, quote_type, compliant, reasons[], ranked_bidder_count, total_bidder_count, basis:"landed_cost", awarded_at}}`; rank is among **firm compliant** bids by exact landed total, `of` = ranked count; indicative/withdrawn/non-compliant → `rank:null`, `ranked:false` + exclusion/reasons. Pre-award 409 `not_awarded`, creator 403 `not_a_bidder`, invited non-bidder 404 `no_quote`, uninvited/market 404/403. Award notifications carry the same rank fields |
-| `POST /api/rfqs/:id/quotes` | dealer (buy) / any non-creator (sell) | `{unit_cents, shipping_cents, condition (legacy `grade` accepted), lead_days, warranty_months, expires_at?, quote_type?}` → 201; `quote_type` is `firm` (default, awardable) or `indicative` (labelled price indication, never awardable as-is; invalid value 422 `invalid_quote_type`). One live quote per bidder per RFQ (409); resubmitting after a withdraw reactivates the same row with `version` + 1. Quote view carries `quote_type`, `indicative`, `awardable`, `version`, `withdrawn_at`; `compliant` is terms-only (condition/lead/warranty/expiry). `Idempotency-Key` replay returns the original |
+| `POST /api/rfqs/:id/quotes` | invited dealer (buy) / invited non-creator participant (sell); uninvited 404 | `{unit_cents, shipping_cents, condition (legacy `grade` accepted), lead_days, warranty_months, expires_at?, quote_type?}` → 201; `quote_type` is `firm` (default, awardable) or `indicative` (labelled price indication, never awardable as-is; invalid value 422 `invalid_quote_type`). One live quote per bidder per RFQ (409); resubmitting after a withdraw reactivates the same row with `version` + 1. Quote view carries `quote_type`, `indicative`, `awardable`, `version`, `withdrawn_at`; `compliant` is terms-only (condition/lead/warranty/expiry). `Idempotency-Key` replay returns the original |
 | `POST /api/rfqs/:id/quotes/:quoteId/withdraw` | quote owner only (others 404) | Pre-award only: live quote → `status: withdrawn` + `withdrawn_at`, audited `quote_withdrawn` (no price; rival-blind). Awarding a withdrawn quote → 409 `quote_not_live`; withdrawing after award → 409 `rfq_closed`. `Idempotency-Key` supported |
 | `POST /api/rfqs/:id/quotes/:quoteId/convert-to-firm` | quote owner only (others 404) | Indicative → firm, `version` + 1, audited `quote_converted_to_firm`; already firm → 409 `already_firm`; after the quote deadline → 409 `quote_deadline_passed`. One-way: firm → indicative is withdraw + resubmit. `Idempotency-Key` supported |
 | `POST /api/rfqs/:id/award` | RFQ creator | `{quote_id, binding_ack:true}` where `quote_id` is the opaque `quote-anon-<hash>` alias from the anonymised view (resolved server-side against that RFQ's quotes only; another RFQ's alias 404s) or the real id for own/winner/back-compat. Missing ack 400, indicative quote 422 `indicative_not_awardable`, withdrawn quote 409 `quote_not_live`, non-compliant/expired firm quote 422 with `reasons[]`, second award 409. Only live firm losers become `rejected`; indicative/withdrawn keep their status. `Idempotency-Key` supported |
@@ -160,13 +162,13 @@ visible on the board.
 | `GET /api/audit?rfq_id=` | buyer/dealer | append-only audit for one RFQ (amounts redacted for losing dealers) |
 | `GET /api/ledger/balances` | buyer/dealer | caller's own account balances only (+ escrow for trade parties) + reconciliation; rivals never see winning amounts |
 | `POST /api/intake` | buyer/dealer | messy multi-format intake (phone note/email/CSV/PDF-text/screenshot-text/JSON/TOML): PII redaction before storage, injection scan, deterministic + optional LLM extraction, international delivery (country+region), foreign-currency flagging (never silently converted), OCR normalization (provisional, human-confirmed), price sanity, confidence/questions → draft/needs_review/rejected. See `docs/INTAKE_GUARDRAILS.md` |
-| `GET /api/intake` · `GET /api/intake/:id` | owner only | own submissions; others 404 |
-| `POST /api/intake/:id/confirm` | owner only | creation of RFQ/quote via domain rules; never auto-awards; agent confirm only at confidence ≥ `CONFIDENCE_AUTO_THRESHOLD` (0.95), below → 403 `human_review_required`; human always allowed; 422 invalid, 409 double-confirm |
+| `GET /api/intake` · `GET /api/intake/:id` | submitter only | own submissions; others 404 |
+| `POST /api/intake/:id/confirm` | submitter only | creation of RFQ/quote via domain rules; never auto-awards; agent confirm only at confidence ≥ `CONFIDENCE_AUTO_THRESHOLD` (0.95), below → 403 `human_review_required`; human always allowed; 422 invalid, 409 double-confirm |
 | `POST /api/agents` | human participant | create agent UID for a surface (`web\|cli\|api\|email\|phone\|mcp`) with narrow scopes; returns one-time token (hash stored). `award:bind`/`settlement:release` scopes rejected 422. See `docs/AGENT_IDENTITY.md` |
-| `GET /api/agents` | owner | own agents, no token material |
-| `POST /api/agents/:uid/revoke` | owner (human) | immediate revocation |
-| `GET /api/agents/:uid/actions` | owner | immutable hash-chained action log for one agent |
-| `GET /api/audit/verify` | buyer/dealer | recompute action-log hash chain → `{ok, entries, broken_at, head_hash}` |
+| `GET /api/agents` | agent owner | own agents, no token material |
+| `POST /api/agents/:uid/revoke` | agent owner (human) | immediate revocation |
+| `GET /api/agents/:uid/actions` | agent owner | immutable hash-chained action log for one agent |
+| `GET /api/audit/verify` | buyer/dealer | recompute action-log hash chain → `{ok, broken_at}` verdict only; entry count/head hash withheld (other participants' activity oracle) |
 | `GET /api/review-queue` | buyer/dealer | own `needs_review` intakes + agent actions pending human review |
 | `POST /api/reset` | operator only | reseeds the Sample scenario; requires header `x-admin-token` matching the `ADMIN_TOKEN` Worker secret — unset secret = reset disabled (403); cited real observations are kept |
 
@@ -222,7 +224,7 @@ Every error is `{error, code}` with a stable machine-readable code.
   gpu+asset_type; contradictions are 422, never silently remapped.
 - **KYB onboarding.** Application → pending participant → operator
   approve/reject. Pending/rejected cannot trade (auth gate), are absent
-  from the public directory, and contact email is operator-only.
+  from the participant directory, and contact email is operator-only.
 - **Double-entry ledger.** Award, payment-secured, settlement release
   and cancellation (refund or unwind) each write a balanced journal
   (`buyer_receivable:*`, `dealer_payable:*`, `escrow_cash`,
@@ -262,24 +264,17 @@ Tests: `npm test` (Worker suites), `npm run test:python`, `npm run test:evals`.
 
 ## Notifications outbox
 
-`notifications` is a delivery outbox, not just an in-app list. Every
-event (`rfq_published`, `quote_deadline`, `award`) is inserted with
-`channel='in_app'`, `status='pending'`, `attempts=0`. Fields reserved
-for an external drainer: `channel` (`in_app`/`webhook`/`email`),
-`status` (`pending`/`sent`/`failed`), `attempts`, `next_attempt_at`,
-`sent_at`, `last_error`, indexed by `(status, next_attempt_at, id)`.
-
-Email/webhook hook (future, no service connected today): a scheduled
-drainer selects `status='pending' AND (next_attempt_at IS NULL OR
-next_attempt_at <= now)`, resolves the recipient's verified contact
-address (never from notification detail), POSTs/sends a payload of
-`{event_type, rfq_id, detail, created_at}` with the notification `id`
-as the idempotency key, then stamps `status='sent', sent_at=now` or
-increments `attempts`, sets `last_error` and a backoff
-`next_attempt_at`, marking `failed` after a bounded retry count.
-Award notifications to losing dealers stay generic in every channel —
-no winner identity, quote id, or price ever leaves in a payload.
-`GET /api/notifications` remains own-only and exposes the outbox
-fields so recipients can see delivery state.
+In-app notifications are delivered on insert: `notifyStmt` writes
+`channel='in_app'`, `status='sent'`, `sent_at` set, `attempts=0`;
+read/unread is the user-facing state and no email/webhook is sent.
+The `channel`/`status`/`attempts`/`next_attempt_at`/`last_error`
+columns are reserved for a future external drainer, which would need
+its own pending rows — today only `webhook_deliveries` queues
+externally (signed webhooks are that separate outbox). Award
+notifications to losing dealers stay generic in every channel — no
+winner identity, quote id, or price ever leaves in a payload.
+`GET /api/notifications` is own-only and exposes
+`display_status`/`delivery_label` so stored `sent` is never rendered
+as external delivery.
 
 Deployment and D1 setup: `docs/DEPLOYMENT.md`. Honest limits: README and `docs/SECURITY.md`.

@@ -52,15 +52,6 @@ export function canonical(obj) {
     .map((k) => JSON.stringify(k) + ":" + canonical(obj[k])).join(",") + "}";
 }
 
-export function hashOf(text) { // FNV-1a; only used to detect idempotency-key reuse
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h.toString(16);
-}
-
 export async function hmacHex(keyHex, text) {
   const key = await crypto.subtle.importKey("raw", hexToBytes(keyHex),
     { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);

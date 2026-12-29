@@ -1,6 +1,6 @@
 // Risk controls: price collar, exposure limits, kill switch,
 // four-eyes large-award approval. Real worker + real schema, fake D1.
-// Run: node --test tests/test_risk.mjs
+//
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -194,7 +194,6 @@ test("exposure: owner per-participant override binds the payee",
     const blocked = await award(env, id, q.body.quote.id);
     assert.equal(blocked.status, 409);
     // Pre-award the bidder stays anonymised: no identity, and no
-    // exposure/limit figures that could fingerprint them.
     assert.equal(blocked.body.exposure.participant_id,
       "anonymous_counterparty");
     assert.equal(blocked.body.exposure.anonymised, true);
@@ -229,7 +228,6 @@ test("kill switch: owner halt blocks RFQ/quote/award, reads+settle live",
     const q0 = await quote(env, id0, dealerB, 21000000);
     const bound = await award(env, id0, q0.body.quote.id);
     assert.equal(bound.status, 200);
-    // Participant / anonymous cannot halt.
     assert.equal((await call(env, "POST", "/api/owner/risk/halt",
       { ...buyer, body: { halted: true } })).status, 401);
     assert.equal((await call(env, "POST", "/api/owner/risk/halt",
@@ -295,7 +293,6 @@ test("four-eyes: designated participant approves, then award binds once",
     assert.equal(first.body.code, "four_eyes_approval_required");
     const approval = first.body.approval;
     assert.equal(approval.status, "pending");
-    // Participant view: no creator/approver ids, no total pre-award.
     assert.equal(approval.approver_id, undefined);
     assert.equal(approval.requested_by, undefined);
     assert.equal(approval.decided_by, undefined);
@@ -468,7 +465,6 @@ test("four-eyes by alias: approval views alias, owner keeps real id",
 test("directory private; newly approved participant is invitable; " +
   "invite picker loads it dynamically", async () => {
     const env = makeEnv({ ADMIN_TOKEN: "test-admin-token" });
-    // Anonymous / Market: no roster at all.
     assert.equal((await call(env, "GET", "/api/participants")).status,
       401);
     assert.equal((await call(env, "GET", "/api/participants",

@@ -10,7 +10,7 @@
 //
 // Pure module: no I/O, no Date/Math.random. Same seed => same market.
 
-// ------------------------------------------------------------------ RNG
+// RNG
 // mulberry32: small, fast, seedable PRNG. Deterministic across runs.
 export function mulberry32(seed) {
   let a = seed >>> 0;
@@ -26,13 +26,13 @@ export function mulberry32(seed) {
 export const pick = (rng, arr) => arr[Math.floor(rng() * arr.length)];
 export const intIn = (rng, lo, hi) => lo + Math.floor(rng() * (hi - lo + 1));
 // Roughly-normal multiplier around 1 (mean of 3 uniforms), clamped.
-export function spread(rng, sigma = 0.09) {
+function spread(rng, sigma = 0.09) {
   const z = (rng() + rng() + rng()) / 3; // 0..1, centred 0.5
   const mult = 1 + (z - 0.5) * 2 * sigma * 1.7;
   return Math.min(1.35, Math.max(0.68, mult));
 }
 
-// -------------------------------------------------------------- reference
+// reference
 // Cited public reference anchors (USD cents per 8-GPU node), mirroring
 // db/schema.sql market_observations: A100/H100/H200 used reference
 // values; B200/B300 midpoints of the cited ranges. Used ONLY to centre
@@ -44,14 +44,14 @@ export const REFERENCE_CENTS = {
   B200: 41500000,   // midpoint of cited $360k-$470k new range
   B300: 46000000,   // midpoint of cited $400k-$520k new range
 };
-export const GPUS = Object.keys(REFERENCE_CENTS);
+const GPUS = Object.keys(REFERENCE_CENTS);
 const GRADE_MULT = { A: 1.12, B: 1.0, C: 0.9 };
 
-// ---------------------------------------------------------------- places
+// places
 // delivery_state is the API's two-letter field; for non-US regions the
 // simulation's human confirmer supplies the ISO country code there
 // (the create-RFQ API accepts any non-empty string and uppercases it).
-export const REGIONS = [
+const REGIONS = [
   { city: "Hong Kong", state: "HK", country: "Hong Kong", tz: "HKT" },
   { city: "Singapore", state: "SG", country: "Singapore", tz: "SGT" },
   { city: "Tokyo", state: "JP", country: "Japan", tz: "JST" },
@@ -65,20 +65,20 @@ export const REGIONS = [
 // must be a USPS state code, so global participants deliver to US
 // data-centre hubs. Home-region delivery (HK/SG/DE/IN...) is tested
 // explicitly as an edge case in run_simulation.mjs.
-export const DELIVERY_HUBS = [
+const DELIVERY_HUBS = [
   { city: "Ashburn", state: "VA" }, { city: "Austin", state: "TX" },
   { city: "Dallas", state: "TX" }, { city: "Phoenix", state: "AZ" },
   { city: "Chicago", state: "IL" }, { city: "Atlanta", state: "GA" },
   { city: "Boardman", state: "OR" }, { city: "New York", state: "NY" },
 ];
-export const COMPANY_TYPES = [
+const COMPANY_TYPES = [
   "neocloud", "enterprise", "fund", "university", "miner-exit", "lender",
 ];
 
 // Submission channels. `source_type` is what the intake API accepts;
 // JSON/TOML/WhatsApp/Hinglish/Cantonese notes have no dedicated
 // source_type today and must ride in as text/phone_note (a measured gap).
-export const CHANNELS = [
+const CHANNELS = [
   { id: "excel_csv", source_type: "excel_csv", filename: "inventory.xlsx.csv" },
   { id: "pdf_text", source_type: "pdf_text", filename: "rfq.pdf" },
   { id: "json", source_type: "text", filename: "payload.json" },
@@ -98,7 +98,7 @@ const NAME_A = ["Harbour", "Meridian", "NorthPeak", "BlueRail", "Cinder",
 const NAME_B = ["Compute", "Systems", "Capital", "Cloud", "Labs",
   "Infrastructure", "Technologies", "Networks", "Holdings", "Works"];
 
-// ------------------------------------------------------------ participants
+// participants
 // 50 buyers (role=buyer) + 50 sellers/dealers (role=dealer).
 // KYB: 44 verified + 6 unverified per side (pending/rejected mix).
 export function generateParticipants(seed = 20261226) {
@@ -133,7 +133,7 @@ export function generateParticipants(seed = 20261226) {
   return { buyers, sellers, all: [...buyers, ...sellers] };
 }
 
-// --------------------------------------------------------------- trade plan
+// trade plan
 // One primary RFQ plan per participant: buyers buy, sellers sell.
 export function planFor(participant, rng) {
   const gpu = pick(rng, GPUS);
@@ -157,7 +157,7 @@ const dollars = (cents) => Math.round(cents / 100).toLocaleString("en-US");
 const gradeWord = (g) => ({ A: "new sealed", B: "refurbished", C: "used" })[g];
 const verb = (plan) => plan.side === "buy" ? "buy" : "sell";
 
-// ------------------------------------------------------- document builders
+// document builders
 // Each returns { content_text, expected } where expected is the ground
 // truth the extractor should ideally recover. Deliberately messy:
 // channels differ in structure, shorthand and OCR damage.

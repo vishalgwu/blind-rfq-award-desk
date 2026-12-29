@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.14">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.15">
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
@@ -25,7 +25,7 @@
     line-height:1.5;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
   a{color:var(--accent);text-decoration:none}
   a:hover{text-decoration:underline}
-  /* ---- app shell ---- */
+  /* app shell */
   .shell{display:flex;min-height:100vh}
   aside.side{width:232px;flex:0 0 232px;background:linear-gradient(180deg,var(--sidebar),#262626);
     color:var(--sidebar-text);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;z-index:50}
@@ -62,7 +62,7 @@
   .account .avatar{width:30px;height:30px;border-radius:50%;background:var(--accent-soft);
     color:var(--accent);font-weight:700;font-size:13px;display:inline-flex;align-items:center;justify-content:center}
   .content{max-width:1340px;width:100%;margin:0 auto;padding:8px 24px 56px}
-  /* ---- type & surfaces ---- */
+  /* type & surfaces */
   h1{font-size:24px;font-weight:700;letter-spacing:-.2px;line-height:1.25;margin:22px 0 6px}
   h2{font-size:17px;font-weight:650;margin:24px 0 10px}
   h3{font-size:15px;font-weight:650;margin:16px 0 8px}
@@ -74,14 +74,14 @@
   .kv{background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:10px 12px}
   .kv small{display:block;color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.6px}
   .kv b{font-size:15px;font-weight:650}
-  /* ---- tables ---- */
+  /* tables */
   table{width:100%;border-collapse:collapse;font-size:13.5px}
   th,td{padding:6px 9px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
   thead th{color:var(--muted);font-weight:600;font-size:11.5px;text-transform:uppercase;
     letter-spacing:.6px;background:var(--surface-2);border-bottom:1px solid var(--line-2);white-space:nowrap}
   tbody tr:hover{background:#F9F7F6}
   tbody tr:last-child td{border-bottom:0}
-  /* ---- pills & buttons ---- */
+  /* pills & buttons */
   .badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:650;
     white-space:nowrap;border:1px solid transparent}
   .b-good{background:var(--good-soft);color:var(--good);border-color:#FF9650}
@@ -103,7 +103,7 @@
   .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
   .spread{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
   .muted{color:var(--muted);font-size:13px}
-  /* ---- settlement stepper ---- */
+  /* settlement stepper */
   .steps{display:flex;flex-wrap:wrap;gap:0;margin:14px 0;align-items:center}
   .step{padding:6px 12px;border:1px solid var(--line-2);font-size:12.5px;color:var(--muted);
     background:var(--surface);margin-left:-1px}
@@ -118,7 +118,7 @@
     background:#262626;border:1px solid #262626;color:#FDFDFC;border-radius:8px;
     padding:12px 16px;font-size:13.5px;display:none;z-index:90;box-shadow:0 12px 32px rgba(38,38,38,.28)}
   .toast.err{background:#C82800;border-color:#C82800}
-  /* ---- forms ---- */
+  /* forms */
   label{font-size:13px;font-weight:550;color:var(--text);display:block;margin-bottom:5px}
   input,select{background:var(--surface);border:1px solid var(--line-2);color:var(--text);
     border-radius:6px;padding:8px 10px;font-size:14px;width:100%;font-family:var(--font)}
@@ -131,7 +131,7 @@
   .toolbar .grow{flex:1;min-width:200px}
   .toolbar select{width:auto;min-width:140px}
   footer{color:var(--muted);font-size:12.5px;margin-top:34px;border-top:1px solid var(--line);padding-top:16px}
-  /* ---- KPI cards ---- */
+  /* KPI cards */
   .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:18px 0}
   .metric{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
     box-shadow:var(--shadow);padding:15px 16px}
@@ -169,7 +169,7 @@
   .check span{font-size:14px;color:var(--text)}
   .mono{font-family:var(--mono);font-size:12.5px}
 
-  /* ---- intake ---- */
+  /* intake */
   textarea{background:var(--surface);border:1px solid var(--line-2);color:var(--text);
     border-radius:6px;padding:9px 11px;font-size:13.5px;width:100%;font-family:var(--mono);resize:vertical}
   textarea:focus{outline:2px solid rgba(255,72,1,.35);border-color:var(--accent)}
@@ -187,7 +187,7 @@
   pre.preview{background:#262626;color:#F9F7F6;border-radius:var(--radius);padding:14px;
     font-family:var(--mono);font-size:12.5px;white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto}
 
-  /* ---- trading desk ---- */
+  /* trading desk */
   .mstrip{display:flex;gap:0;overflow-x:auto;background:#262626;color:#F9F7F6;
     border-bottom:1px solid #262626;font-size:12.5px;white-space:nowrap}
   .mstrip .cell{padding:7px 14px;border-right:1px solid rgba(253,253,252,.09);min-width:max-content}
@@ -226,7 +226,7 @@
     border:0;color:#F9F7F6;padding:10px 16px;font-size:13.5px;cursor:pointer;text-align:left}
   .palette-list button.sel,.palette-list button:hover{background:#262626;color:#FDFDFC}
   .palette-list .code{font-family:var(--mono);color:#FF7038;font-size:12px}
-  /* ---- responsive: sidebar collapses to top strip ---- */
+  /* responsive: sidebar collapses to top strip */
   @media(max-width:860px){
     .shell{flex-direction:column}
     aside.side{width:100%;flex:none;height:auto;position:static}
@@ -513,7 +513,7 @@
   .statusbar .ok{color:var(--c-light)} .statusbar .bad{color:var(--c-o5)}
   .statusbar .keys{color:rgba(249,247,246,.6)} .statusbar .keys b{color:var(--c-light)}
 
-  /* ===== Simple marketplace layer ===== */
+  /* Simple marketplace layer */
   :root{--radius:20px;--shadow:0 10px 34px rgba(38,38,38,.08);
     --font:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
   html{font-size:15.5px}
@@ -600,7 +600,7 @@
     th,td{padding:12px 8px;font-size:13px}
   }
 
-  /* ===== Role views ===== */
+  /* Role views */
   .role-banner{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;
     border-radius:22px;padding:18px 22px;margin:20px 0 4px;border:1px solid rgba(115,115,115,.20);
     box-shadow:0 8px 28px rgba(38,38,38,.06);background:var(--c-surface)}
@@ -655,7 +655,7 @@
   .login-menu-head{padding:8px 12px 4px;font-size:11px;font-weight:800;
     letter-spacing:.06em;text-transform:uppercase;color:var(--c-grey)}
 
-  /* ===== Fit layer: simple + mobile ===== */
+  /* Fit layer: simple + mobile */
   .shell{height:calc(100vh - 40px)}
   aside.side{position:sticky;top:20px;height:calc(100vh - 40px);overflow:hidden}
   .side .brand{padding:16px 8px 10px;flex:none}
@@ -698,7 +698,7 @@
 <body>
 <div class="shell">
 <aside class="side">
-  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.14" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
+  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.15" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
     <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>
@@ -1117,13 +1117,22 @@ function updateRoleChrome(){
       ? "B" + String(session.actor).slice(-1) : "M";
 }
 
-/* ---- API client (contract: same-origin /api, session cookie) ---- */
+/* API client (contract: same-origin /api, session cookie) */
 function apiError(message, code, offline){
   var err = new Error(message); err.code = code || null; err.offline = !!offline; return err;
 }
-/* Never settles, so stale-generation responses cannot paint
-   private data or errors after a logout/switch. */
-function stalePromise(){ return new Promise(function(){}); }
+/* Stale-generation responses cannot paint private data or errors
+   after a logout/switch. Reads never settle (nothing to clean up);
+   mutations reject with code "stale" so callers' catch/finally run
+   and buttons/spinners never wedge after a mid-mutation switch. */
+function stalePromise(opts){
+  var method = String((opts && opts.method) || "GET").toUpperCase();
+  if (method !== "GET")
+    return Promise.reject(apiError(
+      "Account or page changed while the action was in flight; " +
+      "check the current state before retrying.", "stale"));
+  return new Promise(function(){});
+}
 /* 401 recovery: re-ask the server who the cookie belongs to
    (another tab may have switched, expired, or logged in as owner). */
 function handleUnauthorized(){
@@ -1191,7 +1200,7 @@ function apiFetch(path, opts){
   var fetchFailed = function(err){
     finish();
     if (stale() || (err && err.name === "AbortError" && !opts.authFlow))
-      return stalePromise();
+      return stalePromise(opts);
     setApiOnline(false);
     throw apiError("Backend API not reachable — deploy the Worker + D1 (see docs/FULLSTACK.md).", "offline", true);
   };
@@ -1209,14 +1218,14 @@ function apiFetch(path, opts){
   return fetch(path, fetchOpts).then(function(res){
     return res.text().then(function(text){
       finish();
-      if (stale()) return stalePromise();
+      if (stale()) return stalePromise(opts);
       var data = null;
       try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
       if (!res.ok){
         if (res.status === 401 && !opts.authFlow && !opts.globalChrome){
           setApiOnline(true);
           handleUnauthorized();
-          return stalePromise();
+          return stalePromise(opts);
         }
         if (res.status === 403 && data &&
             data.code === "owner_dashboard_only" && !opts.authFlow && !opts.globalChrome){
@@ -1225,7 +1234,7 @@ function apiFetch(path, opts){
             toast(OWNER_REJECT_MESSAGE, true);
             goMarketHome();
           });
-          return stalePromise();
+          return stalePromise(opts);
         }
         var msg = (data && data.error) ? data.error
           : ("Request failed (" + res.status + ")" + (text && !data ? ": " + text.slice(0,160) : ""));
@@ -1311,7 +1320,7 @@ function checkHealth(){
   }).catch(function(){ return null; });
 }
 
-/* ---- small helpers ---- */
+/* small helpers */
 function esc(s){
   return String(s === null || s === undefined ? "" : s).replace(/[&<>"']/g, function(c){
     return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
@@ -1363,7 +1372,7 @@ function newIdempotencyKey(prefix){
   return prefix + "-" + rand;
 }
 
-/* ---- field accessors (contract snake_case, tolerant of aliases) ---- */
+/* field accessors (contract snake_case, tolerant of aliases) */
 function rfqGpu(r){ return pick(r, ["gpu","gpu_model","asset"], "GPU"); }
 function rfqQty(r){ return pick(r, ["quantity","qty"], "—"); }
 /* Legacy grades A/B/C/D map to canonical condition terms. */
@@ -1576,7 +1585,7 @@ function markOf(market){
   };
 }
 
-/* ---- trading-desk helpers ---- */
+/* trading-desk helpers */
 function fmtClock(d){ return d.toISOString().slice(11,19) + " UTC"; }
 function countdownText(r){
   if (r && r.status && r.status !== "open")
@@ -1743,7 +1752,7 @@ function setView(html){
   }
 }
 
-/* ---------- Dashboard ---------- */
+/* Dashboard */
 function loadBootstrap(){
   return api("/api/bootstrap?limit=50&offset=0").then(function(boot){
     if (!boot || !boot.has_more) return boot;
@@ -2095,7 +2104,7 @@ function settlementQueueCard(details){
     '<th class="num">Age</th><th>Next legal step</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
 }
 
-/* ---------- RFQ list ---------- */
+/* RFQ list */
 function rfqListView(route){
   var quotedOnly = !!(route && route.quoted);
   var PAGE = 25, offset = 0, rfqs = [], totalVisible = 0;
@@ -2215,7 +2224,7 @@ function rfqListView(route){
   return loadPage();
 }
 
-/* ---------- Create RFQ ---------- */
+/* Create RFQ */
 function createRfqView(){
   if (!session.user){
     setView('<div class="card"><h3 style="margin-top:0">Log in first</h3><p class="muted">Use Log in as Buyer or Log in as Dealer in the top-right corner.</p><a class="btn secondary" href="#/rfqs">Back to RFQs</a></div>');
@@ -2410,7 +2419,7 @@ function checkField(key, ok, msg){
   return ok;
 }
 
-/* ---------- RFQ detail ---------- */
+/* RFQ detail */
 function rfqDetailView(id){
   if (session.role === "market"){
     setView('<div class="card"><h3 style="margin-top:0">Private while live</h3>' +
@@ -3150,7 +3159,7 @@ function scrollToTrade(){
   if (tc) tc.scrollIntoView({behavior:"smooth", block:"start"});
 }
 
-/* ---------- Award confirmation modal ---------- */
+/* Award confirmation modal */
 var modalState = null;
 function openAwardModal(rfqId, rfq, quote){
   modalState = {rfqId:rfqId, quote:quote, idempotencyKey:newIdempotencyKey("award"),
@@ -3249,7 +3258,7 @@ function closeAwardModal(){
   modalState = null;
 }
 
-/* ---------- Market ---------- */
+/* Market */
 function marketView(){
   setView(loadingHtml());
   return Promise.all([api("/api/market"),
@@ -3431,7 +3440,7 @@ function rentalCard(){
     '<th>Basis</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
 }
 
-/* ---------- Research ---------- */
+/* Research */
 var RESEARCH_FACTS = [
   {k:"$107.6B", label:"NVIDIA Data Center revenue, quarter ended 2026-10-25",
    note:"One vendor, one quarter. The installed base being financed, refreshed and resold is now measured in hundreds of billions.",
@@ -3561,7 +3570,7 @@ function researchView(){
   }).catch(function(err){ setView(errorHtml(err)); });
 }
 
-/* ---------- Audit ---------- */
+/* Audit */
 function auditView(){
   if (session.role === "market"){
     setView('<h1>Activity</h1><div class="card"><h3 style="margin-top:0">Participants only</h3>' +
@@ -3604,7 +3613,7 @@ function auditView(){
   }).catch(function(err){ setView(errorHtml(err)); });
 }
 
-/* ---------- Request access (public KYB application) ---------- */
+/* Request access (public KYB application) */
 function applyView(){
   setView('<h1>Request access</h1>' +
     '<p class="lead">Apply for a company account. The desk owner ' +
@@ -3658,7 +3667,7 @@ function applyView(){
   return Promise.resolve();
 }
 
-/* ---------- Participants ---------- */
+/* Participants */
 function participantsView(){
   if (!session.user){
     setView('<div class="card"><h3 style="margin-top:0">Log in first</h3>' +
@@ -3699,7 +3708,7 @@ function participantsView(){
   }).catch(function(err){ setView(errorHtml(err)); });
 }
 
-/* ---------- Activity (recent events, falls back to audit) ---------- */
+/* Activity (recent events, falls back to audit) */
 function activityView(){
   setView(loadingHtml());
   if (session.role === "market") return auditView();
@@ -3717,7 +3726,7 @@ function activityView(){
   }).catch(function(){ return auditView(); });
 }
 
-/* ---------- Login ---------- */
+/* Login */
 var SAMPLE_ACCOUNTS = [
   ["Buyer 1 · Northwind AI", "buyer1@northwind.example", "Buyer1-Sample-2026!"],
   ["Buyer 2 · Helios Compute", "buyer2@helios.example", "Buyer2-Sample-2026!"],
@@ -3970,7 +3979,7 @@ function logout(){
     });
 }
 
-/* ---------- Workspace: watchlists, templates, keys, webhooks, fleet ---------- */
+/* Workspace: watchlists, templates, keys, webhooks, fleet */
 function workspaceView(){
   if (!session.user){
     setView('<h1>Watchlists &amp; fleet</h1><div class="card">' +
@@ -4226,7 +4235,7 @@ function workspaceView(){
   return load();
 }
 
-/* ---------- Settings ---------- */
+/* Settings */
 function settingsView(){
   if (!session.user){
     /* Settings is session/password/risk only — nothing public
@@ -4370,7 +4379,7 @@ function settingsView(){
   return Promise.resolve();
 }
 
-/* ---------- Intake ---------- */
+/* Intake */
 /* Text is extracted in the browser, shown editable, then sent to
    POST /api/intake for server guardrails. Nothing is created
    until a human confirms. */
@@ -4950,7 +4959,7 @@ function intakeDetailView(id){
   return intakeView().then(function(){ return openIntakeReview(id); });
 }
 
-/* ---- client-side text extraction ---- */
+/* client-side text extraction */
 function extractFileText(item){
   var file = item.file;
   var ext = String(file.name).split(".").pop().toLowerCase();
@@ -5265,7 +5274,7 @@ function renderRoute(){
   return notFoundView(route);
 }
 
-/* ---- Command line, status bar, function shortcuts ---- */
+/* Command line, status bar, function shortcuts */
 var ROUTE_CODES = {dashboard:"DESK", rfqs:"RFQ", "rfq-new":"NEW", "rfq-detail":"RFQ",
   intake:"INTK", "intake-detail":"INTK", market:"MKT", research:"RSCH",
   activity:"TAPE", workspace:"WS", participants:"KYB", settings:"SET", apply:"JOIN", "not-found":"404"};
@@ -5373,4 +5382,3 @@ if (typeof module !== "undefined" && module.exports){
 </body>
 </html>
 
-<!-- v1.2.14 -->

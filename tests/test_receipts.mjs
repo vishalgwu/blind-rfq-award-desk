@@ -1,6 +1,6 @@
 // Receipts + quantity-weighted settled mark tests: real worker +
 // real db/schema.sql against in-memory fake D1 (same harness shape as
-// test_worker.mjs). Run: node --test tests/test_receipts.mjs
+// test_worker.mjs).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -172,7 +172,6 @@ test("receipt issued on settle: hash, immutability, party-only, sample apart",
     assert.equal(hex, row.content_hash);
     assert.equal(JSON.parse(row.payload_json).unit_cents, 21300000);
 
-    // One per trade + immutable at the database level.
     assert.equal(env.DB._sqlite.prepare(
       "SELECT COUNT(*) AS n FROM receipts").get().n, 1);
     assert.throws(() => env.DB._sqlite.prepare(
@@ -256,13 +255,11 @@ test("weighted median + IQR/range, 90d window, sample excluded, correction",
         "range_cents", "published_total_quantity"])
       assert.ok(k in mark, k);
     // Quantity-weighted: total 8 units, half = 4, cumulative
-    // 1,2,3,8 -> 30,000,000 (unweighted median would be 21,500,000).
     assert.equal(mark.mark_cents, 30000000);
     assert.equal(mark.lane, "H100 node USED");
     assert.equal(mark.unit, "usd_per_node");
     assert.equal(mark.n, 4);
     assert.equal(mark.published_total_quantity, 8);
-    // Spread/extremes suppressed below n=5 (would republish trades).
     assert.equal(mark.q1_cents, null);
     assert.equal(mark.q3_cents, null);
     assert.equal(mark.iqr_cents, null);
@@ -273,7 +270,6 @@ test("weighted median + IQR/range, 90d window, sample excluded, correction",
     assert.equal(mkt.body.sampleSettledMark.n, 1);
     assert.equal(mkt.body.sampleSettledMark.mark_cents, null);
 
-    // Correction stub: parties cannot, operator can, reason required.
     assert.equal((await call(env, "POST",
       `/api/trades/${bigTrade}/receipt/correction`,
       { ...buyer, body: { unit_cents: 23000000,

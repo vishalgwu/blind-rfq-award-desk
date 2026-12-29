@@ -4,11 +4,11 @@
 
 import { isAdminToken } from "./crypto.js";
 import { fail, json } from "./http.js";
-import { nowIso } from "./util.js";
+import { nowIso, envNum } from "./util.js";
 
 export function thresholds(env) {
   const num = (v, d) => {
-    const n = parseFloat(v);
+    const n = envNum(v);
     return Number.isFinite(n) && n > 0 && n <= 1 ? n : d;
   };
   const auto = num(env && env.CONFIDENCE_AUTO_THRESHOLD, 0.95);
@@ -122,7 +122,14 @@ export async function loadActivePolicies(db) {
     return (await db.prepare(
       "SELECT * FROM policies WHERE status = 'active' ORDER BY name")
       .all()).results;
-  } catch { return []; } // pre-policy database: env thresholds apply
+  } catch (err) {
+    // Fail closed: only a genuinely pre-policy database (no table)
+    // falls back to env thresholds. Any other DB error must not
+    // silently drop export-control/confidence policy enforcement.
+    if (/no such table/i.test(String(err && err.message || err)))
+      return [];
+    throw err;
+  }
 }
 export function policyVersions(policies) {
   return Object.fromEntries(policies.map((p) => [p.name, p.version]));
@@ -236,6 +243,9 @@ export async function handleCreatePolicy(db, env, request, auth, body) {
       "invalid_policy_name");
   const ruleErr = validatePolicyRule(name, body.rule);
   if (ruleErr) return fail(422, ruleErr, "invalid_policy_rule");
+  if (body.status !== undefined &&
+      !["draft", "active"].includes(body.status))
+    return fail(422, "status must be draft|active", "invalid_policy_status");
   const status = body.status === "draft" ? "draft" : "active";
   const prev = await db.prepare(
     "SELECT MAX(version) AS v FROM policies WHERE name = ?")
@@ -253,10 +263,47 @@ export async function handleCreatePolicy(db, env, request, auth, body) {
     "created_by, created_at) VALUES (?,?,?,?,?,?,?)")
     .bind(id, name, JSON.stringify(body.rule), version, status,
       auth.actor, when));
-  await db.batch(stmts);
+  try { await db.batch(stmts); } catch (err) {
+    if (/unique|constraint/i.test(String(err && err.message || err)))
+      return fail(409, "policy version was created concurrently; retry",
+        "policy_version_conflict");
+    throw err;
+  }
   const row = await db.prepare("SELECT * FROM policies WHERE id = ?")
     .bind(id).first();
   return json({ policy: policyView(row),
     note: "New version created; previous active version retained " +
       "as superseded, never edited in place." }, 201);
+}
+
+export async function handleActivatePolicy(db, env, request, auth, id) {
+  if (auth.api_key || auth.agent)
+    return fail(403, "policy changes are operator-only", "forbidden");
+  if (!await isAdminToken(request, env))
+    return fail(403, "policy changes are operator-only " +
+      "(x-admin-token required)", "admin_required");
+  const row = await db.prepare("SELECT * FROM policies WHERE id = ?")
+    .bind(id).first();
+  if (!row) return fail(404, "policy not found", "not_found");
+  if (row.status === "active")
+    return json({ policy: policyView(row), note: "Already active." });
+  if (row.status !== "draft")
+    return fail(409, "only a draft policy can be activated; create a " +
+      "new version instead", "policy_not_draft");
+  // Supersede current active + activate draft atomically; the
+  // activate UPDATE is status-guarded so a concurrent decision wins.
+  const out = await db.batch([
+    db.prepare("UPDATE policies SET status = 'superseded' " +
+      "WHERE name = ? AND status = 'active' AND id != ?")
+      .bind(row.name, id),
+    db.prepare("UPDATE policies SET status = 'active' " +
+      "WHERE id = ? AND status = 'draft'").bind(id),
+  ]);
+  if (!out[1].meta || out[1].meta.changes !== 1)
+    return fail(409, "policy state changed concurrently; reload",
+      "policy_state_conflict");
+  const fresh = await db.prepare("SELECT * FROM policies WHERE id = ?")
+    .bind(id).first();
+  return json({ policy: policyView(fresh),
+    note: "Draft activated; previous active version superseded." });
 }

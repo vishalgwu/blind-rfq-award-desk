@@ -1,6 +1,6 @@
 // Trust layer tests: document vault stub + e-sign audit stub, dispute
 // freeze, logistics/insurance evidence, global serial registry.
-// Run: node --test tests/test_trust.mjs
+//
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -126,7 +126,6 @@ test("documents: parties-only vault, hash, duplicate, e-sign stub", async () => 
   assert.equal(dupe.status, 409);
   assert.equal(dupe.body.code, "duplicate_document");
 
-  // Non-party + market cannot see the vault.
   assert.equal((await call(env, "GET", docs, dealerC)).status, 404); // non-party = not found
   assert.equal((await call(env, "GET", docs, market)).status, 403);
   assert.equal((await call(env, "POST", docs, { ...dealerC, body: {
@@ -199,7 +198,6 @@ test("dispute freeze blocks settlement; only owner/ops resolve", async () => {
     assert.equal(r.status, 409, to);
     assert.equal(r.body.code, "dispute_frozen");
   }
-  // Parties cannot resolve; evidence can still be added while frozen.
   assert.equal((await call(env, "POST",
     `/api/trades/${trade.id}/dispute/resolve`,
     { ...buyer, body: { resolution_note: "ok" } })).status, 403);
@@ -207,7 +205,6 @@ test("dispute freeze blocks settlement; only owner/ops resolve", async () => {
     `/api/trades/${trade.id}/documents`, { ...buyer, body: {
       doc_type: "other", title: "Evidence", content_hash: HASH } }))
     .status, 201);
-  // Double freeze rejected.
   assert.equal((await call(env, "POST",
     `/api/trades/${trade.id}/dispute/freeze`,
     { ...buyer, body: { reason: "again please" } })).status, 409);
@@ -229,7 +226,6 @@ test("dispute freeze blocks settlement; only owner/ops resolve", async () => {
   assert.equal((await transition(env, buyer, trade.id,
     "payment_secured")).status, 200);
 
-  // Owner freeze + operator admin-token resolve.
   assert.equal((await call(env, "POST",
     `/api/owner/trades/${trade.id}/dispute/freeze`,
     { headers: oh, body: { reason: "Ops review" } })).status, 200);
@@ -287,7 +283,6 @@ test("logistics + insurance evidence, inline with shipped", async () => {
   assert.equal((await call(env, "GET",
     `/api/trades/${trade.id}/logistics`, market)).status, 403);
 
-  // Inline logistics on the shipped transition.
   assert.equal((await transition(env, buyer, trade.id,
     "payment_secured")).status, 200);
   const shipped = await transition(env, dealerB, trade.id, "shipped",

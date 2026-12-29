@@ -1,6 +1,7 @@
 // In-memory fixed-window rate limiting (per isolate).
 
 import { fail } from "./http.js";
+import { envNum } from "./util.js";
 
 // Not a distributed quota — platform rate-limit rules are the hard
 // ceiling). Intake/PDF parsing is the expensive path, so it gets the
@@ -45,11 +46,11 @@ export function rateLimit(request, env, path, method) {
   // Public KYB application: unauthenticated and creates a pending
   // row, so it gets the tightest cap.
   const apply = path === "/api/participants/apply";
-  const capEnv = parseInt(env && (expensiveGet
+  const capEnv = envNum(env && (expensiveGet
     ? env.RATE_LIMIT_EXPENSIVE_GET_PER_MIN : intake
     ? env.RATE_LIMIT_INTAKE_PER_MIN : login
     ? env.RATE_LIMIT_LOGIN_PER_MIN : apply
-    ? env.RATE_LIMIT_APPLY_PER_MIN : env.RATE_LIMIT_WRITE_PER_MIN), 10);
+    ? env.RATE_LIMIT_APPLY_PER_MIN : env.RATE_LIMIT_WRITE_PER_MIN));
   const cap = Number.isInteger(capEnv) && capEnv > 0 && capEnv <= 100000
     ? capEnv : (expensiveGet
       ? (path === "/api/audit/verify" ? 30 : 60)

@@ -1,10 +1,10 @@
-// P2 owner-polish regressions (live audit 2026-12-28, owner site):
+// Owner-polish regressions:
 // humanised labels/ids/cents, "Not provided" blanks, workspace
 // counts/templates/alerts, notification delivery honesty, exposure
 // labelling, Bidder (role), branded hash-route 404.
 // Extracts the single-file SPA script and renders VIEWS with a
 // stubbed DOM, plus static assertions in the existing style.
-// Run: node --test tests/test_p2_owner.mjs
+//
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -70,7 +70,6 @@ test("7: statuses/events humanised, ids muted copyable, cents dollars",
       collar_status: "no_reference" });
     assert.match(detail, /Total: \$2,500/);
     assert.match(detail, /Collar status: No cited reference/);
-    // No raw-JSON rendering of intake/policy payloads remains.
     assert.ok(!html.includes("JSON.stringify((r.extraction"));
     assert.ok(!html.includes("JSON.stringify(r.rule)"));
   });
@@ -133,18 +132,14 @@ const workspaceData = (over = {}) => ({
 test("9: workspace counts from rows, alerts explained, templates listed",
   () => {
     const view = O.VIEWS.workspace(workspaceData());
-    // 2 rows = 1 active + 1 paused, stated everywhere, not "Active 1".
     assert.match(view, />2<\/div>[\s\S]*Watchlists[\s\S]*1 active · 1 paused/);
     assert.match(view, /Watchlists \(1 active · 1 paused\)/);
     assert.match(view, /Paused/);
-    // Alerts explained in plain words.
     assert.match(view, /Alerts created/);
     assert.match(view, /in-app messages to participants/);
     assert.match(view, /not watchlists themselves/);
-    // Templates section actually rendered.
     assert.match(view, /Request templates \(1\)/);
     assert.match(view, /Standard H100 buy/);
-    // No webhook rows: no webhook claim/section.
     assert.match(view, /No webhooks are configured/);
     assert.ok(!view.includes("Webhook deliveries (queued outbox)"));
     // Backend alert rows render with recipient + inbox state.
@@ -269,7 +264,6 @@ test("12: quotes/audit say Bidder (role) and actor role", () => {
   assert.match(row, /Northwind AI <span class="muted">\(Buyer\)<\/span>/);
   assert.match(row, /data-copy="quote-1"/);
   assert.match(row, /Total: \$2,000/);
-  // Explicit backend actor_role wins over id inference.
   assert.match(O.auditRowHtml({ created_at: null, event: "x",
     actor_name: "Apex Silicon", actor_id: "p-9",
     actor_role: "dealer", entity_type: "trade", entity_id: "t-1",
@@ -294,5 +288,5 @@ test("guards: sample login public/prefilled, version pinned", () => {
   assert.ok(html.includes("Sample owner account"));
   assert.ok(html.includes('value="owner@awarddesk.example"'));
   assert.ok(html.includes('value="Owner-Sample-2026!"'));
-  assert.ok(html.includes("logo.svg?v=1.2.14"));
+  assert.ok(html.includes("logo.svg?v=1.2.15"));
 });

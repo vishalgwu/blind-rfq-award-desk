@@ -208,7 +208,6 @@ test("region: sample companies seeded, owner people API exposes it, " +
     JSON.stringify(owner.body.participants.map((p) => p.region)));
   const self = await call(env, "GET", "/api/participants", buyer);
   assert.equal(self.body.self.region, "US-TX");
-  // Anonymised others still carry no region fingerprint.
   assert.ok(self.body.participants.filter((p) => !p.is_self &&
     !p.is_counterparty).every((p) => !("region" in p)));
   const apply = await call(env, "POST", "/api/participants/apply",

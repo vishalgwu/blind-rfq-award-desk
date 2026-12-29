@@ -1,4 +1,4 @@
-// P1 fixes from the 2026-12-28 four-role audit (v1.2.11): roster
+// P1 fixes from the 2026-12-28 four-role audit: roster
 // blindness, intake secret-field redaction + owner edit/duplicates,
 // owner GMV/escrow Sample split, collar checked/unchecked honesty,
 // payment-evidence gate for non-Sample trades, audit cursor walk,
@@ -225,7 +225,6 @@ test("owner overview: real vs Sample money split + collar honesty",
     assert.equal(k.escrow_real_cents, 0);
     assert.equal(k.trades_sample, 1);
     assert.equal(k.trades_real, 0);
-    // Collar counts partition the quote book.
     assert.equal(k.collar_checked + k.collar_unchecked, k.quotes);
     assert.equal(k.collar_within + k.collar_flagged,
       k.collar_checked);

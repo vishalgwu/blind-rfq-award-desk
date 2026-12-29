@@ -2,7 +2,9 @@
 // everywhere; condition terms are canonical NEW/REFURBISHED/USED/AS_IS
 // (legacy grades A/B/C/D are accepted on input and mapped).
 
-export const VERSION = "1.2.14";
+import { envNum } from "./util.js";
+
+export const VERSION = "1.2.15";
 // Workers freeze Date at module scope (epoch); stamp lazily on
 // first request in this isolate instead.
 let _startedAt = null;
@@ -45,7 +47,7 @@ export const COOLING_TYPES = ["air", "liquid_direct", "liquid_rear_door", "hybri
 export const NIC_GBPS = [25, 50, 100, 200, 400, 800, 1600];
 export const QUOTE_DEADLINE_HOURS = 48; // firm quotes within 48 hours
 export function platformFeeBps(env) {
-  const n = parseInt(env && env.PLATFORM_FEE_BPS, 10);
+  const n = envNum(env && env.PLATFORM_FEE_BPS);
   return Number.isInteger(n) && n >= 0 && n <= 1000 ? n : 100; // 1%
 }
 

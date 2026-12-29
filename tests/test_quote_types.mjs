@@ -1,7 +1,7 @@
 // Firm vs indicative quotes + withdraw/resubmit/convert.
 // Real src/worker.js + real db/schema.sql against an in-memory fake D1
 // (same harness shape as tests/test_worker.mjs).
-// Run: node --test tests/test_quote_types.mjs
+//
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -143,7 +143,6 @@ test("indicative is labelled, terms-compliant, never awardable (422), " +
 
   const d = await detail(env, id);
   // Creator ladder is anonymised: firm Quote 2 ranks before
-  // indicative Quote 1, with no dealer identity pre-award.
   assert.deepEqual(d.quotes.map((q) => q.label), ["Quote 2", "Quote 1"]);
   assert.ok(d.quotes.every((q) => q.dealer_id === undefined &&
     q.dealer_name === undefined && q.anonymised === true));
@@ -303,7 +302,6 @@ test("award rejects only live firm losers; indicative/withdrawn keep " +
   const byId = Object.fromEntries(d.quotes.map((q) => [q.id, q]));
   assert.equal(byId[winner.body.quote.id].status, "accepted");
   assert.equal(byId[winner.body.quote.id].dealer_id, "dealer-a");
-  // Loser/indicative quotes are aliased to the creator post-award.
   assert.equal(byId[firmLoser.body.quote.id], undefined);
   assert.equal(byId[ind.body.quote.id], undefined);
   const rejected = d.quotes.find((q) => q.status === "rejected");

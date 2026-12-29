@@ -24,10 +24,10 @@ Gaps are stated plainly. Product spec: `docs/PRODUCT.md`.
 
 | Quality | Evidence in this repo |
 |---|---|
-| Reason about data, concurrency, failure modes before implementation | Conditional-insert award in one D1 transaction + `UNIQUE(trades.rfq_id)`; core `BEGIN IMMEDIATE` + threaded double-award test; settlement conditional updates; failure-mode table; ADRs in `docs/adr/` |
+| Reason about data, concurrency, failure modes before implementation | Conditional-insert award in one D1 transaction + `UNIQUE(trades.rfq_id)`; core `BEGIN IMMEDIATE` + threaded double-award test; settlement conditional updates; failure-mode table in `docs/ARCHITECTURE.md` |
 | Exacting correctness for money and records | Integer cents everywhere; totals derived server-side; double-entry ledger with balanced journals; escrow reconciliation in SQL; append-only audit in the same transaction; role-redacted reads |
-| Simplest sound design, know when to revisit | Stdlib + SQLite reference core, single-file console, Worker + D1 free tier — zero installs, zero cost; each ADR names alternatives and revisit triggers; production gaps in priority order |
-| Clear technical writing | README plus `docs/` (product, architecture, workflow, full-stack API, security, deployment, runbook, data sources) and 3 ADRs — claims checked against code, designed vs shipped labelled |
+| Simplest sound design, know when to revisit | Stdlib + SQLite reference core, single-file console, Worker + D1 free tier — zero installs, zero cost; production gaps in priority order |
+| Clear technical writing | README plus `docs/` (product, architecture, workflow, full-stack API, security, deployment, runbook, data sources) — claims checked against code, designed vs shipped labelled |
 | Ownership idea-to-production | Problem research → product spec → buy/sell marketplace → settlement → ledger → price intelligence → pipeline → console → cloud deployment path, one system, runnable end to end |
 
 ## Requirements

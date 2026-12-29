@@ -26,7 +26,7 @@ const SEED = (() => {
 const WRITE_REPORT = !process.argv.includes("--no-report");
 const SCHEMA = readFileSync(new URL("../db/schema.sql", import.meta.url), "utf8");
 
-// ------------------------------------------------------------- fake D1
+// fake D1
 function fakeD1() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(SCHEMA);
@@ -70,7 +70,7 @@ function fakeD1() {
   };
 }
 
-// ------------------------------------------------------------- metrics
+// metrics
 const latency = new Map(); // endpoint -> [ms]
 const failures = [];       // {area, severity, repro, detail}
 const fail = (area, severity, repro, detail) =>
@@ -109,7 +109,7 @@ async function call(method, path, { role, actor, body, headers = {} } = {}) {
 }
 const as = (p) => ({ role: p.role, actor: p.id });
 
-// ------------------------------------------------------------ participants
+// participants
 const { buyers, sellers, all } = generateParticipants(SEED);
 const byId = Object.fromEntries(all.map((p) => [p.id, p]));
 // NOTE (product gap): there is no participant-onboarding API, so the
@@ -125,7 +125,7 @@ const verified = all.filter((p) => p.kyb_status === "verified");
 const unverified = all.filter((p) => p.kyb_status !== "verified");
 const rng = mulberry32(SEED ^ 0x9e3779b9);
 
-// ------------------------------------------------- unverified must be blocked
+// unverified must be blocked
 let unverifiedBlocked = 0, unverifiedAttempts = 0;
 for (const p of unverified) {
   const plan = planFor(p, rng);
@@ -150,7 +150,7 @@ for (const p of unverified) {
     `expected 403, got ${r2.status}`);
 }
 
-// ------------------------------------------------------- primary intake wave
+// primary intake wave
 const channelStats = new Map(); // channel -> stats
 const statFor = (ch) => {
   if (!channelStats.has(ch)) channelStats.set(ch, {
@@ -242,7 +242,7 @@ for (const p of verified) {
   }
 }
 
-// ------------------------------------------------------------- blind quoting
+// blind quoting
 const verifiedBuyers = buyers.filter((p) => p.kyb_status === "verified");
 const verifiedSellers = sellers.filter((p) => p.kyb_status === "verified");
 let quotesSubmitted = 0, quotesViaIntake = 0, quoteFailures = 0;
@@ -306,7 +306,7 @@ for (let i = 0; i < rfqs.length; i++) {
   }
 }
 
-// --------------------------------------------------------------- blindness
+// blindness
 let blindnessChecks = 0, blindnessViolations = 0;
 async function blindnessProbe(rfq, viewer, rivalQuotes) {
   const detail = await call("GET", `/api/rfqs/${rfq.id}`, as(viewer));
@@ -364,7 +364,7 @@ for (const viewer of [verifiedSellers[0], verifiedSellers[10],
   }
 }
 
-// ------------------------------------------------------------------- award
+// award
 let awarded = 0, secondAwardBlocked = 0, secondAwardAttempts = 0;
 let nonCompliantAwardBlocked = 0, nonCompliantAwardAttempts = 0;
 let awardFailures = 0;
@@ -439,7 +439,7 @@ for (let i = 0; i < rfqs.length; i++) {
   }
 }
 
-// -------------------------------------------------------------- settlement
+// settlement
 const PATHS = [
   ["payment_secured", "shipped", "delivered", "inspection_passed", "settled"],
   ["payment_secured", "shipped", "delivered", "inspection_passed", "settled"],
@@ -508,7 +508,7 @@ for (let i = 0; i < trades.length; i++) {
   rfq.finalStatus = status;
 }
 
-// ---------------------------------------------------------------- edge cases
+// edge cases
 const edgeResults = [];
 const edge = (name, pass, detail) => {
   edgeResults.push({ name, pass, detail });
@@ -721,7 +721,7 @@ for (const [name, city, state] of [
       : `delivery_state must be USPS; no country/location model`));
 }
 
-// ------------------------------------------------------------ final checks
+// final checks
 const health = await call("GET", "/api/health", as(B));
 const ledger = await call("GET", "/api/ledger/balances", as(B));
 const market = await call("GET", "/api/market");
@@ -742,7 +742,7 @@ if (acceptedPerRfq !== awarded)
   fail("award", "critical", "award accounting",
     `awarded=${awarded} rfqsWithTrade=${acceptedPerRfq}`);
 
-// ------------------------------------------------------------------ report
+// report
 const chanRows = [...channelStats.values()].sort((a, b) =>
   a.channel.localeCompare(b.channel));
 const totalSubmitted = chanRows.reduce((s, c) => s + c.submitted, 0);

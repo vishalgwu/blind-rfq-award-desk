@@ -1,6 +1,6 @@
 // Worker API tests: real src/worker.js + real db/schema.sql against an
 // in-memory fake D1 (node:sqlite underneath, D1-shaped prepare/bind/
-// all/first/run/batch on top). Run: node --test tests/test_worker.mjs
+// all/first/run/batch on top).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -116,7 +116,6 @@ test("health + bootstrap: seeded sample, cited data, role filtering", async () =
   const boot = await call(env, "GET", "/api/bootstrap", buyer);
   assert.equal(boot.status, 200);
   // No id->name roster in bootstrap (public Market payload too);
-  // logged-in participants use GET /api/participants explicitly.
   assert.deepEqual(boot.body.participants, []);
   // Buyer 1 sees only own + invited Sample requests (10 of 26), not all.
   assert.equal(boot.body.rfqs.length, 10);
@@ -124,7 +123,6 @@ test("health + bootstrap: seeded sample, cited data, role filtering", async () =
   assert.equal(detail.rfq.delivery_city, "Austin");
   assert.equal(detail.rfq.sample, true);
   // Ranked: compliant first by landed cost; cheapest headline flagged last.
-  // Anonymised pre-award: Quote N labels (submission order), no identity.
   assert.deepEqual(detail.quotes.map((q) => q.label),
     ["Quote 2", "Quote 3", "Quote 1"]);
   assert.ok(detail.quotes.every((q) => q.anonymised === true &&
@@ -193,7 +191,6 @@ test("create RFQ validation + dealer quote + duplicate/idempotency", async () =>
   const q1 = await call(env, "POST", `/api/rfqs/${id}/quotes`,
     { ...dealerA, body: quoteBody, headers: { "idempotency-key": "k-1" } });
   assert.equal(q1.status, 201);
-  // Landed = unit + shipping/quantity, server-derived integer cents.
   assert.equal(q1.body.quote.landed_unit_cents, 30100000);
   assert.equal(q1.body.quote.landed_total_cents, 60200000);
   assert.equal(q1.body.quote.compliant, true);
@@ -344,7 +341,6 @@ test("settlement chain, illegal jump, settled mark n=1, reset", async () => {
   assert.equal(mkt.body.observations.length, 56); // cited kept separate
 
   const ledger = await call(env, "GET", "/api/ledger/balances", buyer);
-  // Fee collected at settlement: receivable cleared, cash held.
   assert.equal(ledger.body.balances["platform_fee_receivable:buyer-1"], 0);
   assert.equal(ledger.body.balances["platform_fee_cash"], undefined); // global fee cash not participant-visible
   assert.equal(ledger.body.reconciliation.ok, true);
@@ -405,7 +401,6 @@ test("sell-side: seeded fleet, blind bids, expired bid, creator awards", async (
   assert.equal(creator.body.rfq.side, "sell");
   assert.equal(creator.body.rfq.creator_id, "dealer-a");
   assert.equal(creator.body.rfq.delivery_city, "Dallas");
-  // Sell-side creator also sees anonymised bids pre-award.
   assert.ok(creator.body.quotes.every((q) => q.anonymised === true &&
     q.dealer_id === undefined && q.dealer_name === undefined &&
     /^Quote \d+$/.test(q.label)));
@@ -624,7 +619,6 @@ test("trade confirmation: parties only, full terms", async () => {
   assert.equal(winner.body.confirmation.terms.delivery_street,
     "1200 Sample Industrial Pkwy");
   assert.ok(winner.body.confirmation.parties.payer.contact_email);
-  // Loser and market cannot.
   assert.equal((await call(env, "GET",
     `/api/trades/${tradeId}/confirmation`, dealerA)).status, 404);
   assert.equal((await call(env, "GET",
@@ -647,7 +641,7 @@ test("schema is rerunnable (idempotent fresh D1)", async () => {
   assert.equal(health.body.ok, true);
 });
 
-// ---------------------------------------------------------- intake tests
+// intake tests
 const intake = (env, who, body) =>
   call(env, "POST", "/api/intake", { ...who, body });
 
@@ -840,7 +834,7 @@ test("intake: LLM merge with mocked fetch; failure falls back", async () => {
   } finally { globalThis.fetch = realFetch; }
 });
 
-// Regression tests for eval-driven extractor fixes (52-case intake evals).
+// Regression tests for eval-driven extractor fixes (54-case intake evals).
 test("intake regression: quantity phrasings, state, lead shorthand", async () => {
   const env = makeEnv();
   const cases = [
@@ -902,7 +896,7 @@ test("intake regression: sell+price without RFQ is inventory, single-row CSV inv
   assert.ok(ocr.body.redacted_preview.includes("H1OO"));
 });
 
-// ------------------------------------------------ agent identity + HITL
+// agent identity + HITL
 async function makeAgent(env, owner, scopes, surface = "cli") {
   const res = await call(env, "POST", "/api/agents",
     { ...owner, body: { name: "Intake agent", surface, scopes } });
@@ -1009,7 +1003,6 @@ test("agent action log: hash chain verifies, tamper blocked + detected", async (
   assert.equal(verify.body.ok, true, JSON.stringify(verify.body));
   assert.equal(verify.body.entries, undefined); // no global count oracle
 
-  // Direct UPDATE/DELETE are blocked by triggers.
   assert.throws(() => env.DB._sqlite.prepare(
     "UPDATE agent_actions SET outcome = 'forged' WHERE id = 1").run(),
     /immutable/);
@@ -1075,7 +1068,7 @@ test("threshold HITL: 0.97 agent confirms, 0.92/0.80 human only + queue", async 
   assert.equal(human.status, 201, JSON.stringify(human.body));
 });
 
-// ------------------------------------------------- security regressions
+// security regressions
 test("security: reset disabled without ADMIN_TOKEN, wrong token 403", async () => {
   const env = makeEnv({ ADMIN_TOKEN: undefined });
   delete env.ADMIN_TOKEN;
@@ -1122,7 +1115,7 @@ test("security: disputed trade cannot settle; SSN space variant redacted", async
   assert.ok(!JSON.stringify(r.body).includes("123 45 6789"));
 });
 
-// ------------------------------------------------- hardcoded PDF reader
+// hardcoded PDF reader
 import { deflateSync } from "node:zlib";
 
 // Minimal in-test PDF generator (uncompressed or FlateDecode content).
@@ -1334,7 +1327,6 @@ test("policies: seeded six, admin gate, versioning supersedes", async () => {
   assert.equal((await call(env, "POST", "/api/policies",
     { ...buyer, body, headers: { "x-admin-token": "wrong" } })).status,
     403);
-  // Invalid rule rejected even with token.
   assert.equal((await call(env, "POST", "/api/policies",
     { ...buyer, headers: { "x-admin-token": "test-admin-token" },
       body: { name: "confidence_threshold",
@@ -1499,7 +1491,7 @@ test("latency: hot-path queries use indexes (EXPLAIN QUERY PLAN)", async () => {
   }
 });
 
-// ------------------------------------------------------- core market gaps
+// core market gaps
 const RFQ_BODY = { gpu: "H100", quantity: 2, grade_minimum: "C",
   warranty_min_months: 0, max_lead_days: 30, delivery_city: "Austin",
   delivery_state: "TX", delivery_street: "1 Main St" };
@@ -1591,7 +1583,6 @@ test("core: inspection evidence gate, serials, checklist, parties only", async (
     call(env, "POST", `/api/trades/${id}/inspection`, { ...who, body });
   const checks = { power_on: true, burn_in: true, memory_test: true,
     network: true };
-  // Too early + non-party + market.
   assert.equal((await insp(buyer, { serials: ["SN-0001"],
     checklist: checks, result: "pass" })).status, 409);
   for (const to of ["payment_secured", "shipped", "delivered"])
@@ -1600,7 +1591,6 @@ test("core: inspection evidence gate, serials, checklist, parties only", async (
     checklist: checks, result: "pass" })).status, 404);
   assert.equal((await insp(market, { serials: ["SN-0001"],
     checklist: checks, result: "pass" })).status, 403);
-  // Validation: bad serial, dup serial, pass with failed check.
   assert.equal((await insp(buyer, { serials: ["x!"],
     checklist: checks, result: "pass" })).status, 422);
   assert.equal((await insp(buyer, { serials: ["SN-0001", "SN-0001"],
@@ -1616,7 +1606,6 @@ test("core: inspection evidence gate, serials, checklist, parties only", async (
   assert.ok(!JSON.stringify(failRec.body).includes("ops@example.com"));
   assert.ok(!JSON.stringify(failRec.body).includes("512-555-0100"));
   assert.equal((await step("inspection_passed")).status, 422);
-  // Serial reuse across records rejected.
   assert.equal((await insp(buyer, { serials: ["SN-1001"],
     checklist: checks, result: "pass" })).status, 422);
   // Pass evidence unlocks; parties can list, loser cannot.
@@ -1725,7 +1714,6 @@ test("core: KYB application -> pending blocked -> approve/reject", async () => {
   const pid = apply.body.application.participant_id;
   assert.equal(apply.body.application.kyb_status, "pending");
   const pending = { role: "dealer", actor: pid };
-  // Pending cannot bid/award/list inbox; not in the directory.
   assert.equal((await call(env, "POST", RFQ + "/quotes",
     { ...pending, body: { ...QUOTE_BODY } })).status, 403);
   assert.equal((await call(env, "GET", "/api/dealer/inbox",
@@ -1735,7 +1723,6 @@ test("core: KYB application -> pending blocked -> approve/reject", async () => {
   assert.ok(!JSON.stringify(dir.body).includes("harbour.example"));
   // Duplicate applications get the identical generic 201 (anti-
   // enumeration: anonymous callers cannot probe contact emails);
-  // nothing new is stored. Invalid applications still 422.
   assert.equal((await call(env, "POST", "/api/participants/apply", {
     body: { org_name: "Harbour Again", type: "dealer", region: "HK",
       contact_email: "ops@harbour.example" } })).status, 201);
@@ -1769,7 +1756,6 @@ test("core: KYB application -> pending blocked -> approve/reject", async () => {
   assert.equal((await call(env, "POST",
     `/api/rfqs/${created.body.rfq.id}/quotes`,
     { ...pending, body: { ...QUOTE_BODY } })).status, 201);
-  // Double decision blocked; reject path on a second applicant.
   assert.equal((await call(env, "POST", `/api/participants/${pid}/approve`,
     { headers: { "x-admin-token": "test-admin-token" } })).status, 409);
   const apply2 = await call(env, "POST", "/api/participants/apply", {
@@ -1818,7 +1804,7 @@ test("regression: two same-GPU trades settle same day, books reconcile", async (
 });
 
 
-// ------------------------------------------- sim fixes: intl/currency/
+// sim fixes: intl/currency/
 // structured/OCR (docs/private/SIMULATION_REPORT.md top fixes)
 test("intl delivery: HK/SG confirmable, country+region, city hidden", async () => {
   const env = makeEnv();
@@ -2199,7 +2185,6 @@ test("YC criticals: per-lane mark, audit leak, notifications, cross-buyer", asyn
   assert.equal(limited.status, 429);
   assert.equal(limited.body.code, "rate_limited");
   assert.ok(limited.body.retry_after_seconds >= 1);
-  // A different IP is unaffected; writes have their own bucket.
   assert.notEqual((await call(rlEnv, "POST", "/api/intake",
     { ...buyer, headers: { "cf-connecting-ip": "203.0.113.10" },
       body: intakeBody })).status, 429);
@@ -2212,7 +2197,7 @@ test("YC criticals: per-lane mark, audit leak, notifications, cross-buyer", asyn
       { ...buyer, ...rlIp, body: rfqBody })).status, 201);
   assert.equal((await call(rlEnv, "POST", "/api/rfqs",
     { ...buyer, ...rlIp, body: rfqBody })).status, 429);
-  // Reads are never rate-limited.
+  // Ordinary reads are not rate-limited (expensive GETs — audit/verify,
   assert.equal((await call(rlEnv, "GET", "/api/market", rlIp)).status, 200);
 });
 
@@ -2590,7 +2575,6 @@ test("dealer identity hidden pre-award, winner-only reveal post-award", async ()
   const confSubmitted = conf.body.confirmation.audit_refs
     .filter((a) => a.event === "quote_submitted");
   // Quote timeline stays Quote N even post-award; winner is named
-  // on the trade, not retroactively on quote events.
   assert.ok(confSubmitted.every((a) => a.actor_id === "anonymous" &&
     /^Quote \d+$/.test(a.actor_label)));
   assert.ok(!JSON.stringify(conf.body).includes("dealer-a"));
@@ -2701,7 +2685,6 @@ test("rank feedback: landed-total ties, shipping, non-best winner", async () => 
     (await call(env, "GET", `/api/rfqs/${id}/my-result`, who)).body.my_result;
   const [ra, rb, rc, rd, re] = await Promise.all(
     [dealerA, dealerB, dealerC, dealerD, dealerE].map(mine));
-  // Tied loser: rank suppressed (rank 1 tied would reveal winner total).
   assert.deepEqual([ra.rank, ra.tied, ra.label, ra.outcome],
     [null, false, "lost", "lost"]);
   assert.deepEqual([rc.rank, rc.tied], [null, false]);
@@ -2726,10 +2709,8 @@ test("rank feedback: sell side, invited non-bidder, expiry frozen at award", asy
   assert.deepEqual([rd.outcome, rd.rank, rd.label],
     ["lost", 2, "cover (second)"]);
   assert.equal(rc.rank, 1, "sell highest bid is best");
-  // Expired bid: unranked with reason, even though cheapest.
   assert.deepEqual([rBuyer.rank, rBuyer.compliant], [null, false]);
   assert.ok(rBuyer.reasons.includes("expired"));
-  // Creator (Dealer A) gets no bidder rank; invited non-bidder neither.
   assert.equal((await call(env, "GET", SELL + "/my-result", dealerA)).status, 403);
   const buyer2 = { role: "buyer", actor: "buyer-2" };
   const noQuote = await call(env, "GET", SELL + "/my-result", buyer2);
@@ -2878,7 +2859,6 @@ test("homepage has no account list; top-bar Buyer/Dealer dropdowns only", () => 
   const html = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
   assert.ok(!html.includes("entryPanelHtml"), "no account-list panel anywhere");
   assert.ok(!html.includes("Choose how to enter"));
-  // Top bar dropdowns: Buyer menu = Buyer 1/2/3, Dealer menu = Dealer A-E.
   assert.match(html, /id="loginBuyerBtn"[^>]*>Log in as Buyer/);
   assert.match(html, /id="loginDealerBtn"[^>]*>Log in as Dealer/);
   assert.ok(html.includes('id="buyerMenu"') && html.includes('id="dealerMenu"'));
@@ -2889,7 +2869,6 @@ test("homepage has no account list; top-bar Buyer/Dealer dropdowns only", () => 
     assert.ok(html.includes(label), label);
   // Clicking a dropdown option logs the current portal OUT first and
   // opens that account's login page (no direct switch); the menu
-  // button is always re-enabled so cycles repeat unlimited times.
   assert.ok(html.includes("selectLoginAccount("));
   assert.ok(!html.includes("quickLoginAccount"));
   assert.ok(html.includes('"/api/auth/logout"'));
@@ -2907,7 +2886,6 @@ test("homepage has no account list; top-bar Buyer/Dealer dropdowns only", () => 
   // Simple logic only: top-right dropdowns are the ONLY login entry
   // (no homepage/marketplace login buttons, no Switch account link);
   // account click -> logout -> one prefilled login page -> Log in ->
-  // homepage desk.
   assert.ok(!html.includes("#/login/buyer") && !html.includes("#/login/dealer"));
   assert.ok(!html.includes("Switch account"));
   assert.ok(login.includes('location.hash = "#/dashboard"'),
@@ -2981,7 +2959,7 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
   assert.ok(!/fmtCents\(q\.|fmtCents\(total|fmtCents\(quote/.test(html),
     "no raw cents in buyer/dealer UI");
   assert.ok(html.includes("r.sample ? '<span class=\"badge b-sample\">Sample scenario</span>'"));
-  assert.ok(html.includes("logo.svg?v=1.2.14"));
+  assert.ok(html.includes("logo.svg?v=1.2.15"));
   assert.ok(owner.includes("detailText(r.detail)"));
   assert.ok(owner.includes("actorHtml(r.actor_name, r.actor_id, r.actor_role)"));
   assert.ok(owner.includes("invited_participants"));
@@ -3027,7 +3005,6 @@ test("v1.2.4 residuals: blindness allowlist, intake, sell, invite, collar, reset
   assert.equal(f.max_lead_days, 45);
   // Street is required to confirm and absent from the note, so it
   // must be asked for and rendered as a required review field;
-  // filling it in review makes confirm succeed.
   assert.ok(res.body.extraction.missing_fields
     .includes("delivery_street"));
   assert.ok(res.body.extraction.questions
@@ -3060,27 +3037,21 @@ test("v1.2.4 residuals: blindness allowlist, intake, sell, invite, collar, reset
   assert.ok(html.includes("data.intakes || data.intake"));
   assert.ok(html.includes("conf.overall"));
   assert.ok(html.includes("delete fields.grade"));
-  // Sell badge/copy highest.
   assert.ok(html.includes("Sell · highest bid wins"));
   assert.ok(html.includes("highest landed bid (highest bid wins)"));
   assert.ok(html.includes("sideBadge(r.side)"));
-  // Invite picker side-aware + human error.
   assert.ok(html.includes("syncInvitePicker"));
   assert.ok(html.includes('data-role='));
   assert.ok(html.includes("Buy requests can invite dealers only"));
   assert.ok(html.includes('err.code === "invalid_invited_dealers"'));
-  // Collar human, no API jargon in UI/message.
   assert.ok(html.includes("collarConfirmText"));
   assert.ok(html.includes("Check for an extra or missing zero"));
   const workerSrc = readFileSync(new URL("../src/worker.js", import.meta.url), "utf8");
   assert.ok(!workerSrc.includes("Resend with price_collar_ack:true"));
-  // Reset hidden from non-owner main site.
   assert.ok(!html.includes('id="resetBtn"'));
   assert.ok(!html.includes('id="settingsReset"'));
-  // Logout stale DOM cleared synchronously.
   assert.ok(html.includes("clearPrivateDom()"));
   assert.ok(html.includes('mb.innerHTML = ""'));
-  // Settlement role UI.
   assert.ok(html.includes("settlementStepsFor"));
   assert.ok(html.includes("Waiting on the other party"));
   assert.ok(html.includes("Inspection evidence (payer)"));
@@ -3094,7 +3065,6 @@ test("v1.2.4 residuals: blindness allowlist, intake, sell, invite, collar, reset
   assert.ok(notes.body.unread_count >=
     notes.body.notifications.filter((n) => !n.read_at).length);
   // Heading must use server totals, not the 50-row page, so it
-  // always matches the nav badge (e.g. 64 unread, newest 50 shown).
   assert.ok(html.includes("unreadTotal"));
   assert.ok(html.includes("Showing newest "));
   const times = notes.body.notifications.map((n) => n.created_at);
@@ -3115,7 +3085,7 @@ test("v1.2.4 residuals: blindness allowlist, intake, sell, invite, collar, reset
   // Sample passwords stay plain/prefilled by instruction.
   assert.ok(html.includes("Buyer1-Sample-2026!"));
   assert.ok(owner.includes("Owner-Sample-2026!"));
-  assert.ok(html.includes("logo.svg?v=1.2.14"));
+  assert.ok(html.includes("logo.svg?v=1.2.15"));
 });
 
 test("post-award disclosure, People emails, owner totals", async () => {

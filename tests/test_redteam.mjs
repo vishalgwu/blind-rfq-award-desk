@@ -1,7 +1,7 @@
 // RED-TEAM tests: hostile dealer / CTO reviewer against src/worker.js.
 // Assertions encode the SECURE behaviour. A failing test is a finding
 // Do not weaken assertions to go green.
-// Run: node --test tests/test_redteam.mjs
+//
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -84,7 +84,7 @@ const step = (env, id, to, who = buyer) => {
   return call(env, "POST", `/api/trades/${id}/transition`, { ...(to==="shipped"&&who===buyer?B:who), body });
 };
 
-// ---------------------------------------------------------- blindness
+// blindness
 test("RT blind: every read endpoint hides rival price/address from loser", async () => {
   const env = makeEnv(); await awardB(env);
   for (const [label, path] of [
@@ -131,7 +131,7 @@ test("RT blind: health counts must not be an unauthenticated activity oracle", a
     "unauthenticated health exposes quote/trade counts");
 });
 
-// ---------------------------------------------------------- auth/spoofing
+// auth/spoofing
 test("RT auth: role/actor mismatch, unknown, case/space tricks rejected", async () => {
   const env = makeEnv();
   for (const who of [
@@ -169,7 +169,7 @@ test("RT auth: unverified participant blocked even with correct headers", async 
   assert.equal(r.status, 403);
 });
 
-// ---------------------------------------------------------- award / idempotency
+// award / idempotency
 test("RT award: 10-way race, exactly one winner, books balanced", async () => {
   const env = makeEnv();
   const rs = await Promise.all(Array.from({ length: 10 }, (_, i) =>
@@ -225,7 +225,7 @@ test("RT idempotency: failed award must not poison key for corrected retry", asy
   assert.equal(good.status, 200);
 });
 
-// ---------------------------------------------------------- money / validation
+// money / validation
 test("RT money: negative/zero/float/string/bool/huge cents rejected", async () => {
   const env = makeEnv();
   const created = await call(env, "POST", "/api/rfqs", { ...buyer, body: {
@@ -303,7 +303,7 @@ test("RT validation: quote terms unbounded lead/warranty rejected", async () => 
   }
 });
 
-// ---------------------------------------------------------- settlement / ledger
+// settlement / ledger
 test("RT settlement: every illegal jump from confirmed rejected", async () => {
   const env = makeEnv(); const id = await awardB(env);
   for (const to of ["shipped","delivered","inspection_passed","inspection_failed",
@@ -356,7 +356,7 @@ test("RT ledger: loser/market cannot read balances; winner sees only own", async
   assert.equal((await call(env, "GET", "/api/ledger/balances", market)).status, 403);
 });
 
-// ---------------------------------------------------------- reset / audit
+// reset / audit
 test("RT reset: unauthenticated/market/dealer reset must not wipe state", async () => {
   for (const who of [{}, market, A, C]) {
     const env = makeEnv(); await awardB(env);
@@ -377,7 +377,7 @@ test("RT audit: no endpoint mutates/deletes audit; methods rejected", async () =
   }
 });
 
-// ---------------------------------------------------------- injection / pagination
+// injection / pagination
 test("RT sqli: injection strings in ids, filters, fields are inert", async () => {
   const env = makeEnv();
   const payloads = ["' OR 1=1 --", "x'; DROP TABLE rfqs;--",
@@ -421,7 +421,7 @@ test("RT body: malformed JSON / array / huge body handled without 500", async ()
   }
 });
 
-// ---------------------------------------------------------- intake
+// intake
 const intake = (env, who, content, extra = {}) =>
   call(env, "POST", "/api/intake", { ...who,
     body: { source_type: "email", content_text: content, ...extra } });
@@ -516,7 +516,7 @@ test("RT intake: oversize/binary/empty rejected without 500", async (t) => {
   }
 });
 
-// ---------------------------------------------- data-leak cross-verify
+// data-leak cross-verify
 const buyer2 = { role: "buyer", actor: "buyer-2" };
 test("RT leak: escrow/reconciliation scoped to own trades only", async () => {
   const env = makeEnv();
@@ -571,7 +571,6 @@ test("RT leak: feedback is not an ID existence oracle", async () => {
       body: { entity_type, entity_id, verdict: "correct" } });
     assert.equal(r.status, 404, `${entity_type} oracle`);
   }
-  // Own/involved feedback still works.
   assert.equal((await call(env, "POST", "/api/feedback", { ...buyer,
     body: { entity_type: "trade", entity_id: tradeId,
       verdict: "correct" } })).status, 201);
@@ -608,7 +607,6 @@ test("RT leak: quote alias is keyed, not recomputable from seeded id; " +
     assert.ok(!aliases.includes(unkeyed("rfq-sample-1", seeded)),
       `alias for ${seeded} must not be recomputable offline`);
   // Creator feedback: guessed real rival id 404 (same as fake),
-  // opaque alias from the creator view 201.
   assert.equal((await call(env, "POST", "/api/feedback", { ...buyer,
     body: { entity_type: "quote", entity_id: "quote-sample-b",
       verdict: "correct" } })).status, 404);

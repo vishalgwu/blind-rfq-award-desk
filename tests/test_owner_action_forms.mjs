@@ -1,9 +1,9 @@
-// Owner action forms (v1.2.13): dispute resolve, serial release,
+// Owner action forms: dispute resolve, serial release,
 // halt/resume trading and exposure limit converted from browser
 // dialogs to inline forms in the intake-edit style. Exercises the
 // pure builders/collectors, view hosts/buttons, and static wiring;
 // server protections stay covered by trust/risk/owner suites.
-// Run: node --test tests/test_owner_action_forms.mjs
+//
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -200,17 +200,14 @@ test("wiring: cancel discards, errors inline, endpoints unchanged", () => {
   // Cancel clears the host and refocuses; it never calls the API.
   assert.match(flow,
     /cancel\.onclick = \(\) => \{ host\.innerHTML = ""; trigger\.focus\(\); \}/);
-  // Validation + API errors land inline, buttons re-enabled.
   assert.match(flow, /if \(error\) \{ showError\(error\); return; \}/);
   assert.match(flow, /showError\(e\.message\)/);
   assert.match(flow,
     /confirm\.disabled = false; cancel\.disabled = false;/);
-  // Existing endpoints and payloads, nothing new invented.
   assert.match(flow, /\/dispute\/resolve/);
   assert.match(flow, /\/release", \{ method: "POST", body \}/);
   assert.match(flow, /"\/api\/owner\/risk\/halt"/);
   assert.match(flow, /\/exposure-limit`/);
-  // Success sets a confirmation notice and refreshes the section.
   assert.match(flow, /state\.actionNotice = \{ section: "trust"/);
   assert.match(flow, /state\.actionNotice = \{ section: "risk"/);
   assert.match(flow, /loadSection\("trust", true\)/);

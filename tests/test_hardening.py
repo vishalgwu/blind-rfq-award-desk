@@ -211,5 +211,52 @@ class CliTest(unittest.TestCase):
         self.assertEqual(rfq_cli.main(["draft", text, "--submit"]), 2)
 
 
+class P2PythonCoreTest(unittest.TestCase):
+    def setUp(self):
+        self.d = RFQDesk()
+        self.d.seed_demo()
+
+    def test_bool_is_not_an_int(self):
+        with self.assertRaises(DeskError):
+            self.d.create_rfq("buyer-1", {**SPEC, "quantity": True})
+        rid = self.d.create_rfq("buyer-1", SPEC)["id"]
+        with self.assertRaises(DeskError):
+            self.d.submit_quote(rid, "dealer-a", quote(True))
+        with self.assertRaises(DeskError):
+            self.d.submit_quote(
+                rid, "dealer-a", quote(100, shipping_cents=True))
+
+    def test_negative_shipping_is_422_not_duplicate_409(self):
+        rid = self.d.create_rfq("buyer-1", SPEC)["id"]
+        with self.assertRaises(DeskError) as ctx:
+            self.d.submit_quote(
+                rid, "dealer-a", quote(100, shipping_cents=-1))
+        self.assertEqual(ctx.exception.status, 422)
+        with self.assertRaises(DeskError):
+            self.d.submit_quote(rid, "dealer-a", quote(100, lead_time_days=-1))
+
+    def test_dealer_cannot_settle_own_trade(self):
+        d, _rid, tid = awarded_desk()
+        with self.assertRaises(DeskError) as ctx:
+            d.transition_trade(tid, "dealer-b", "payment_secured")
+        self.assertEqual(ctx.exception.status, 403)
+        d.transition_trade(tid, "buyer-1", "payment_secured")
+        with self.assertRaises(DeskError):
+            d.transition_trade(tid, "buyer-1", "shipped")
+        d.transition_trade(tid, "dealer-b", "shipped")
+        d.transition_trade(tid, "buyer-1", "delivered")
+        d.transition_trade(tid, "buyer-1", "inspection_passed")
+        with self.assertRaises(DeskError):
+            d.transition_trade(tid, "dealer-b", "settled")
+        d.transition_trade(tid, "buyer-1", "settled")
+
+    def test_non_dict_spec_and_quote_rejected(self):
+        with self.assertRaises(DeskError):
+            self.d.create_rfq("buyer-1", ["not", "a", "dict"])
+        rid = self.d.create_rfq("buyer-1", SPEC)["id"]
+        with self.assertRaises(DeskError):
+            self.d.submit_quote(rid, "dealer-a", "nope")
+
+
 if __name__ == "__main__":
     unittest.main()

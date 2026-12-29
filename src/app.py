@@ -76,7 +76,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self):
         length = int(self.headers.get("Content-Length") or 0)
-        return json.loads(self.rfile.read(length) or b"{}")
+        parsed = json.loads(self.rfile.read(length) or b"{}")
+        if not isinstance(parsed, dict):
+            raise DeskError(422, "JSON body must be an object")
+        return parsed
 
     def _route(self, method):
         org = self.headers.get("X-Org-Id", "")
@@ -120,7 +123,7 @@ class Handler(BaseHTTPRequestHandler):
             return 404, {"error": "not found"}
         except DeskError as e:
             return e.status, {"error": e.message}
-        except (KeyError, ValueError) as e:
+        except (KeyError, ValueError, TypeError, AttributeError) as e:
             return 422, {"error": str(e)}
 
     def do_GET(self):

@@ -14,6 +14,15 @@ export function pageParam(url, name, fallback, min, max) {
   return v >= min && v <= max ? v : null;
 }
 
+// Strict env number: full-string numeric only ("12abc" is invalid,
+// not 12), so a typo'd var falls back instead of silently coercing.
+export function envNum(v) {
+  if (typeof v === "number") return Number.isFinite(v) ? v : NaN;
+  if (typeof v !== "string" || !/^-?\d+(\.\d+)?$/.test(v.trim()))
+    return NaN;
+  return Number(v.trim());
+}
+
 export function medianCents(values) {
   const v = values.slice().sort((a, b) => a - b);
   const mid = Math.floor(v.length / 2);

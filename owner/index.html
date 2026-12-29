@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Award Desk — Owner Dashboard</title>
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.14">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.15">
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
@@ -150,7 +150,7 @@ const money = (cents) => cents === null || cents === undefined ? "—" :
     {minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2});
 const num = (v) => v === null || v === undefined ? "—" :
   Number(v).toLocaleString("en-US");
-// --- Owner-facing labels (P2 polish) ---------------------------------
+// --- Owner-facing labels (P2 polish)
 // Raw API values (snake_case statuses, *_cents, rfq-/quote- ids) are
 // never the primary label: statuses/events/fields are humanised,
 // money renders as dollars, blanks say "Not provided", and ids are
@@ -421,7 +421,7 @@ function collectIntakeEdits(row, values) {
   }
   return { edits };
 }
-// Owner action forms (v1.2.14): dispute resolve, serial release,
+// Owner action forms: dispute resolve, serial release,
 // halt/resume trading and exposure limit were browser-dialog
 // flows; they are now inline panels in the intake-edit style.
 // Pure builders/collectors below are unit-tested; wire() owns the
@@ -649,7 +649,7 @@ function groupNotifications(rows) {
 }
 // Hash routing: #/<section> deep-links a section; anything else is
 // a branded in-app 404 (server-side unknown paths never reach here
-// unless the host serves this file as an SPA fallback).
+// server-side unknown paths get the Worker's branded 404).
 function routeFromHash(hash) {
   const m = String(hash || "").match(/^#\/([a-z-]+)\/?$/);
   if (!hash || hash === "#" || hash === "#/")
@@ -851,7 +851,7 @@ function renderNotFound() {
   if (state.user && el) { el.innerHTML = body; return; }
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.14" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.15" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     ${body}</div></div>`;
 }
@@ -865,7 +865,7 @@ window.addEventListener("hashchange", () => {
 function renderLogin(error) {
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.14" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.15" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     <h1>Log in as Owner</h1>
     <p class="sub">Company control room — separate from the buyer
@@ -923,7 +923,7 @@ function renderLogin(error) {
 function renderShell() {
   $("#app").innerHTML = `<div class="shell">
     <aside class="rail">
-      <div class="brand"><img src="logo.svg?v=1.2.14" alt="Award Desk logo">
+      <div class="brand"><img src="logo.svg?v=1.2.15" alt="Award Desk logo">
         <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
       <nav class="nav">${SECTIONS.map(([id, label]) =>
         `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">
@@ -997,9 +997,12 @@ async function loadSection(id, force) {
     const html = VIEWS[id](data);
     state.cache[id] = { html, at: Date.now() };
     if (state.section !== id) return; // a newer navigation won
-    // Never wipe the one-time KYB temporary-password panel with a
-    // background revalidate; dismissing it force-reloads people.
-    if (document.querySelector("[data-kyb-dismiss]")) return;
+    // Never wipe the one-time KYB temporary-password panel or an
+    // open action/intake-edit form (typed input) with a background
+    // revalidate; closing the form force-reloads the section.
+    if (document.querySelector("[data-kyb-dismiss]") ||
+        document.querySelector("[data-owner-action-form]") ||
+        document.querySelector("#intakeEditForm")) return;
     el.innerHTML = html; wire();
   } catch (e) {
     if (gen !== state.gen || !state.user) return;
@@ -2294,9 +2297,10 @@ const VIEWS = {
 };
 
 (async () => {
-  // If this file is ever served as an SPA fallback for an unknown
-  // path, show the branded 404 instead of the dashboard. (Today
-  // unknown paths are a bare server 404 — see wrangler config.)
+  // Defence in depth: if this file is ever served for an unknown
+  // path, show the branded 404 instead of the dashboard. (The Worker
+  // already returns a branded HTML 404 for unknown owner paths —
+  // ownerNotFound in src/worker.js.)
   if (!["/", "/index.html"].includes(location.pathname)) {
     renderNotFound(); return;
   }

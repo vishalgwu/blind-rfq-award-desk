@@ -1,7 +1,7 @@
 // Owner dashboard tests: /api/owner/* is owner-session only.
 // Buyer/dealer sessions get 403, no session 401, header actors never
 // qualify, and the owner cannot trade on the participant surface.
-// Run: node --test tests/test_owner.mjs
+//
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -108,7 +108,6 @@ test("owner: login role owner, not a participant, sees whole company",
     const quotes = await call(env, "GET", "/api/owner/quotes?limit=500",
       { headers: owner.headers });
     assert.equal(quotes.body.quotes.length, 88);
-    // Owner sees all dealer identities even pre-award.
     assert.ok(quotes.body.quotes.every((q) => q.dealer_id &&
       q.dealer_name && q.identity_revealed === true &&
       q.anonymised === false));
@@ -205,7 +204,6 @@ test("owner: KYB approve/reject works; owner cannot trade", async () => {
       assert.equal(r.status, 403, method + " " + path);
       assert.equal(r.body.code, "owner_dashboard_only");
     }
-    // Public market + health still work for the owner.
     assert.equal((await call(env, "GET", "/api/market",
       { headers: owner.headers })).status, 200);
     // Logout revokes the owner session.
@@ -309,18 +307,15 @@ test("headers: CSP/HSTS/Permissions-Policy on both sites, intake-safe",
       assert.match(text, /form-action 'self'/, name);
       assert.match(text, /frame-ancestors 'self'/, name);
       assert.match(text, /X-Content-Type-Options: nosniff/, name);
-      // Both apps are single inline-script files for now.
       assert.match(text, /script-src 'self' 'unsafe-inline'/, name);
       assert.match(text, /style-src 'self' 'unsafe-inline'/, name);
     }
     // Web intake: pdf.js + Tesseract.js load from jsDelivr, spawn
-    // blob workers, compile WASM, and fetch OCR language data.
     assert.match(web, /script-src[^;]*'wasm-unsafe-eval'/);
     assert.match(web, /script-src[^;]*https:\/\/cdn\.jsdelivr\.net/);
     assert.match(web, /worker-src 'self' blob: https:\/\/cdn\.jsdelivr\.net/);
     assert.match(web, /connect-src[^;]*https:\/\/tessdata\.projectnaptha\.com/);
     assert.match(web, /img-src 'self' data: blob:/);
-    // Owner: no CDN/worker/WASM surface at all.
     assert.ok(!owner.includes("jsdelivr"));
     assert.ok(!owner.includes("wasm-unsafe-eval"));
     assert.match(owner, /worker-src 'none'/);
@@ -335,12 +330,10 @@ test("owner UI: sample login stays public/prefilled; auth race guards",
     assert.ok(html.includes("Sample owner account"));
     assert.ok(html.includes('value="owner@awarddesk.example"'));
     assert.ok(html.includes('value="Owner-Sample-2026!"'));
-    // Login double-submit guard disables both login buttons.
     assert.match(html, /if \(state\.loginBusy\) return/);
     assert.match(html, /\$\("#one-click"\), \$\("#login-submit"\)/);
     assert.match(html, /b\.disabled = true/);
     // Generation guard: pending section fetch cannot repopulate
-    // cache/view after logout or identity change.
     assert.match(html, /const gen = state\.gen;\s*\n\s*state\.section = id/);
     assert.match(html,
       /if \(gen !== state\.gen \|\| !state\.user\) return;/);
@@ -349,7 +342,6 @@ test("owner UI: sample login stays public/prefilled; auth race guards",
     assert.match(html, /Log out failed:/);
     assert.match(html, /You are still logged in/);
     assert.ok(!html.includes('.catch(() => {});\n    state.user = null'));
-    // Multi-tab/focus identity revalidation.
     assert.match(html, /addEventListener\("focus"/);
     assert.match(html, /visibilitychange/);
     assert.match(html, /addEventListener\("storage"/);

@@ -30,7 +30,7 @@ shows, in simple English:
 | **Activity** | Append-only audit trail — who did what, when; cannot be edited |
 | **Notifications** | Outbox backlog by channel/status and recent notices (no email/SMS service connected yet) |
 | **Watchlists & fleet (Workspace)** | Participant watchlists, templates, API-key metadata (never hashes/secrets), signed webhook outbox, and the fleet register with cited-median values |
-| **Intake review** | Messy-file submissions after PII redaction, extracted fields, confidence, status |
+| **Intake review** | Messy-file submissions after PII redaction, extracted fields, confidence, status; owner can edit extracted fields and approve/reject |
 | **Trust & disputes** | Document vault/e-sign stub records, dispute freezes, logistics/insurance evidence, serial registry; owner can freeze/resolve a dispute and release a serial |
 | **Policies** | Versioned guardrail rules, view-only (see below) |
 | **Risk controls** | Trading halt switch, price-collar/exposure config, per-participant exposure limits, pending four-eyes award approvals (owner can approve/reject), collar-flagged quotes |
@@ -39,7 +39,7 @@ shows, in simple English:
 ### Safe actions only
 
 The owner's write powers here are the control-room ones: **KYB
-approve/reject**, **four-eyes approval decisions**, **trading
+approve/reject**, **intake approve/reject and field edit**, **four-eyes approval decisions**, **trading
 halt/resume**, **per-participant exposure limits**, **dispute
 freeze/resolve** and **serial release**. The owner cannot bid,
 award, move settlement, extend deadlines, or edit policies from
@@ -94,6 +94,8 @@ GET  /api/owner/notifications   outbox counts + recent
 GET  /api/owner/workspace       watchlists/templates/keys/webhooks/fleet
 GET  /api/owner/policies        all policy versions (view only)
 GET  /api/owner/intake          intake queue (?status=needs_review)
+POST /api/owner/intake/:id/approve|reject
+POST /api/owner/intake/:id/edit
 GET  /api/owner/trust           documents/disputes/serials evidence
 GET  /api/owner/trades/:id/documents
 POST /api/owner/trades/:id/dispute/freeze|resolve

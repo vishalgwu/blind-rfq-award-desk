@@ -7,7 +7,7 @@ import { bytesToHex, pbkdf2Hex, sha256Hex, timingSafeEqualHex } from "./crypto.j
 import {
   loginFailureClear, loginFailureGate, loginFailureRecord,
 } from "./ratelimit.js";
-import { nowIso, safeDecode } from "./util.js";
+import { nowIso, safeDecode, envNum } from "./util.js";
 
 // Passwords verified with PBKDF2-HMAC-SHA256 against salted hashes;
 // sessions are random tokens stored only as SHA-256 hashes, sent as
@@ -15,8 +15,9 @@ import { nowIso, safeDecode } from "./util.js";
 // Market (public prices) needs no login.
 const SESSION_COOKIE = "rfq_session";
 function sessionTtlMs(env) {
-  const h = parseFloat(env && env.SESSION_TTL_HOURS);
-  return (Number.isFinite(h) && h > 0 && h <= 720 ? h : 12) * 3600e3;
+  const h = envNum(env && env.SESSION_TTL_HOURS);
+  // Floor of 0.25h: a near-zero TTL would log everyone out instantly.
+  return (Number.isFinite(h) && h >= 0.25 && h <= 720 ? h : 12) * 3600e3;
 }
 
 // Host separation: SITE=main (buyer/dealer site) or SITE=owner
@@ -104,7 +105,7 @@ export async function sessionAuth(request, db) {
     .bind(tokenHash).first();
   if (ownerRow) {
     if (ownerRow.revoked_at ||
-        Date.parse(ownerRow.expires_at) <= Date.now())
+        !(Date.parse(ownerRow.expires_at) > Date.now()))
       return fail(401, "session expired or invalid; log in again",
         "session_invalid");
     return { role: "owner", actor: "owner-1", participant: null,
@@ -119,7 +120,7 @@ export async function sessionAuth(request, db) {
     "WHERE s.token_hash = ?")
     .bind(tokenHash).first();
   if (!row || row.revoked_at ||
-      Date.parse(row.expires_at) <= Date.now())
+      !(Date.parse(row.expires_at) > Date.now()))
     return fail(401, "session expired or invalid; log in again",
       "session_invalid");
   if (row.kyb_status !== "verified")
