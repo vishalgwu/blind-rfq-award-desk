@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Award Desk — Owner Dashboard</title>
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.12">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.13">
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
@@ -73,7 +73,7 @@
   .login-card{background:var(--c-9);border-radius:28px;padding:34px;
     box-shadow:0 2px 18px rgba(38,38,38,.08)}
   label{display:block;font-size:13px;font-weight:700;margin:16px 0 6px}
-  input,select{width:100%;font:inherit;padding:12px 14px;border-radius:14px;
+  input,select,textarea{width:100%;font:inherit;padding:12px 14px;border-radius:14px;
     border:1px solid var(--c-12);background:var(--c-9);color:var(--c-11)}
   .edit-panel{background:var(--c-10);border-radius:20px;
     padding:18px 20px;margin:14px 0}
@@ -421,6 +421,173 @@ function collectIntakeEdits(row, values) {
   }
   return { edits };
 }
+// Owner action forms (v1.2.13): dispute resolve, serial release,
+// halt/resume trading and exposure limit were browser-dialog
+// flows; they are now inline panels in the intake-edit style.
+// Pure builders/collectors below are unit-tested; wire() owns the
+// DOM. Server validation/audit/owner-only routes are unchanged.
+function ownerActionFormHtml({ id, title, sub, fields, confirmLabel }) {
+  return `<form class="edit-panel" id="${esc(id)}" ` +
+    `data-owner-action-form novalidate>
+    <h2>${esc(title)}</h2>
+    <p class="sub">${sub}</p>
+    ${fields}
+    <div class="err" data-action-error role="alert" hidden></div>
+    <p class="row" style="margin:16px 0 0">
+      <button class="btn small" type="submit"
+        data-action-confirm>${esc(confirmLabel)}</button>
+      <button class="btn ghost small" type="button"
+        data-action-cancel>Cancel</button></p>
+  </form>`;
+}
+const actionConfirmCheck = (id, label) =>
+  `<label style="font-weight:400"><input type="checkbox" ` +
+  `id="${esc(id)}" data-action-field="confirmed" ` +
+  `style="width:auto;margin-right:8px">${esc(label)}</label>`;
+function disputeResolveFormHtml(trade) {
+  const t = trade || {};
+  return ownerActionFormHtml({
+    id: "disputeResolveForm",
+    title: "Resolve dispute freeze",
+    sub: `Trade ${idHtml(t.id, "trade ID")}` +
+      (t.label ? ` — ${esc(t.label)}` : "") +
+      `. Resolving clears the freeze so settlement can continue; ` +
+      `it moves no money.`,
+    fields:
+      `<label for="dispute-note">Resolution note (optional, ` +
+      `up to 500 characters)</label>` +
+      `<textarea id="dispute-note" data-action-field="note" ` +
+      `maxlength="500" rows="3" placeholder="Why is this freeze ` +
+      `being cleared?"></textarea>` +
+      actionConfirmCheck("dispute-confirm",
+        "I understand this clears the dispute freeze and " +
+        "settlement can continue."),
+    confirmLabel: "Clear dispute freeze",
+  });
+}
+function collectDisputeResolve(values) {
+  const v = values || {};
+  const note = String(v.note ?? "").trim();
+  if (note.length > 500)
+    return { error: "Resolution note must be up to 500 characters." };
+  if (!v.confirmed)
+    return { error: "Tick the confirmation box to clear the freeze." };
+  return { body: { resolution_note: note } };
+}
+function serialReleaseFormHtml(serial) {
+  const s = String(serial || "");
+  return ownerActionFormHtml({
+    id: "serialReleaseForm",
+    title: "Release serial",
+    sub: `Serial <b>${esc(s)}</b>. Releasing removes it from the ` +
+      `active registry so the hardware can be registered again. ` +
+      `The reason is written to the audit log.`,
+    fields:
+      `<label for="serial-reason">Release reason (required, ` +
+      `3–500 characters)</label>` +
+      `<textarea id="serial-reason" data-action-field="reason" ` +
+      `maxlength="500" rows="3" placeholder="Why is this serial ` +
+      `being released?"></textarea>` +
+      actionConfirmCheck("serial-confirm",
+        "I understand this releases the serial from the " +
+        "active registry."),
+    confirmLabel: "Release serial",
+  });
+}
+function collectSerialRelease(values) {
+  const v = values || {};
+  const reason = String(v.reason ?? "").trim();
+  if (reason.length < 3 || reason.length > 500)
+    return { error: "Release reason is required " +
+      "(3–500 characters)." };
+  if (!v.confirmed)
+    return { error: "Tick the confirmation box to release " +
+      "the serial." };
+  return { body: { reason } };
+}
+function haltTradingFormHtml(ctx) {
+  const c = ctx || {};
+  if (c.halted) return ownerActionFormHtml({
+    id: "haltTradingForm",
+    title: "Resume trading",
+    sub: `Trading is currently halted` +
+      (c.reason ? `: “${esc(c.reason)}”` : "") +
+      `. Resuming accepts new requests, quotes and awards again.`,
+    fields: actionConfirmCheck("halt-confirm",
+      "I understand trading will reopen for all participants."),
+    confirmLabel: "Resume trading",
+  });
+  return ownerActionFormHtml({
+    id: "haltTradingForm",
+    title: "Halt trading (kill switch)",
+    sub: `New requests, quotes and awards will be paused. ` +
+      `Existing trades can still settle, and reads continue. ` +
+      `The reason below is shown to participants.`,
+    fields:
+      `<label for="halt-reason">Reason for halting (shown to ` +
+      `participants, up to 200 characters)</label>` +
+      `<input id="halt-reason" type="text" maxlength="200" ` +
+      `data-action-field="reason" value="${esc(c.reason || "")}" ` +
+      `placeholder="e.g. Paused for maintenance">` +
+      actionConfirmCheck("halt-confirm",
+        "I understand new requests, quotes and awards will pause."),
+    confirmLabel: "Halt trading",
+  });
+}
+function collectHaltTrading(values, halted) {
+  const v = values || {};
+  if (!v.confirmed)
+    return { error: halted
+      ? "Tick the confirmation box to halt trading."
+      : "Tick the confirmation box to resume trading." };
+  if (!halted) return { body: { halted: false, reason: "" } };
+  const reason = String(v.reason ?? "").trim();
+  if (reason.length > 200)
+    return { error: "Reason must be up to 200 characters." };
+  return { body: { halted: true, reason } };
+}
+function exposureLimitFormHtml(participant) {
+  const p = participant || {};
+  const current = p.exposure_limit_cents;
+  const hasOverride = current !== null && current !== undefined &&
+    Number.isFinite(Number(current));
+  const value = hasOverride ? (Number(current) / 100).toFixed(2) : "";
+  const def = p.default_limit_cents;
+  return ownerActionFormHtml({
+    id: "exposureLimitForm",
+    title: "Set exposure limit",
+    sub: `<b>${esc(p.name || p.id || "Participant")}</b> — maximum ` +
+      `open unsettled exposure. ` +
+      (hasOverride
+        ? `Current override: ${money(Number(current))}. `
+        : `No override set. `) +
+      (def !== null && def !== undefined
+        ? `Leave blank to use the default limit (${money(Number(def))}).`
+        : `Leave blank to use the default limit.`),
+    fields:
+      `<label for="exposure-limit">Exposure limit (USD, ` +
+      `blank = default)</label>` +
+      `<input id="exposure-limit" type="number" min="0" ` +
+      `step="0.01" inputmode="decimal" ` +
+      `data-action-field="limit" value="${esc(value)}" ` +
+      `placeholder="${def !== null && def !== undefined
+        ? esc((Number(def) / 100).toFixed(2)) : ""}">`,
+    confirmLabel: "Save exposure limit",
+  });
+}
+function collectExposureLimit(values) {
+  const raw = String((values || {}).limit ?? "").trim();
+  if (raw === "") return { body: { exposure_limit_cents: null } };
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0)
+    return { error: "Enter a positive dollar amount, " +
+      "or leave blank for the default limit." };
+  const cents = Math.round(n * 100);
+  if (!Number.isSafeInteger(cents) || cents <= 0)
+    return { error: "Enter a positive dollar amount, " +
+      "or leave blank for the default limit." };
+  return { body: { exposure_limit_cents: cents } };
+}
 const when = (v) => {
   if (!v) return "—";
   const t = Date.parse(v);
@@ -520,7 +687,7 @@ const state = { user: null, section: "overview", cache: {}, error: "",
   gen: 0, loginBusy: false, logoutBusy: false,
   revalidating: false, lastRevalidate: 0,
   notifFailed: null, sectionSeq: {},
-  intakeRows: {}, intakeNotice: "" };
+  intakeRows: {}, intakeNotice: "", actionNotice: null };
 function invalidateSession(message) {
   state.gen++; state.user = null; state.cache = {};
   state.notifFailed = null; state.sectionSeq = {};
@@ -536,6 +703,20 @@ function paintNotifBadge() {
   el.hidden = !(typeof n === "number" && n > 0);
   el.textContent = n > 99 ? "99+" : String(n || "");
   el.title = (n || 0) + " failed notification(s)";
+}
+// Inline error panel instead of a browser dialog: prepended to the section
+// (or before an anchor), values/view kept, dismissible by reload.
+function showOwnerError(message, anchor) {
+  const panel = document.createElement("div");
+  panel.className = "err"; panel.setAttribute("role", "alert");
+  panel.textContent = message;
+  if (anchor && anchor.parentNode)
+    anchor.parentNode.insertBefore(panel, anchor);
+  else {
+    const el = $("#content");
+    if (el) el.prepend(panel);
+  }
+  panel.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 function updateNotifBadgeFrom(id, data) {
   let n = null;
@@ -670,7 +851,7 @@ function renderNotFound() {
   if (state.user && el) { el.innerHTML = body; return; }
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.12" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.13" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     ${body}</div></div>`;
 }
@@ -684,7 +865,7 @@ window.addEventListener("hashchange", () => {
 function renderLogin(error) {
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.12" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.13" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     <h1>Log in as Owner</h1>
     <p class="sub">Company control room — separate from the buyer
@@ -742,7 +923,7 @@ function renderLogin(error) {
 function renderShell() {
   $("#app").innerHTML = `<div class="shell">
     <aside class="rail">
-      <div class="brand"><img src="logo.svg?v=1.2.12" alt="Award Desk logo">
+      <div class="brand"><img src="logo.svg?v=1.2.13" alt="Award Desk logo">
         <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
       <nav class="nav">${SECTIONS.map(([id, label]) =>
         `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">
@@ -777,9 +958,8 @@ function renderShell() {
         // in. (401 means it is already gone server-side.)
         state.logoutBusy = false;
         if (btn) btn.disabled = false;
-        alert("Log out failed: " + e.message +
+        showOwnerError("Log out failed: " + e.message +
           ". You are still logged in — try again.");
-        if (state.user) loadSection(state.section, true);
         return;
       }
     }
@@ -835,6 +1015,43 @@ async function loadSection(id, force) {
 }
 function wire() {
   const gen = state.gen;
+  // Inline owner action form: Cancel discards and refocuses the
+  // trigger; submit collects values, shows validation/API errors
+  // inline with values kept, and only then calls the endpoint.
+  const openActionForm = (hostId, html, trigger, collect, submit) => {
+    const host = $(hostId);
+    if (!host) return;
+    host.innerHTML = html;
+    const form = $("[data-owner-action-form]", host);
+    const errEl = $("[data-action-error]", form);
+    const cancel = $("[data-action-cancel]", form);
+    const confirm = $("[data-action-confirm]", form);
+    const showError = (msg) => {
+      errEl.textContent = msg; errEl.hidden = false;
+    };
+    cancel.onclick = () => { host.innerHTML = ""; trigger.focus(); };
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const values = {};
+      form.querySelectorAll("[data-action-field]").forEach((el) => {
+        values[el.dataset.actionField] =
+          el.type === "checkbox" ? el.checked : el.value;
+      });
+      const { body, error } = collect(values);
+      if (error) { showError(error); return; }
+      confirm.disabled = true; cancel.disabled = true;
+      errEl.hidden = true;
+      try { await submit(body); }
+      catch (e) {
+        if (gen !== state.gen) return;
+        showError(e.message);
+        confirm.disabled = false; cancel.disabled = false;
+      }
+    };
+    form.scrollIntoView({ behavior: "smooth", block: "start" });
+    const first = form.querySelector("[data-action-field]");
+    if (first) first.focus();
+  };
   document.querySelectorAll("[data-kyb]").forEach((b) => {
     b.onclick = async () => {
       b.disabled = true;
@@ -881,53 +1098,55 @@ function wire() {
           }
         }
         loadSection("people", true);
-      } catch (e) { if (gen === state.gen) alert(e.message); b.disabled = false; }
+      } catch (e) { if (gen === state.gen) showOwnerError(e.message); b.disabled = false; }
     };
   });
   document.querySelectorAll("[data-resolve]").forEach((b) => {
-    b.onclick = async () => {
-      const note = prompt("Resolution note (clears freeze, moves no money):");
-      if (note === null) return;
-      b.disabled = true;
-      try {
+    b.onclick = () => openActionForm("#trustActionHost",
+      disputeResolveFormHtml({ id: b.dataset.resolve,
+        label: b.dataset.resolveLabel || "" }), b,
+      collectDisputeResolve, async (body) => {
         await api(`/api/owner/trades/${encodeURIComponent(b.dataset.resolve)}` +
-          "/dispute/resolve", { method: "POST",
-            body: { resolution_note: note } });
+          "/dispute/resolve", { method: "POST", body });
+        if (gen !== state.gen) return;
+        state.actionNotice = { section: "trust",
+          text: "Dispute freeze cleared — settlement can continue. " +
+            "No money was moved." };
         delete state.cache.trust; delete state.cache.trades;
         delete state.cache.overview;
         loadSection("trust", true);
-      } catch (e) { if (gen === state.gen) alert(e.message); b.disabled = false; }
-    };
+      });
   });
   document.querySelectorAll("[data-release]").forEach((b) => {
-    b.onclick = async () => {
-      const reason = prompt("Release reason for serial " + b.dataset.release + ":");
-      if (!reason) return;
-      b.disabled = true;
-      try {
+    b.onclick = () => openActionForm("#trustActionHost",
+      serialReleaseFormHtml(b.dataset.release), b,
+      collectSerialRelease, async (body) => {
         await api(`/api/owner/serials/${encodeURIComponent(b.dataset.release)}` +
-          "/release", { method: "POST", body: { reason } });
+          "/release", { method: "POST", body });
+        if (gen !== state.gen) return;
+        state.actionNotice = { section: "trust",
+          text: "Serial " + b.dataset.release + " released." };
         delete state.cache.trust;
         loadSection("trust", true);
-      } catch (e) { if (gen === state.gen) alert(e.message); b.disabled = false; }
-    };
+      });
   });
   document.querySelectorAll("[data-halt]").forEach((b) => {
-    b.onclick = async () => {
+    b.onclick = () => {
       const halt = b.dataset.halt === "1";
-      let reason = "";
-      if (halt) {
-        reason = prompt("Reason for halting trading (shown to " +
-          "participants):", "") || "";
-        if (!confirm("Halt trading? New requests, quotes and awards " +
-          "will be paused. Existing trades can still settle.")) return;
-      } else if (!confirm("Resume trading?")) return;
-      b.disabled = true;
-      try {
-        await api("/api/owner/risk/halt",
-          { method: "POST", body: { halted: halt, reason } });
-        state.cache = {}; loadSection("risk", true);
-      } catch (e) { if (gen === state.gen) alert(e.message); b.disabled = false; }
+      openActionForm("#riskActionHost",
+        haltTradingFormHtml({ halted: !halt,
+          reason: b.dataset.haltReason || "" }), b,
+        (values) => collectHaltTrading(values, halt),
+        async (body) => {
+          await api("/api/owner/risk/halt",
+            { method: "POST", body });
+          if (gen !== state.gen) return;
+          state.actionNotice = { section: "risk", text: halt
+            ? "Trading halted — new requests, quotes and awards " +
+              "are paused; settlement continues."
+            : "Trading resumed." };
+          state.cache = {}; loadSection("risk", true);
+        });
     };
   });
   document.querySelectorAll("[data-approval]").forEach((b) => {
@@ -938,27 +1157,29 @@ function wire() {
           encodeURIComponent(b.dataset.id)}/${b.dataset.approval}`,
           { method: "POST", body: {} });
         delete state.cache.risk; loadSection("risk", true);
-      } catch (e) { if (gen === state.gen) alert(e.message); b.disabled = false; }
+      } catch (e) { if (gen === state.gen) showOwnerError(e.message); b.disabled = false; }
     };
   });
   document.querySelectorAll("[data-exposure]").forEach((b) => {
-    b.onclick = async () => {
-      const raw = prompt("Exposure limit for " + b.dataset.exposure +
-        " in USD (blank = env/default limit):", "");
-      if (raw === null) return;
-      const cents = raw.trim() === "" ? null
-        : Math.round(parseFloat(raw) * 100);
-      if (cents !== null && !(cents > 0)) {
-        alert("Enter a positive dollar amount, or blank."); return;
-      }
-      b.disabled = true;
-      try {
+    b.onclick = () => openActionForm("#riskActionHost",
+      exposureLimitFormHtml({ id: b.dataset.exposure,
+        name: b.dataset.exposureName || b.dataset.exposure,
+        exposure_limit_cents: b.dataset.exposureCurrent === ""
+          ? null : Number(b.dataset.exposureCurrent),
+        default_limit_cents: b.dataset.exposureDefault === ""
+          ? null : Number(b.dataset.exposureDefault) }), b,
+      collectExposureLimit, async (body) => {
         await api(`/api/owner/participants/${
           encodeURIComponent(b.dataset.exposure)}/exposure-limit`,
-          { method: "POST", body: { exposure_limit_cents: cents } });
+          { method: "POST", body });
+        if (gen !== state.gen) return;
+        state.actionNotice = { section: "risk",
+          text: "Exposure limit saved for " +
+            (b.dataset.exposureName || b.dataset.exposure) + ": " +
+            (body.exposure_limit_cents === null
+              ? "default limit." : money(body.exposure_limit_cents) + ".") };
         delete state.cache.risk; loadSection("risk", true);
-      } catch (e) { if (gen === state.gen) alert(e.message); b.disabled = false; }
-    };
+      });
   });
   document.querySelectorAll("[data-intake-edit]").forEach((b) => {
     b.onclick = () => {
@@ -1049,7 +1270,7 @@ function wire() {
         auditOlder.remove();
         if (count) count.textContent += " — full trail loaded";
       }
-    } catch (e) { alert(e.message); auditOlder.disabled = false; }
+    } catch (e) { showOwnerError(e.message, auditOlder); auditOlder.disabled = false; }
   };
   document.querySelectorAll("[data-goto]").forEach((b) => {
     b.onclick = () => loadSection(b.dataset.goto);
@@ -1095,6 +1316,14 @@ const insuranceHtml = (r) => {
       i.coverage_cents !== null && i.coverage_cents !== undefined
         ? " · cover " + money(i.coverage_cents) : ""}</span>`;
 };
+// One-shot confirmation banner for owner action forms, rendered
+// by the section it belongs to and cleared on first paint.
+function actionNoticeHtml(section) {
+  const n = state.actionNotice;
+  if (!n || n.section !== section) return "";
+  state.actionNotice = null;
+  return `<div class="err ok" role="status">${esc(n.text)}</div>`;
+}
 const VIEWS = {
   overview(d) {
     const k = d.kpis, risk = d.risk || {};
@@ -1365,7 +1594,9 @@ const VIEWS = {
       "resolving moves no money), document vault hashes (no file " +
       "bytes stored; e-sign records intent only, not a legal " +
       "signature), and the global serial registry.") +
-      `<div class="kpis">
+      actionNoticeHtml("trust") +
+      `<div id="trustActionHost"></div>
+      <div class="kpis">
         <div class="kpi ${c.trades_dispute_frozen ? "hot" : ""}">
           <div class="n">${num(c.trades_dispute_frozen)}</div>
           <div class="l"><b>Dispute-frozen</b><br>settlement blocked</div></div>
@@ -1387,7 +1618,9 @@ const VIEWS = {
         ["Insurance", (r) => insuranceHtml(r)],
         ["When", (r) => when(r.dispute_frozen_at)],
         ["Decision", (r) =>
-          `<button class="btn small" data-resolve="${esc(r.id)}">
+          `<button class="btn small" data-resolve="${esc(r.id)}"
+            data-resolve-label="${esc((r.gpu || "Trade") +
+              (r.quantity ? " × " + r.quantity : ""))}">
             Resolve freeze</button>`]], d.frozen_trades,
         "No dispute-frozen trades.") +
       `<h2>Documents (parties-only vault, owner view)</h2>` +
@@ -1877,7 +2110,9 @@ const VIEWS = {
     return head("Risk controls", "Price collar, exposure limits, " +
       "kill switch and four-eyes approval for large awards. " +
       "Every change here is written to the audit log.") +
-      `<div class="kpis">
+      actionNoticeHtml("risk") +
+      `<div id="riskActionHost"></div>
+      <div class="kpis">
         <div class="kpi ${d.trading_halted ? "hot" : ""}"><div class="n">
           ${d.trading_halted ? "HALTED" : "Open"}</div>
           <div class="l"><b>Trading</b><br>${d.trading_halted
@@ -1896,8 +2131,11 @@ const VIEWS = {
           `required</div></div>
       </div>
       <p>${d.trading_halted
-        ? `<button class="btn" data-halt="0">Resume trading</button>`
-        : `<button class="btn" data-halt="1">Halt trading ` +
+        ? `<button class="btn" data-halt="0"
+            data-halt-reason="${esc(d.halt_reason || "")}">
+            Resume trading</button>`
+        : `<button class="btn" data-halt="1"
+            data-halt-reason="">Halt trading ` +
           `(kill switch)</button>`}
         <span class="muted"> Halting pauses new requests, quotes and
         awards only; reads and settlement continue.</span></p>
@@ -1964,7 +2202,11 @@ const VIEWS = {
             (r.exposure_limit_cents ? " (override)" : " (default)")],
           ["Headroom", (r) => money(r.headroom_cents)],
           ["", (r) => `<button class="btn ghost small"
-            data-exposure="${esc(r.id)}">Set limit</button>`]);
+            data-exposure="${esc(r.id)}"
+            data-exposure-name="${esc(r.name || r.id)}"
+            data-exposure-current="${r.exposure_limit_cents ?? ""}"
+            data-exposure-default="${cfg.exposure_limit_cents ?? ""}">
+            Set limit</button>`]);
         const dealerZero = parts.length &&
           parts.filter((r) => r.role === "dealer")
             .every((r) => !(r.open_exposure_cents > 0)) &&
