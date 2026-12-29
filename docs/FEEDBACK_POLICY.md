@@ -58,7 +58,8 @@ the review floor), `block`, `suppress`. Each decision carries
 
 Auth: participant login session, or agent
 `x-agent-uid` / `x-agent-token` (feedback POST requires the
-`intake:create` scope for agents). Market role is forbidden everywhere
+grantable `feedback:create` scope for agents; agents without it get
+403 `scope_denied`). Market role is forbidden everywhere
 here. Feedback and stats are **own-only** (actor-scoped).
 
 ### `POST /api/feedback` → 201
@@ -109,8 +110,9 @@ here. Feedback and stats are **own-only** (actor-scoped).
 ```
 
 - **Calibration buckets:** 0–0.50, 0.50–0.80, 0.80–0.90, 0.90–0.95,
-  0.95–1.00; predicted confidence vs `correct` verdict rate. This is
-  the evidence for whether the 0.95 auto threshold is honest.
+  0.95–1.00; predicted confidence vs `correct` verdict rate and
+  corrected/wrong `correction_rate` per band. This is the evidence
+  for whether the 0.95 auto threshold is honest.
 - **Drift:** per-day own intake count + average extraction confidence,
   joined with feedback correction rate — watch for extractor or market
   drift after model/policy changes.
@@ -133,20 +135,41 @@ human gate.
 Active policies (or all versions with history):
 `{policies: [{id, name, rule, version, status, created_by, created_at}]}`.
 
-### `POST /api/policies` (operator only)
+### `POST /api/policies` (operator) · `POST /api/owner/policies` (owner)
 
-Requires `x-admin-token` matching `env.ADMIN_TOKEN` (unset secret =
-disabled, 403) and a human participant — agents can never change
-policy. Body `{name, rule, status?: "active" | "draft"}`. Rule shape is
-validated per policy name (422 on invalid). Creates version
-`max+1`; `active` supersedes the previous active version, `draft`
-changes nothing live. There is deliberately **no update or delete
-endpoint**.
+Two human paths to the same versioned publish core; agents and API
+keys can never change policy. The operator path requires
+`x-admin-token` matching `env.ADMIN_TOKEN` (unset secret = disabled,
+403) plus a human participant session. The owner path requires an
+owner session and is what the dashboard's inline publish form uses;
+its publish is audit-logged (`policy_published`, rule included) in
+the same atomic batch. Body `{name, rule, status?: "active" |
+"draft"}` — no other fields. Rule shape is strictly validated per
+policy name (422 on invalid): unknown keys, stringly numbers,
+duplicate export destinations and out-of-range thresholds are
+rejected, and the hard guardrails cannot be weakened
+(`pii_redaction.mandatory` must stay `true`;
+`agent_cannot_bind.agent_can_bind` must stay `false`). Creates
+version `max+1`; `active` supersedes the previous active version in
+the same batch and decisions immediately use the new version,
+`draft` changes nothing live. Concurrent publishers race on
+`UNIQUE(name, version)`; the loser gets 409 and rolls back. There
+is deliberately **no update or delete endpoint**.
+
+### `GET /api/owner/feedback?limit=50&offset=0` (owner only)
+
+Whole-company feedback loop for the owner Policies page: recent
+feedback entries (newest first, with actor name/role and agent UID;
+stored redacted and re-redacted on the way out) plus the same
+calibration/drift/recommendation computation as
+`GET /api/feedback/stats`, but over every participant's feedback
+and intakes. Buyer/dealer sessions get 403 `owner_required`, no
+session 401. Participant feedback/stats stay own-only.
 
 ## Honest limits
 
-- Feedback/stats are actor-scoped sample-account data; there is no
-  cross-participant aggregate or operator-wide view yet.
+- Participant feedback/stats are actor-scoped; the cross-participant
+  aggregate is owner-only (`GET /api/owner/feedback`).
 - Calibration is only as good as feedback volume; buckets with small n
   are shown with their n, never smoothed into a claim.
 - Export-control destination detection is explicit-field + name scan;

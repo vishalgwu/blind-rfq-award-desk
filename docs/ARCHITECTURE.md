@@ -172,7 +172,9 @@ reach `settled` directly.
 
 Quantity-weighted median of settlement **receipts** only, per lane
 (GPU + asset type + condition) over 90 days, with `n`, unit and
-dispersion; value suppressed below n=3, Sample receipts excluded.
+dispersion; value suppressed below n=3. Sample receipts publish
+only in separate labelled Sample lanes (`sampleSettledMark`),
+never in the real mark.
 `GET /api/market/history` returns cited series and settled points as
 separate `source_type` values for charting. Cited data enters through
 the pipeline validation gate (core) / seeded observations (Worker)

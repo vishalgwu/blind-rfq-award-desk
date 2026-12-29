@@ -29,10 +29,10 @@ shows, in simple English:
 | **Ledger & fees** | Double-entry balances, reconciliation checks, recent journal entries |
 | **Activity** | Append-only audit trail — who did what, when; cannot be edited |
 | **Notifications** | Outbox backlog by channel/status and recent notices (no email/SMS service connected yet) |
-| **Watchlists & fleet (Workspace)** | Participant watchlists, templates, API-key metadata (never hashes/secrets), signed webhook outbox, and the fleet register with cited-median values |
+| **Watchlists & fleet (Workspace)** | Participant watchlists, templates, API-key metadata (never hashes/secrets), signed webhook deliveries (attempts/outcomes), and the fleet register with cited-median values |
 | **Intake review** | Messy-file submissions after PII redaction, extracted fields, confidence, status; owner can edit extracted fields and approve/reject |
 | **Trust & disputes** | Document vault/e-sign stub records, dispute freezes, logistics/insurance evidence, serial registry; owner can freeze/resolve a dispute and release a serial |
-| **Policies** | Versioned guardrail rules, view-only (see below) |
+| **Policies** | Versioned guardrail rules with inline publish-new-version form, plus the feedback & calibration loop: recent redacted participant corrections, confidence-band correction rates, drift, and the threshold recommendation |
 | **Risk controls** | Trading halt switch, price-collar/exposure config, per-participant exposure limits, pending four-eyes award approvals (owner can approve/reject), collar-flagged quotes |
 | **System** | Health, table counts, active sessions, safety config (secret values never shown) |
 
@@ -41,14 +41,23 @@ shows, in simple English:
 The owner's write powers here are the control-room ones: **KYB
 approve/reject**, **intake approve/reject and field edit**, **four-eyes approval decisions**, **trading
 halt/resume**, **per-participant exposure limits**, **dispute
-freeze/resolve** and **serial release**. The owner cannot bid,
-award, move settlement, extend deadlines, or edit policies from
-this dashboard:
+freeze/resolve**, **serial release**, and **publishing a new
+policy version** from the Policies page. The owner cannot bid,
+award, move settlement, or extend deadlines from this dashboard:
 
 - Trading belongs to the parties; an owner who could award would
   destroy dealer trust in blindness.
-- Policy changes stay behind the operator `ADMIN_TOKEN`, so a stolen
-  owner session cannot quietly weaken guardrails.
+- Policy publish is versioned, never an in-place edit: the new
+  version supersedes the previous active one in one atomic batch
+  and the publish (rule included) is written to the audit log.
+  Rule JSON is strictly validated per policy, and the hard
+  guardrails cannot be weakened (`pii_redaction.mandatory` must
+  stay `true`, `agent_cannot_bind.agent_can_bind` must stay
+  `false`). The operator `ADMIN_TOKEN` API (`POST /api/policies`)
+  remains as the second path. Because the Sample owner password is
+  public for review, replace it before real use — a stolen owner
+  session can publish (audited, reversible by publishing again),
+  but cannot weaken the hard guardrails or trade.
 - Owner sessions are rejected (`403 owner_dashboard_only`) on every
   participant endpoint, and buyer/dealer sessions get
   `403 owner_required` on every `/api/owner/*` endpoint. No session
@@ -92,11 +101,14 @@ GET  /api/owner/ledger          balances + reconciliation + entries
 GET  /api/owner/audit           append-only audit trail
 GET  /api/owner/notifications   outbox counts + recent
 GET  /api/owner/workspace       watchlists/templates/keys/webhooks/fleet
-GET  /api/owner/policies        all policy versions (view only)
+GET  /api/owner/policies        all policy versions
+POST /api/owner/policies        publish new version (supersede + audit)
+GET  /api/owner/feedback        recent redacted feedback + calibration/drift
 GET  /api/owner/intake          intake queue (?status=needs_review)
 POST /api/owner/intake/:id/approve|reject
 POST /api/owner/intake/:id/edit
 GET  /api/owner/trust           documents/disputes/serials evidence
+GET  /api/owner/trades/:id/receipt     one trade's receipt chain (current + superseded)
 GET  /api/owner/trades/:id/documents
 POST /api/owner/trades/:id/dispute/freeze|resolve
 POST /api/owner/serials/:id/release

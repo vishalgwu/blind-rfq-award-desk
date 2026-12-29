@@ -341,3 +341,134 @@ test("backfill: pre-receipt settled trade gets one receipt, cited = 56",
     assert.equal(sql.prepare(
       "SELECT COUNT(*) AS n FROM receipts").get().n, 1);
   });
+
+test("receipt visible to parties + owner; blind to loser/market; chain labelled",
+  async () => {
+    const env = makeEnv();
+    const tradeId = seedReceipt(env, { unitCents: 21000000,
+      quantity: 2 });
+    // Operator correction supersedes the settlement receipt.
+    const corr = await call(env, "POST",
+      `/api/trades/${tradeId}/receipt/correction`,
+      { ...admin, body: { unit_cents: 20500000,
+        reason: "mis-keyed price" } });
+    assert.equal(corr.status, 201, JSON.stringify(corr.body));
+    // Correction is audit-logged in the same batch as the insert.
+    const audit = env.DB._sqlite.prepare(
+      "SELECT * FROM audit_events WHERE event = 'receipt_correction'"
+    ).all();
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0].entity_id, corr.body.receipt.receipt_id);
+    assert.equal(JSON.parse(audit[0].detail_json)
+      .supersedes_receipt_id, "rcpt-" + tradeId);
+    assert.equal(JSON.parse(audit[0].detail_json).reason,
+      "mis-keyed price");
+
+    // Both parties see the same current receipt + labelled chain.
+    for (const who of [buyer, dealerB]) {
+      const r = await call(env, "GET",
+        `/api/trades/${tradeId}/receipt`, who);
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(r.body.receipt.receipt_id,
+        corr.body.receipt.receipt_id);
+      assert.equal(r.body.receipt.is_current, true);
+      assert.equal(r.body.receipt.chain_status, "current");
+      assert.equal(r.body.receipt.unit_cents, 20500000);
+      assert.equal(r.body.receipt.total_cents, 41000000);
+      assert.match(r.body.receipt.content_hash, /^[0-9a-f]{64}$/);
+      assert.equal(r.body.chain.length, 2);
+      assert.equal(r.body.chain[0].chain_status, "superseded");
+      assert.equal(r.body.chain[0].is_current, false);
+      assert.equal(r.body.chain[0].superseded_by_receipt_id,
+        corr.body.receipt.receipt_id);
+      assert.equal(r.body.chain[1].chain_status, "current");
+      assert.equal(r.body.chain[1].supersedes_receipt_id,
+        "rcpt-" + tradeId);
+      assert.equal(r.body.chain[1].correction_reason,
+        "mis-keyed price");
+      // Trade state + fee ride alongside the immutable receipt.
+      assert.equal(r.body.trade.trade_id, tradeId);
+      assert.equal(r.body.trade.status, "settled");
+      assert.equal(r.body.trade.settled, true);
+      assert.equal(r.body.trade.confirmation_id, "conf-" + tradeId);
+      assert.ok("fee_cents" in r.body.trade.platform_fee);
+      const conf = await call(env, "GET",
+        `/api/trades/${tradeId}/confirmation`, who);
+      assert.equal(conf.status, 200);
+      assert.equal(conf.body.confirmation.receipt.receipt_id,
+        corr.body.receipt.receipt_id);
+      assert.equal(conf.body.confirmation.receipt.is_current, true);
+      assert.equal(conf.body.confirmation.status, "settled");
+    }
+
+    // Blindness: losing/non-party dealer gets the same 404 as a
+    // nonexistent trade (no winner receipt, price or hash leaks);
+    // market role gets 403 on both endpoints.
+    for (const suffix of ["receipt", "confirmation"]) {
+      const loser = await call(env, "GET",
+        `/api/trades/${tradeId}/${suffix}`, dealerA);
+      assert.equal(loser.status, 404, suffix);
+      assert.ok(!JSON.stringify(loser.body).includes("20500000"));
+      assert.ok(!JSON.stringify(loser.body)
+        .includes(corr.body.receipt.content_hash));
+      assert.equal((await call(env, "GET",
+        `/api/trades/${tradeId}/${suffix}`, market)).status, 403);
+      assert.equal((await call(env, "GET",
+        `/api/trades/trade-nope/${suffix}`, dealerA)).status, 404);
+    }
+
+    // Owner view: owner session only (sample login stays public /
+    // prefilled in owner/index.html by design; read it from there).
+    const ownerHtml = readFileSync(
+      new URL("../owner/index.html", import.meta.url), "utf8");
+    const field = (id) => ownerHtml.match(new RegExp(
+      'id="' + id + '"[^>]*value="([^"]+)"'))[1];
+    const login = await call(env, "POST", "/api/auth/login",
+      { body: { email: field("email"),
+        password: field("password") } });
+    assert.equal(login.status, 200, JSON.stringify(login.body));
+    const ownerHeaders = { headers: {
+      authorization: "Bearer " + login.body.session_token } };
+    const own = await call(env, "GET",
+      `/api/owner/trades/${tradeId}/receipt`, ownerHeaders);
+    assert.equal(own.status, 200, JSON.stringify(own.body));
+    assert.equal(own.body.receipt.receipt_id,
+      corr.body.receipt.receipt_id);
+    assert.equal(own.body.chain[0].chain_status, "superseded");
+    assert.equal(own.body.chain[1].chain_status, "current");
+    assert.equal((await call(env, "GET",
+      "/api/owner/trades/trade-nope/receipt",
+      ownerHeaders)).status, 404);
+    // No session and header-actor participants never qualify.
+    assert.equal((await call(env, "GET",
+      `/api/owner/trades/${tradeId}/receipt`)).status, 401);
+    assert.equal((await call(env, "GET",
+      `/api/owner/trades/${tradeId}/receipt`, buyer)).status, 401);
+  });
+
+test("receipt UI wiring: party card + owner entry, no owner dialogs",
+  () => {
+    const web = readFileSync(
+      new URL("../web/index.html", import.meta.url), "utf8");
+    // Trade detail fetches both party-gated endpoints and labels
+    // current vs superseded; copy/download JSON offered.
+    assert.ok(web.includes('id="receiptCard"'));
+    assert.ok(web.includes('api(base + "/confirmation")'));
+    assert.ok(web.includes('api(base + "/receipt")'));
+    assert.ok(web.includes("Superseded"));
+    assert.ok(web.includes("Current"));
+    assert.ok(web.includes('id="receiptCopy"') ||
+      web.includes("receiptCopy"));
+    assert.ok(web.includes("receiptDownload"));
+    const owner = readFileSync(
+      new URL("../owner/index.html", import.meta.url), "utf8");
+    assert.ok(owner.includes("data-receipt="));
+    assert.ok(owner.includes('id="receiptHost"'));
+    assert.ok(owner.includes("/receipt\")") ||
+      owner.includes('"/receipt"'));
+    assert.ok(owner.includes("View a trade receipt in Trades"));
+    assert.ok(owner.includes("receiptPanelHtml"));
+    // Owner UI: inline panels only, never browser dialogs.
+    assert.ok(!/window\.(prompt|alert|confirm)\s*\(/.test(owner));
+    assert.ok(!/(?<![\w.])prompt\s*\(/.test(owner));
+  });

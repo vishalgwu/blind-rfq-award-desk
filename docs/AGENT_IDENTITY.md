@@ -19,7 +19,10 @@ settlement. Those remain human-only, by construction.
 - `surface` ∈ `web | cli | api | email | phone | mcp` — where the agent
   runs, recorded for audit and incident response.
 - `scopes` ⊆ `read`, `intake:create`, `intake:confirm`, `rfq:create`,
-  `quote:create`. Requesting `award:bind` or `settlement:release` is
+  `quote:create`, `feedback:create`. `intake:create` also covers
+  `POST /api/intake/image`, but only for dealer-owned agents
+  (buyer-owned agents get 403 `dealer_only`, like buyer humans).
+  Requesting `award:bind` or `settlement:release` is
   rejected 422 `forbidden_scope`: those scopes cannot exist.
 - The response returns `agent_uid` (UUID) and a one-time `agent_token`.
   Only the token's SHA-256 hash is stored; it cannot be shown again.
@@ -43,8 +46,20 @@ Scope is checked per endpoint (`scope_denied` 403). Award attempts return
 
 ## Immutable action log
 
-Every agent action — allowed, denied, or routed to review — is appended
-to `agent_actions`:
+Every agent-authenticated request — reads included, allowed,
+denied, failed, or routed to review — is appended to
+`agent_actions`, as are identifiable credential failures (bad,
+missing or revoked token, unverified owner: `agent:auth` entries,
+payload = method+path only, never the presented token) and agent
+create/revoke (`agent:create` / `agent:revoke`, committed in the
+same transaction as the registry change). Handlers record rich
+entries for intake/RFQ/quote/feedback writes; a router wrapper
+records a generic route entry for everything else, so no
+authenticated request goes unrecorded. Writes must log or fail
+(500); reads log best-effort (always attempted, a log failure does
+not break the read). Requests rejected before authentication
+(rate limit, CSRF, wrong site) and unknown agent UIDs never
+authenticated as an identifiable agent and are not in the chain:
 
 | Field | Meaning |
 |---|---|
@@ -64,12 +79,18 @@ Immutability is enforced three ways:
 2. **Database triggers** `RAISE(ABORT, 'agent_actions is immutable')` on
    any `UPDATE`/`DELETE` (SQLite/D1).
 3. **Hash chain verification**: `GET /api/audit/verify` recomputes every
-   entry from `GENESIS` and returns `{ok, entries, broken_at, head_hash}`.
+   entry from `GENESIS` and returns `{ok, broken_at}` only (entry
+   count/head hash are withheld — they would leak other
+   participants' agent activity timing).
    Even an attacker who drops the triggers and edits history is exposed
    at the exact entry where the chain breaks.
 
 `GET /api/agents/:uid/actions` returns the owner's view of one agent's
-history. Resetting the sample scenario does not touch agents or the log.
+history. Resetting the sample scenario does not touch agents or
+the log — the registry, the chain, and the participant records
+(and logins) of agent owners survive an operator reseed, while
+sessions and workspace credentials are wiped; the chain still
+verifies afterwards and surviving agents keep working.
 
 ## Confidence thresholds (human in the loop)
 

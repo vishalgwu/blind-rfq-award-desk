@@ -156,12 +156,13 @@ visible on the board.
 | `GET /api/participants/applications` | operator (`x-admin-token`) | pending/rejected applications incl. contact email |
 | `POST /api/participants/:id/approve` · `…/reject` | operator (`x-admin-token`) | KYB decision on a pending application; audited; double decision 409 |
 | `GET /api/market` | anyone | `{observations, settledMark, sampleSettledMark}` — cited real data labelled; mark from settlement receipts only (see below), Sample receipts in their own mark, never in the real one |
-| `GET /api/trades/:id/receipt` | trade parties only | `{receipt, chain}` — chain head receipt plus superseded history; `receipt: null` before settlement |
+| `GET /api/trades/:id/receipt` | trade parties only (market 403, non-party 404) | `{receipt, chain, trade}` — current head (`is_current`/`chain_status:"current"`) plus superseded history (each labelled `superseded` with `superseded_by_receipt_id`), and trade status/settled state, confirmation id and platform fee alongside; `receipt: null` before settlement. Rendered with the confirmation as the party-only receipt card in trade detail (copy/download JSON) |
 | `POST /api/trades/:id/receipt/correction` | operator (`x-admin-token`) | `{unit_cents, quantity?, reason}` → 201 correction receipt superseding the head; original immutable. Stub: no approval workflow yet, parties can never correct their own trade |
 | `GET /api/market/history?gpu=` | anyone | chart series `[{date, sku, gpu, condition, mark_cents, n, source_type: real\|sample-settled, label}]` — cited node values grouped by date/SKU (median) plus settled-trade points, never mixed |
 | `GET /api/audit?rfq_id=` | buyer/dealer | append-only audit for one RFQ (amounts redacted for losing dealers) |
 | `GET /api/ledger/balances` | buyer/dealer | caller's own account balances only (+ escrow for trade parties) + reconciliation; rivals never see winning amounts |
 | `POST /api/intake` | buyer/dealer | messy multi-format intake (phone note/email/CSV/PDF-text/screenshot-text/JSON/TOML): PII redaction before storage, injection scan, deterministic + optional LLM extraction, international delivery (country+region), foreign-currency flagging (never silently converted), OCR normalization (provisional, human-confirmed), price sanity, confidence/questions → draft/needs_review/rejected. See `docs/INTAKE_GUARDRAILS.md` |
+| `POST /api/intake/image` | dealer only (buyer 403 `dealer_only`; agents need `intake:create` + dealer owner) | dealer screenshot/photo via AI vision, image never stored; `source_type:"image"` on `POST /api/intake` is 422 — use this endpoint. See `docs/INTAKE_GUARDRAILS.md` |
 | `GET /api/intake` · `GET /api/intake/:id` | submitter only | own submissions; others 404 |
 | `POST /api/intake/:id/confirm` | submitter only | creation of RFQ/quote via domain rules; never auto-awards; agent confirm only at confidence ≥ `CONFIDENCE_AUTO_THRESHOLD` (0.95), below → 403 `human_review_required`; human always allowed; 422 invalid, 409 double-confirm |
 | `POST /api/agents` | human participant | create agent UID for a surface (`web\|cli\|api\|email\|phone\|mcp`) with narrow scopes; returns one-time token (hash stored). `award:bind`/`settlement:release` scopes rejected 422. See `docs/AGENT_IDENTITY.md` |
@@ -170,7 +171,7 @@ visible on the board.
 | `GET /api/agents/:uid/actions` | agent owner | immutable hash-chained action log for one agent |
 | `GET /api/audit/verify` | buyer/dealer | recompute action-log hash chain → `{ok, broken_at}` verdict only; entry count/head hash withheld (other participants' activity oracle) |
 | `GET /api/review-queue` | buyer/dealer | own `needs_review` intakes + agent actions pending human review |
-| `POST /api/reset` | operator only | reseeds the Sample scenario; requires header `x-admin-token` matching the `ADMIN_TOKEN` Worker secret — unset secret = reset disabled (403); cited real observations are kept |
+| `POST /api/reset` | operator only | reseeds the Sample scenario; requires header `x-admin-token` matching the `ADMIN_TOKEN` Worker secret — unset secret = reset disabled (403); cited real observations, the agent registry and the immutable agent action log (plus agent owners' participant records/logins) are kept |
 
 Quote view: `id, rfq_id, label, anonymised, identity_revealed, is_own,
 unit_cents, shipping_cents, landed_unit_cents, landed_total_cents,
@@ -266,11 +267,12 @@ Tests: `npm test` (Worker suites), `npm run test:python`, `npm run test:evals`.
 
 In-app notifications are delivered on insert: `notifyStmt` writes
 `channel='in_app'`, `status='sent'`, `sent_at` set, `attempts=0`;
-read/unread is the user-facing state and no email/webhook is sent.
-The `channel`/`status`/`attempts`/`next_attempt_at`/`last_error`
-columns are reserved for a future external drainer, which would need
-its own pending rows — today only `webhook_deliveries` queues
-externally (signed webhooks are that separate outbox). Award
+read/unread is the user-facing state and no email is sent.
+Webhooks are the separate external path: `webhook_deliveries`
+rows are POSTed to the participant's HTTPS URL on enqueue
+(signed, 5s timeout, up to 5 attempts with backoff; retries fire
+on the participant's next event or a manual retry — no cron).
+See `docs/WORKSPACE.md`. Award
 notifications to losing dealers stay generic in every channel — no
 winner identity, quote id, or price ever leaves in a payload.
 `GET /api/notifications` is own-only and exposes

@@ -36,10 +36,13 @@ previous fleet into a secondary market that still clears this way.
 | Sellers / supply | Dealers, brokers, resellers, liquidators, operators rotating fleets | Reach verified demand blind, without broadcasting inventory or prices |
 | Capital | Lenders, lessors, insurers, funds, diligence teams | Mark fleets and collateral against settled trades, with observation counts |
 
-Access model: institutional participants only, verified
-before they can trade (KYB — know-your-business checks on the
-organisation, its principals and its bank details). Consumers are out
-of scope by design.
+Access model: institutional participants only, approved before
+they can trade. Today's KYB is an apply-and-approve flow only: a
+company applies with organisation name, type, region and contact
+email, and the operator approves or rejects it. There are **no**
+checks on principals, bank details, or any company registry yet —
+that is a stated gap before real money moves, not a shipped
+control. Consumers are out of scope by design.
 
 ## Product pillars
 
@@ -144,7 +147,8 @@ feedback and versioned policy: `docs/AGENT_IDENTITY.md`,
    "Sample" in the UI.
 3. The settled mark counts settlement receipts only, shows `n` and
    dispersion, is suppressed below n=3, and is never blended with
-   cited data.
+   cited data. Sample receipts publish only in separate labelled
+   Sample lanes (`sampleSettledMark`), never in the real mark.
 4. Money is integer cents end to end; totals are derived server-side.
 5. Anything not built is labelled designed/in-progress in these docs
    and absent from the product surface — no dead buttons, no invented

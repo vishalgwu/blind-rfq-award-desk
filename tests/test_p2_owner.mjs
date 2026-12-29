@@ -288,5 +288,5 @@ test("guards: sample login public/prefilled, version pinned", () => {
   assert.ok(html.includes("Sample owner account"));
   assert.ok(html.includes('value="owner@awarddesk.example"'));
   assert.ok(html.includes('value="Owner-Sample-2026!"'));
-  assert.ok(html.includes("logo.svg?v=1.2.18"));
+  assert.ok(html.includes("logo.svg?v=1.2.19"));
 });

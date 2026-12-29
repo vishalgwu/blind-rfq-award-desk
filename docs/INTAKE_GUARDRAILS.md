@@ -9,8 +9,11 @@ uncertain to a human — it never silently creates a binding anything.
 
 `POST /api/intake` takes **extracted text** plus a `source_type`:
 `text | phone_note | email | csv | excel_csv | pdf_text | image_text |
-image | json | toml`, optional `filename`, optional
+json | toml`, optional `filename`, optional
 `intent: rfq|quote|inventory|auto`, `content_text` up to 200,000 chars.
+`source_type: "image"` on this endpoint is rejected 422 — binary
+screenshots/photos must use `POST /api/intake/image` below
+(`image_text` is already-extracted text, e.g. pasted OCR output).
 JSON/TOML payloads are also sniffed when `source_type` is `text`
 (agents paste payloads into chat/email).
 
@@ -18,7 +21,7 @@ PDFs are also accepted **server-side as binaries** — see the
 hardcoded PDF reader below. XLSX parsing happens client-side (the
 browser extracts text and shows it to the user before sending).
 
-**Dealer screenshot/photo intake (v1.2.18):**
+**Dealer screenshot/photo intake (v1.2.19):**
 `POST /api/intake/image {filename, content_base64, intent?}` is
 **dealer-only** (buyers get 403 `dealer_only`; dealers quote, buyers
 do not). PNG/JPEG/WebP only, verified by magic bytes (not extension
@@ -34,6 +37,9 @@ mime and size. No key or vision error: honest `needs_review` +
 `ocr_required`, nothing invented. Buyer UI shows no image upload;
 dealer UI shows preview, name/size and the 95% human-review rule.
 Owner intake shows source `image`, mime/size and the vision method.
+Agents may use it only with the `intake:create` scope and only when
+the owning participant is a dealer (buyer-owned agents get 403
+`dealer_only`, exactly like buyer humans).
 
 ## Hardcoded PDF reader (deterministic, not an LLM)
 
@@ -119,12 +125,14 @@ redacted extracted text, exactly like every other source.
      field stays in `missing_fields` with a confirm question until a
      human confirms. Ordinary words/numbers are never rewritten.
 5. **LLM extraction** — when the `OPENAI_API_KEY` Worker secret is
-   set (set on the production buyer/dealer Worker; owner-site
-   verification pending). Buyer and owner intake screens state the
+   set (set on the production buyer/dealer Worker; verified on the
+   owner System page: key configured yes). Buyer and owner intake
+   screens state the
    extraction method (`extraction_method` in the API view):
    deterministic + LLM (model), deterministic only, or LLM failed
-   with deterministic fallback. Strict JSON-schema response, temperature 0, 8s
-   timeout, redacted text only. LLM fields fill gaps; disagreements
+   with deterministic fallback. Strict JSON-schema response,
+   temperature 0, 20s timeout by default (`INTAKE_LLM_TIMEOUT_MS`,
+   accepted range 1–60s), redacted text only. LLM fields fill gaps; disagreements
    with the deterministic parser are reported as `conflicts`, never
    silently overwritten. Any LLM error/timeout falls back to the
    deterministic result with `llm_error` recorded. The key is read
@@ -160,8 +168,8 @@ fields, price flags, conflicts, duplicates or schema errors →
 | `POST /api/intake/pdf` | buyer/dealer | `{filename, content_base64, intent?}` → same contract + `pdf{pages, streams, chars_extracted, method, title, flags, ocr_required}`; 413 >5MB, 422 invalid base64 / not a PDF |
 | `POST /api/intake` | buyer/dealer | `{source_type, filename?, content_text, intent?}` → 201 `{intake_id, status, extraction{kind, fields, confidence{…,overall}, missing_fields, questions, ocr_normalized, source}, guardrails{pii_found, redactions_applied, injection_flags, price_sanity, schema_errors, conflicts, duplicate_of, review_flags, llm_used, llm_error, stages}, redacted_preview}` |
 | `GET /api/intake?limit=` | buyer/dealer | own submissions only, newest first |
-| `GET /api/intake/:id` | owner only | others get 404 (no existence leak) |
-| `POST /api/intake/:id/confirm` | owner only | `{fields:{…corrected}, kind?}` → 201 created RFQ/quote; 422 still invalid; 409 already confirmed |
+| `GET /api/intake/:id` | submitting participant only (own intake; not owner-dashboard-only) | others get 404 (no existence leak) |
+| `POST /api/intake/:id/confirm` | submitting participant only (own intake; the owner dashboard separately approves/edits flagged intake) | `{fields:{…corrected}, kind?}` → 201 created RFQ/quote; 422 still invalid; 409 already confirmed |
 
 ## Enabling the LLM
 

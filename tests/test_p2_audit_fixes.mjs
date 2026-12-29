@@ -103,7 +103,8 @@ test("agent actions: newest first, strict limit, cursor", async () => {
   assert.equal(page1.body.has_more, true);
   const page2 = await call(env, "GET", "/api/agents/" + uid +
     "/actions?limit=2&before=" + page1.body.next_before, buyer);
-  assert.deepEqual(page2.body.actions.map((a) => a.action), ["read:1"]);
+  assert.deepEqual(page2.body.actions.map((a) => a.action),
+    ["read:1", "agent:create"]);
   assert.equal(page2.body.has_more, false);
   assert.equal((await call(env, "GET",
     "/api/agents/" + uid + "/actions?limit=10abc", buyer)).status, 422);
@@ -317,7 +318,7 @@ test("garbage session expiry does not authenticate forever", async () => {
   assert.equal(me.status, 401);
 });
 
-test("reset revokes owner sessions, agents, KYB companies", async () => {
+test("reset revokes owner sessions + KYB companies, keeps agents", async () => {
   const env = makeEnv();
   const headers = await ownerHeaders(env);
   await call(env, "POST", "/api/agents", { ...buyer,
@@ -330,7 +331,10 @@ test("reset revokes owner sessions, agents, KYB companies", async () => {
   assert.equal(reset.status, 200, reset.text);
   assert.equal(count(env,
     "SELECT COUNT(*) AS n FROM owner_sessions"), 0);
-  assert.equal(count(env, "SELECT COUNT(*) AS n FROM agents"), 0);
+  // Agent registry + immutable log survive an operator reseed.
+  assert.equal(count(env, "SELECT COUNT(*) AS n FROM agents"), 1);
+  assert.ok(count(env,
+    "SELECT COUNT(*) AS n FROM agent_actions") >= 1);
   assert.equal(count(env, "SELECT COUNT(*) AS n FROM participants " +
     "WHERE id NOT IN ('buyer-1','buyer-2','buyer-3','dealer-a'," +
     "'dealer-b','dealer-c','dealer-d','dealer-e')"), 0);

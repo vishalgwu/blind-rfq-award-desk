@@ -14,10 +14,10 @@
     "dev": "wrangler dev",
     "schema:check": "node scripts/generate_schema_sql.mjs --check",
     "schema:generate": "node scripts/generate_schema_sql.mjs",
-    "test": "node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs tests/test_receipts.mjs tests/test_quote_types.mjs tests/test_trust.mjs tests/test_risk.mjs tests/test_workspace.mjs tests/test_audit_backend.mjs tests/test_cto_audit.mjs tests/test_frontend_routes.mjs tests/test_p1_audit_fixes.mjs tests/test_p2_frontend.mjs tests/test_p2_owner.mjs tests/test_p2_backend.mjs tests/test_intake_edit_form.mjs tests/test_owner_action_forms.mjs tests/test_pass1_audit_fixes.mjs tests/test_p2_audit_fixes.mjs tests/test_intake_llm_method.mjs tests/test_intake_image.mjs",
+    "test": "node --test tests/test_worker.mjs tests/test_auth.mjs tests/test_owner.mjs tests/test_redteam.mjs tests/test_catalog.mjs tests/test_receipts.mjs tests/test_quote_types.mjs tests/test_trust.mjs tests/test_risk.mjs tests/test_workspace.mjs tests/test_audit_backend.mjs tests/test_cto_audit.mjs tests/test_frontend_routes.mjs tests/test_p1_audit_fixes.mjs tests/test_p2_frontend.mjs tests/test_p2_owner.mjs tests/test_p2_backend.mjs tests/test_intake_edit_form.mjs tests/test_owner_action_forms.mjs tests/test_pass1_audit_fixes.mjs tests/test_p2_audit_fixes.mjs tests/test_intake_llm_method.mjs tests/test_intake_image.mjs tests/test_feedback_loop.mjs tests/test_agents_feedback_owner.mjs",
     "test:evals": "node evals/run_evals.mjs --fail-under=1",
     "test:python": "python3 -m unittest discover -s tests -p 'test_*.py'"
   },
   "type": "module",
-  "version": "1.2.18"
+  "version": "1.2.19"
 }

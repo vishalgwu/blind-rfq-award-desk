@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.18">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.19">
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
@@ -698,7 +698,7 @@
 <body>
 <div class="shell">
 <aside class="side">
-  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.18" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
+  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.19" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
     <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>
@@ -2138,6 +2138,9 @@ function rfqListView(route){
     (session.role === "market"
       ? "Individual RFQs are private to participants; public prices are in Prices."
       : "Delivery city/street stay hidden until award, then go to trade parties only.") + '</p>' +
+    (session.role === "dealer" && !quotedOnly
+      ? '<div id="dealerInbox"><p class="muted">Loading your dealer inbox…</p></div>'
+      : "") +
     '<div class="card">' +
     '<div class="toolbar">' +
       '<div class="grow"><label for="rfqSearch">Search this page</label>' +
@@ -2229,6 +2232,53 @@ function rfqListView(route){
         offset += PAGE; loadPage();
       }
     });
+  /* Dealer inbox (dealers only): open invited RFQs soonest
+     deadline first, with own-quote state and can-bid — the part
+     the plain Requests list does not show. Own quote only;
+     rival prices/counts/ranks never appear (server-enforced). */
+  if (session.role === "dealer" && !quotedOnly){
+    api("/api/dealer/inbox?limit=50").then(function(d){
+      var box = document.getElementById("dealerInbox");
+      if (!box) return; /* navigated away */
+      var items = (d && d.inbox) || [];
+      var canBid = items.filter(function(x){ return x.can_bid; }).length;
+      box.innerHTML = '<div class="card"><h3 style="margin-top:0">' +
+        'Dealer inbox — open requests you can still bid on ' +
+        '<span class="badge ' + (canBid ? "b-warn" : "b-info") + '">' +
+        canBid + ' can bid now</span></h3>' +
+        '<p class="muted">Soonest quote deadline first. Only your ' +
+        'own quote state is shown — rival prices, counts and ranks ' +
+        'stay hidden until award.' +
+        (d && d.has_more
+          ? ' Showing the first ' + items.length +
+            ' by deadline; use the list below for the rest.' : "") +
+        '</p>' +
+        (items.length ? items.map(function(x){
+          var r = x.rfq || {};
+          var own = x.own_quote
+            ? 'your quote: ' + esc(x.own_quote.status) + ' · ' +
+              esc(x.own_quote.quote_type || "firm") + ' · ' +
+              fmt(x.own_quote.unit_cents) + ' / node'
+            : "no quote from you yet";
+          return '<p><a href="#/rfqs/' +
+            encodeURIComponent(r.id) + '"><b>' + esc(r.id) +
+            '</b></a> ' + sideBadge(r.side) + ' <b>' +
+            esc(rfqQty(r)) + ' × ' + esc(rfqGpu(r)) + '</b> · ' +
+            esc(countdownText(r).text) + ' · ' + own + ' ' +
+            (x.can_bid
+              ? '<span class="badge b-good">Can bid</span>'
+              : '<span class="badge b-info">Quoted</span>') +
+            '</p>';
+        }).join("") : emptyHtml("No open invited requests right now.")) +
+        '</div>';
+    }).catch(function(err){
+      var box = document.getElementById("dealerInbox");
+      if (box) box.innerHTML = '<div class="card"><p class="muted">' +
+        'Dealer inbox could not load (' +
+        esc(err.message || "request failed") +
+        '); the Requests list below still works.</p></div>';
+    });
+  }
   return loadPage();
 }
 
@@ -2439,11 +2489,14 @@ function rfqDetailView(id){
   setView(loadingHtml());
   return Promise.all([
     api("/api/rfqs/" + encodeURIComponent(id)),
-    api("/api/award-approvals").catch(function(){ return {approvals:[]}; })
+    api("/api/award-approvals").catch(function(){ return {approvals:[]}; }),
+    api("/api/risk/me").catch(function(){ return null; })
   ]).then(function(res){
     var approvals = (res[1].approvals || []).filter(function(a){
       return a.rfq_id === id; });
-    renderRfqDetail(id, res[0] || {}, approvals);
+    var threshold = res[2] && res[2].config
+      ? res[2].config.four_eyes_threshold_cents : null;
+    renderRfqDetail(id, res[0] || {}, approvals, threshold);
   }).catch(function(err){
     // An approver may not see the RFQ itself, only the approval card.
     return api("/api/award-approvals").then(function(res){
@@ -2743,8 +2796,149 @@ function tradeCard(trade, rfq){
         ? '<p class="muted">No step for your role right now — see waiting note above.</p>'
         : '<p class="muted">Trade is ' + esc(trade.status) + ' — no further transitions.' +
           (trade.status === "settled" ? ' Its price is now one anonymised observation in the Market mark.' : '') + '</p>') +
+    '<div id="receiptCard" data-trade-id="' + esc(trade.id) + '">' +
+    '<hr><h4 style="margin:8px 0">Trade confirmation &amp; ' +
+    'settlement receipt</h4><p class="muted">Loading…</p></div>' +
     trustCard(trade) +
     '</div>';
+}
+/* Confirmation + immutable receipt, trade parties only. The card
+   renders only what the party-gated /confirmation and /receipt
+   endpoints return; a non-party never receives a trade object, and
+   the server re-checks party membership on both endpoints, so UI
+   hiding is never the control. */
+function receiptChainItemHtml(r){
+  var current = r.is_current === true || r.chain_status === "current";
+  return '<li>' + badge(current ? "b-good" : "b-warn",
+      current ? "Current" : "Superseded") + ' <b>' +
+    esc(r.receipt_kind === "correction" ? "Correction" : "Settlement") +
+    ' receipt</b> <code>' + esc(r.receipt_id) + '</code> · ' +
+    esc(r.gpu) + ' × ' + esc(r.quantity) + ' · ' + fmt(r.unit_cents) +
+    ' / unit · ' + fmt(r.total_cents) + ' total · issued ' +
+    esc(r.issued_at || "—") +
+    (r.supersedes_receipt_id
+      ? '<br><span class="muted">Supersedes <code>' +
+        esc(r.supersedes_receipt_id) + '</code>' +
+        (r.correction_reason ? ' — reason: ' +
+          esc(r.correction_reason) : '') + '</span>' : '') +
+    (!current && r.superseded_by_receipt_id
+      ? '<br><span class="muted">Superseded by <code>' +
+        esc(r.superseded_by_receipt_id) +
+        '</code> — kept for audit, no longer the live receipt.</span>'
+      : '') +
+    '<br><span class="muted">SHA-256 <code style="word-break:break-all">' +
+    esc(r.content_hash) + '</code></span></li>';
+}
+function receiptCardHtml(conf, data){
+  var r = data.receipt || null;
+  var chain = data.chain || [];
+  var fee = conf.platform_fee || (data.trade || {}).platform_fee || {};
+  var parties = conf.parties || {};
+  var asset = conf.asset || {};
+  var html = '<hr><h4 style="margin:8px 0">Trade confirmation &amp; ' +
+    'settlement receipt</h4>' +
+    '<p class="muted">Visible to the two trade parties only. ' +
+    'Confirmation is a stub record, not a legal contract; the ' +
+    'receipt is immutable — a correction appends a new receipt ' +
+    'and supersedes the old one, it never edits it.</p>' +
+    '<div class="grid">' +
+    kv("Confirmation ID", conf.confirmation_id || "—") +
+    kv("Trade ID", conf.trade_id || "—") +
+    kv("Payer", (parties.payer || {}).name || "—") +
+    kv("Payee", (parties.payee || {}).name || "—") +
+    kv("Asset", (asset.gpu || "—") + " · " +
+      (asset.configuration || asset.asset_type || "—")) +
+    kv("Quantity", (asset.quantity ?? "—") + " units") +
+    kv("Unit price", fmt(conf.unit_cents) + " / unit") +
+    kv("Total", fmt(conf.total_cents)) +
+    kv("Platform fee", fmt(fee.fee_cents) +
+      (fee.bps ? " (" + fee.bps + " bps, charged to payer)" : "")) +
+    kv("Trade status", SETTLEMENT_LABELS[conf.status] || conf.status || "—") +
+    kv("Settled state", conf.status === "settled" ? "Settled" : "Not settled") +
+    kv("Trade created", conf.created_at || "—") +
+    kv("Settled at", conf.settled_at || "—") +
+    '</div>';
+  if (!r) {
+    html += '<p class="muted">' + (conf.status === "cancelled"
+      ? "This trade was cancelled, so no settlement receipt was issued."
+      : "No receipt yet — the immutable settlement receipt is " +
+        "issued when this trade reaches Settled.") + '</p>';
+  } else {
+    html += '<div class="grid">' +
+      kv("Current receipt ID", r.receipt_id) +
+      kv("Receipt kind", r.receipt_kind === "correction"
+        ? "Correction (supersedes earlier receipt)" : "Settlement") +
+      kv("GPU / configuration", r.gpu + " · " + r.configuration +
+        " · " + conditionLabel(r.condition)) +
+      kv("Receipt quantity", r.quantity + " units") +
+      kv("Receipt unit price", fmt(r.unit_cents) + " / unit") +
+      kv("Receipt total", fmt(r.total_cents)) +
+      kv("Receipt settled at", r.settled_at || "—") +
+      kv("Receipt issued at", r.issued_at || "—") +
+      kv("Sample", r.sample ? "Sample/modelled" : "Real") +
+      '</div>' +
+      '<p class="muted">Receipt SHA-256 hash<br>' +
+      '<code style="word-break:break-all">' + esc(r.content_hash) +
+      '</code></p>' +
+      (chain.length > 1
+        ? '<h5 style="margin:8px 0">Receipt history (corrections)</h5>' +
+          '<ul class="timeline">' +
+          chain.map(receiptChainItemHtml).join("") + '</ul>'
+        : '');
+  }
+  html += '<div class="row"><button class="btn secondary small" ' +
+    'type="button" id="receiptCopy">Copy JSON</button>' +
+    '<button class="btn secondary small" type="button" ' +
+    'id="receiptDownload">Download JSON</button></div>';
+  return html;
+}
+function bindReceiptEvents(trade){
+  var host = document.getElementById("receiptCard");
+  if (!trade || !host) return;
+  var base = "/api/trades/" + encodeURIComponent(trade.id);
+  Promise.all([api(base + "/confirmation"), api(base + "/receipt")])
+    .then(function(parts){
+      var el = document.getElementById("receiptCard");
+      /* Stale-paint guard: only paint into the card for this trade. */
+      if (!el || el.getAttribute("data-trade-id") !== trade.id) return;
+      var conf = (parts[0] && parts[0].confirmation) || {};
+      var data = parts[1] || {};
+      if (conf.trade_id !== trade.id ||
+          (data.trade && data.trade.trade_id !== trade.id)) {
+        el.innerHTML = '<hr><p class="muted"><b>Data mismatch — ' +
+          'confirmation/receipt not shown.</b> Refresh to reload.</p>';
+        return;
+      }
+      el.innerHTML = receiptCardHtml(conf, data);
+      var payload = JSON.stringify({confirmation: conf,
+        receipt: data.receipt || null, chain: data.chain || [],
+        trade: data.trade || null}, null, 2);
+      var copyBtn = document.getElementById("receiptCopy");
+      if (copyBtn) copyBtn.addEventListener("click", function(){
+        if (navigator.clipboard && navigator.clipboard.writeText)
+          navigator.clipboard.writeText(payload).then(function(){
+            toast("Confirmation & receipt JSON copied.");
+          }).catch(function(){ toast("Copy failed.", true); });
+        else toast("Clipboard unavailable in this browser.", true);
+      });
+      var dlBtn = document.getElementById("receiptDownload");
+      if (dlBtn) dlBtn.addEventListener("click", function(){
+        var url = URL.createObjectURL(new Blob([payload],
+          {type: "application/json"}));
+        var a = document.createElement("a");
+        a.href = url;
+        a.download = "receipt-" + trade.id + ".json";
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+      });
+    }).catch(function(err){
+      var el = document.getElementById("receiptCard");
+      if (!el || el.getAttribute("data-trade-id") !== trade.id) return;
+      el.innerHTML = '<hr><h4 style="margin:8px 0">Trade ' +
+        'confirmation &amp; settlement receipt</h4>' +
+        '<p class="muted">Could not load: ' + esc(err.message) +
+        '</p>';
+    });
 }
 /* Documents/logistics/insurance, parties only. No file bytes are
    stored; e-sign records intent, not a legal signature. */
@@ -2898,7 +3092,11 @@ function approvalsCard(id, approvals){
       ' · approver ' +
       esc(a.approver_kind === "owner" ? "company owner"
         : a.approver_is_you ? "you" : "second approver") + ' · ' +
-      '<span class="badge b-warn">' + esc(a.status) + '</span></div>' +
+      '<span class="badge b-warn">' + esc(a.status) + '</span>' +
+      (a.expires_at
+        ? ' <span class="muted">expires ' +
+          esc(String(a.expires_at).slice(0, 16).replace("T", " ")) +
+          ' UTC</span>' : "") + '</div>' +
       (mine
         ? '<button class="btn small" type="button" data-approval-decision="approve" data-approval-id="' + esc(a.id) + '">Approve</button>' +
           '<button class="btn secondary small" type="button" data-approval-decision="reject" data-approval-id="' + esc(a.id) + '">Reject</button>'
@@ -2929,7 +3127,80 @@ function bindApprovalButtons(id){
       });
     });
 }
-function renderRfqDetail(id, data, approvals){
+/* Four-eyes pre-request: creator designates a second approver
+   (or the company owner) BEFORE awarding, instead of only
+   discovering the gate inside the award modal. Server rules
+   decide eligibility (verified, not creator/winner/invited
+   bidder) with one generic error, so this form cannot be used
+   to unmask a blind quote. */
+function approvalRequestCard(rfq, quotes, approvals, threshold){
+  if (!rfq.is_creator || rfq.status !== "open") return "";
+  var awardable = (quotes || []).filter(function(q){
+    return q.awardable && q.status === "submitted" &&
+      (threshold === null || threshold === undefined ||
+       (q.landed_total_cents || 0) > threshold);
+  });
+  if (!awardable.length) return "";
+  var pendingQuoteIds = {};
+  (approvals || []).forEach(function(a){
+    if (a.status === "pending") pendingQuoteIds[a.quote_id] = true; });
+  var opts = awardable.map(function(q){
+    return '<option value="' + esc(q.id) + '">Landed total ' +
+      esc(fmt(q.landed_total_cents)) + ' · ' +
+      esc(fmt(q.landed_unit_cents)) + ' / node · ' +
+      esc(conditionLabel(q.condition || q.grade)) + ' · ' +
+      esc(q.lead_days) + 'd lead · ' + esc(q.warranty_months) +
+      ' mo warranty' +
+      (pendingQuoteIds[q.id] ? " (approval already pending)" : "") +
+      '</option>';
+  }).join("");
+  return '<div class="card"><h3 style="margin-top:0">Request ' +
+    'second approval before awarding (four-eyes)</h3>' +
+    '<p class="muted">Awards' +
+    (threshold !== null && threshold !== undefined
+      ? ' above ' + fmt(threshold) : ' above the four-eyes threshold') +
+    ' bind only after a second approver confirms. Request it now ' +
+    'so the award is not blocked later. The approver must be a ' +
+    'verified participant who is not you and not a bidder on this ' +
+    'request; leave the approver id blank to send it to the ' +
+    'company owner. The approver sees only the approval card — ' +
+    'never rival quotes or identities.</p>' +
+    '<form id="approvalRequestForm" novalidate><div class="formgrid">' +
+    field("Quote to approve", '<select id="ar-quote">' + opts + '</select>') +
+    field("Approver participant id (blank = company owner)",
+      '<input id="ar-approver" type="text" placeholder="e.g. buyer-2" autocomplete="off">') +
+    '</div><button class="btn" type="submit" id="ar-submit">' +
+    'Request second approval</button>' +
+    '<p class="muted" id="ar-status" role="alert"></p></form></div>';
+}
+function bindApprovalRequest(id){
+  var form = document.getElementById("approvalRequestForm");
+  if (!form) return;
+  form.addEventListener("submit", function(ev){
+    ev.preventDefault();
+    var btn = document.getElementById("ar-submit");
+    var status = document.getElementById("ar-status");
+    var body = {quote_id: document.getElementById("ar-quote").value};
+    var approver = document.getElementById("ar-approver").value.trim();
+    if (approver) body.approver_id = approver;
+    btn.disabled = true; btn.textContent = "Requesting…";
+    api("/api/rfqs/" + encodeURIComponent(id) + "/award-approvals",
+        {method:"POST", body:body})
+      .then(function(r){
+        toast(r && r.approval && r.approval.status === "approved"
+          ? "Already approved — you can award now."
+          : "Second approval requested — pending above. " +
+            "Award binds once the approver confirms.");
+        return rfqDetailView(id);
+      }).catch(function(err){
+        btn.disabled = false;
+        btn.textContent = "Request second approval";
+        if (status) status.textContent = err.message || "Request failed.";
+        toast(err.message, true);
+      });
+  });
+}
+function renderRfqDetail(id, data, approvals, threshold){
   var rfq = data.rfq || {};
   var quotes = data.quotes || [];
   var trade = data.trade || null;
@@ -2983,7 +3254,8 @@ function renderRfqDetail(id, data, approvals){
       'type="button" id="cancelRfq">Cancel request</button> ' +
       '<span class="muted">Cancelling closes quoting and award; ' +
       'submitted quotes expire.</span></div>';
-  if (rfq.is_creator) body += buyerQuotesCard(rfq, quotes);
+  if (rfq.is_creator) body += buyerQuotesCard(rfq, quotes) +
+    approvalRequestCard(rfq, quotes, approvals, threshold);
   else if (session.user) body += dealerQuoteCard(rfq, quotes);
   else body += '<div class="card"><h3 style="margin-top:0">Quotes</h3>' +
     emptyHtml("Private while the RFQ is live. The Market view shows the settled-trade mark, never individual quotes.") + '</div>';
@@ -2996,6 +3268,7 @@ function renderRfqDetail(id, data, approvals){
   setView(body);
   bindDetailEvents(id, rfq, quotes, trade);
   bindApprovalButtons(id);
+  bindApprovalRequest(id);
 }
 function bindDetailEvents(id, rfq, quotes, trade){
   var cancelBtn = document.getElementById("cancelRfq");
@@ -3113,6 +3386,7 @@ function bindDetailEvents(id, rfq, quotes, trade){
         .catch(function(err){ btn.disabled = false; toast(err.message, true); });
     });
   });
+  bindReceiptEvents(trade);
   bindTrustEvents(id, trade);
   var form = document.getElementById("quoteForm");
   if (form) form.addEventListener("submit", function(ev){
@@ -4085,18 +4359,95 @@ function workspaceView(){
         '<button class="btn secondary" type="button" id="wsEval">' +
         'Check cited prices now</button></form></div>' +
         '<div class="card"><h3>Request templates</h3>' +
+        '<p class="muted">Save the request terms you reuse. ' +
+        '"Use template" posts a new request with exactly these ' +
+        'terms; only you can see or delete your templates.</p>' +
         rows(templates, function(t){
+          var pl = t.payload || {};
           return '<p><b>' + esc(t.name) + '</b> <span class="muted">' +
-            esc(t.payload.gpu || "") + ' x' + esc(t.payload.quantity || "") +
-            '</span> <button class="btn secondary small" data-ws-tpl="' +
-            esc(t.id) + '">Use template</button></p>';
-        }, "No templates yet — save one via the API (POST /api/rfq-templates).") +
-        '</div>' +
+            esc(pl.side === "sell" ? "Sell" : "Buy") + ' · ' +
+            esc(pl.gpu || "") + ' x' + esc(pl.quantity || "") +
+            (pl.condition_minimum
+              ? ' · ' + esc(conditionLabel(pl.condition_minimum)) +
+                ' min' : "") +
+            (pl.delivery_city
+              ? ' · ' + esc(pl.delivery_city) +
+                (pl.delivery_state
+                  ? ', ' + esc(pl.delivery_state) : "") : "") +
+            '</span> <button class="btn secondary small" type="button" data-ws-tpl="' +
+            esc(t.id) + '">Use template</button> ' +
+            '<button class="btn secondary small" type="button" ' +
+            'data-ws-tpl-del="' + esc(t.id) + '">Delete</button> ' +
+            '<span hidden data-ws-tpl-confirm="' + esc(t.id) + '">' +
+            '<b>Delete this template?</b> ' +
+            '<button class="btn small" type="button" ' +
+            'data-ws-tpl-del-yes="' + esc(t.id) + '">Yes, delete</button> ' +
+            '<button class="btn secondary small" type="button" ' +
+            'data-ws-tpl-del-no="' + esc(t.id) + '">Keep</button></span></p>';
+        }, "No templates yet — create one below.") +
+        '<form id="wsTplForm" novalidate><div class="formgrid">' +
+        field("Template name (required)",
+          '<input id="ws-tpl-name" type="text" maxlength="80" placeholder="e.g. Austin H100 x4">') +
+        field("Side", '<select id="ws-tpl-side">' +
+          '<option value="buy"' +
+          (session.role === "dealer" ? " disabled" : " selected") +
+          '>Buy — lowest landed cost wins' +
+          (session.role === "dealer" ? " (buyers only)" : "") + '</option>' +
+          '<option value="sell"' +
+          (session.role === "dealer" ? " selected" : "") +
+          '>Sell — highest bid wins</option></select>') +
+        field("GPU", '<select id="ws-tpl-gpu">' + GPUS.map(function(g){
+          return '<option' + (g === "H100" ? " selected" : "") +
+            '>' + g + '</option>'; }).join("") + '</select>') +
+        field("Asset type", '<select id="ws-tpl-asset">' +
+          '<option value="node" selected>node (8-GPU)</option>' +
+          '<option value="bare">bare card</option>' +
+          '<option value="rack">rack</option></select>') +
+        field("Quantity", '<input id="ws-tpl-qty" type="number" min="1" max="1000" step="1" value="4">') +
+        field("Condition minimum", '<select id="ws-tpl-cond">' +
+          '<option value="NEW">New</option>' +
+          '<option value="REFURBISHED">Refurbished</option>' +
+          '<option value="USED" selected>Used</option>' +
+          '<option value="AS_IS">As-is</option></select>') +
+        field("Warranty floor (months)",
+          '<input id="ws-tpl-warranty" type="number" min="0" max="120" step="1" value="12">') +
+        field("Max lead time (days)",
+          '<input id="ws-tpl-lead" type="number" min="1" max="365" step="1" value="45">') +
+        field("Delivery city",
+          '<input id="ws-tpl-city" type="text" placeholder="e.g. Austin">') +
+        field("Delivery state (2 letters)",
+          '<input id="ws-tpl-state" type="text" maxlength="2" placeholder="TX" style="text-transform:uppercase">') +
+        field("Delivery street (private until award)",
+          '<input id="ws-tpl-street" type="text" placeholder="e.g. 1 Example Way">') +
+        field("Delivery country (2 letters, optional)",
+          '<input id="ws-tpl-country" type="text" maxlength="2" placeholder="US" style="text-transform:uppercase">') +
+        field("Delivery region (optional)",
+          '<input id="ws-tpl-region" type="text" placeholder="e.g. Texas">') +
+        field("Catalog SKU (optional)",
+          '<input id="ws-tpl-sku" type="text" placeholder="e.g. h100-sxm5-node-8">') +
+        field("Min RAM per node GB (optional)",
+          '<input id="ws-tpl-ram" type="number" min="1" step="1" placeholder="e.g. 1024">') +
+        field("NIC Gbps (optional)",
+          '<input id="ws-tpl-nic" type="number" min="1" step="1" placeholder="e.g. 400">') +
+        field("Cooling (optional)",
+          '<input id="ws-tpl-cooling" type="text" placeholder="e.g. liquid">') +
+        field("Invited participant ids (comma separated)",
+          '<input id="ws-tpl-invited" type="text" placeholder="e.g. dealer-a, dealer-b">') +
+        '</div><p class="muted">Leave invited ids blank only if ' +
+        'you want every eligible verified participant invited when ' +
+        'the template is used. Delivery city/state/street are ' +
+        'needed before a template can post a request.</p>' +
+        '<button class="btn" type="submit">Save template</button>' +
+        '<p class="muted" id="wsTplStatus" role="alert"></p></form></div>' +
         '<div class="card"><h3>API keys</h3>' +
         '<p class="muted">Only the key prefix is ever shown here; ' +
         'the full secret appears once, at creation. Revoked keys ' +
-        'cannot be used or un-revoked.</p>' + rows(keys, function(k){
+        'cannot be used or un-revoked. Expired keys stop working ' +
+        'automatically.</p>' + rows(keys, function(k){
           var revoked = k.status === "revoked";
+          var expired = !revoked &&
+            (k.display_status === "expired" || k.is_expired ||
+             (k.expires_at && Date.parse(k.expires_at) <= Date.now()));
           return '<p><b>' + esc(k.name) + '</b> <code>' +
             esc(String(k.key_prefix || "").slice(0, 11)) +
             '…</code> ' + esc((k.effective_scopes || []).join("+")) +
@@ -4108,37 +4459,71 @@ function workspaceView(){
                       .replace("T", " ")) + ' UTC</span>'
                   : ' <span class="muted">(revoke date not ' +
                     'provided by the API)</span>')
+              : expired
+              ? '<span class="badge b-bad">Expired</span>'
               : '<span class="badge b-good">Active</span>') +
             (k.created_at
               ? ' <span class="muted">created ' +
                 esc(String(k.created_at).slice(0, 10)) + '</span>'
               : "") +
-            (!revoked && k.status === "active" ?
-              ' <button class="btn secondary small" data-ws-key="' +
+            ' <span class="muted">' + (k.expires_at
+              ? (expired ? "expired " : "expires ") +
+                esc(String(k.expires_at).slice(0, 10))
+              : "no expiry") + '</span>' +
+            (!revoked && !expired && k.status === "active" ?
+              ' <button class="btn secondary small" type="button" data-ws-key="' +
               esc(k.id) + '">Revoke</button>' : '') + '</p>';
         }, "No API keys yet.") +
-        '<form id="wsKeyForm"><div class="formgrid">' +
-        field("Key name", '<input id="ws-keyname" type="text" value="integration">') +
+        '<form id="wsKeyForm" novalidate><div class="formgrid">' +
+        field("Key name", '<input id="ws-keyname" type="text" maxlength="80" value="integration">') +
         field("Scope", '<select id="ws-keyscope"><option value="read">read</option>' +
           '<option value="write">write (includes read)</option></select>') +
+        field("Expires in days (blank = no expiry)",
+          '<input id="ws-keydays" type="number" min="1" max="3650" step="1" placeholder="e.g. 90">') +
         '</div><button class="btn" type="submit">Create API key</button>' +
-        '<p class="muted" id="wsKeySecret"></p></form></div>' +
-        '<div class="card"><h3>Webhooks</h3>' + rows(hooks, function(h){
+        '<p class="muted" id="wsKeySecret" role="alert"></p></form></div>' +
+        '<div class="card"><h3>Webhooks</h3>' +
+        '<p class="muted">Events are POSTed to your HTTPS URL as ' +
+        'signed JSON (header x-blind-rfq-signature). Failed ' +
+        'deliveries retry up to 5 attempts.</p>' +
+        rows(hooks, function(h){
+          var btn = function(act, label){
+            return ' <button class="btn secondary small" ' +
+              'data-ws-hook="' + esc(h.id) + '" data-act="' + act +
+              '">' + label + '</button>'; };
           return '<p><b>' + esc(h.name) + '</b> <span class="muted">' +
             esc(h.url) + '</span> · ' + esc(h.event_types.join(", ")) +
-            ' · ' + esc(h.status) + '</p>';
+            ' · ' + esc(h.status) +
+            (h.status === "active"
+              ? btn("test", "Send test") + btn("disable", "Disable") +
+                btn("revoke", "Revoke")
+              : h.status === "disabled"
+                ? btn("enable", "Enable") + btn("revoke", "Revoke")
+                : "") + '</p>';
         }, "No webhooks yet.") +
         '<form id="wsHookForm"><div class="formgrid">' +
         field("Name", '<input id="ws-hookname" type="text" value="alerts">') +
         field("HTTPS URL", '<input id="ws-hookurl" type="url" placeholder="https://example.com/hook">') +
         '</div><button class="btn" type="submit">Add webhook</button>' +
         '<p class="muted" id="wsHookSecret"></p></form>' +
-        '<h4>Recent signed deliveries (queued, not sent)</h4>' +
+        '<h4>Recent deliveries</h4>' +
         rows(deliveries, function(d){
+          var label = d.status === "sent" ? "Delivered" :
+            d.status === "failed" ? "Failed" : "Pending retry";
           return '<p><span class="badge b-info">' + esc(d.event_type) +
-            '</span> ' + esc(d.status) + ' <code>' +
-            esc(String(d.signature).slice(0, 23)) + '…</code></p>';
-        }, "No deliveries queued.") + '</div>' +
+            '</span> ' + esc(label) +
+            ' <span class="muted">attempt ' + esc(d.attempts) +
+            (d.max_attempts ? "/" + esc(d.max_attempts) : "") +
+            (d.last_status_code
+              ? " · HTTP " + esc(d.last_status_code) : "") +
+            (d.last_error ? " · " + esc(d.last_error) : "") +
+            '</span> <code>' +
+            esc(String(d.signature).slice(0, 23)) + '…</code>' +
+            (d.retryable
+              ? ' <button class="btn secondary small" ' +
+                'data-ws-retry="' + esc(d.id) + '">Retry now</button>'
+              : "") + '</p>';
+        }, "No deliveries yet.") + '</div>' +
         '<div class="card"><h3>Fleet register</h3>' +
         '<p class="muted">' + esc(fleet.summary.label) + ' · total ' +
         fmt(fleet.summary.total_valuation_cents) + ' across ' +
@@ -4190,13 +4575,99 @@ function workspaceView(){
     });
     on("wsKeyForm", "submit", function(e){
       e.preventDefault();
-      api("/api/api-keys", {method:"POST", body:{
-        name: document.getElementById("ws-keyname").value,
-        scopes: [document.getElementById("ws-keyscope").value]
-      }}).then(function(r){
-        document.getElementById("wsKeySecret").textContent =
-          "Copy now (shown once): " + r.secret;
+      var name = document.getElementById("ws-keyname").value.trim();
+      var daysRaw = document.getElementById("ws-keydays").value.trim();
+      var body = {name: name,
+        scopes: [document.getElementById("ws-keyscope").value]};
+      if (!name || name.length > 80){
+        toast("Key name is required (max 80 characters).", true); return; }
+      if (daysRaw !== ""){
+        var days = Number(daysRaw);
+        if (!Number.isInteger(days) || days < 1 || days > 3650){
+          toast("Expiry must be a whole number of days, 1 to 3650, " +
+            "or blank for no expiry.", true); return; }
+        body.expires_at =
+          new Date(Date.now() + days * 86400e3).toISOString();
+      }
+      api("/api/api-keys", {method:"POST", body:body}).then(function(r){
+        var note = "Copy now (shown once): " + r.secret +
+          (r.api_key && r.api_key.expires_at
+            ? " · expires " +
+              String(r.api_key.expires_at).slice(0, 10)
+            : " · no expiry");
+        return load().then(function(){
+          var el = document.getElementById("wsKeySecret");
+          if (el) el.textContent = note;
+        });
       }).catch(function(err){ toast(err.message, true); });
+    });
+    on("wsTplForm", "submit", function(e){
+      e.preventDefault();
+      function val(id){ return document.getElementById(id).value.trim(); }
+      function num(id){ return parseInt(val(id), 10); }
+      var status = document.getElementById("wsTplStatus");
+      function bad(msg){
+        if (status) status.textContent = msg;
+        toast(msg, true);
+      }
+      var name = val("ws-tpl-name");
+      if (!name || name.length > 80)
+        return bad("Template name is required (max 80 characters).");
+      var qty = num("ws-tpl-qty"), warranty = num("ws-tpl-warranty"),
+        lead = num("ws-tpl-lead");
+      if (!(qty >= 1 && qty <= 1000))
+        return bad("Quantity must be 1 to 1000.");
+      if (!(warranty >= 0 && warranty <= 120))
+        return bad("Warranty floor must be 0 to 120 months.");
+      if (!(lead >= 1 && lead <= 365))
+        return bad("Max lead time must be 1 to 365 days.");
+      var state = val("ws-tpl-state").toUpperCase();
+      if (state && !/^[A-Z]{2}$/.test(state))
+        return bad("Delivery state must be the 2-letter code, e.g. TX.");
+      var country = val("ws-tpl-country").toUpperCase();
+      if (country && !/^[A-Z]{2}$/.test(country))
+        return bad("Delivery country must be the 2-letter code, e.g. US.");
+      var payload = {
+        side: document.getElementById("ws-tpl-side").value,
+        gpu: document.getElementById("ws-tpl-gpu").value,
+        asset_type: document.getElementById("ws-tpl-asset").value,
+        quantity: qty,
+        condition_minimum: document.getElementById("ws-tpl-cond").value,
+        warranty_min_months: warranty,
+        max_lead_days: lead
+      };
+      if (session.role === "dealer" && payload.side === "buy")
+        return bad("Dealers cannot save Buy templates — switch " +
+          "the side to Sell.");
+      [["delivery_city", "ws-tpl-city"],
+       ["delivery_street", "ws-tpl-street"],
+       ["delivery_region", "ws-tpl-region"],
+       ["catalog_sku", "ws-tpl-sku"],
+       ["cooling", "ws-tpl-cooling"]].forEach(function(pair){
+        var v = val(pair[1]); if (v) payload[pair[0]] = v; });
+      if (state) payload.delivery_state = state;
+      if (country) payload.delivery_country = country;
+      var ram = val("ws-tpl-ram"), nic = val("ws-tpl-nic");
+      if (ram !== ""){
+        if (!/^\d+$/.test(ram) || Number(ram) < 1)
+          return bad("Min RAM must be a positive whole number of GB.");
+        payload.ram_gb_min = Number(ram);
+      }
+      if (nic !== ""){
+        if (!/^\d+$/.test(nic) || Number(nic) < 1)
+          return bad("NIC speed must be a positive whole number of Gbps.");
+        payload.nic_gbps = Number(nic);
+      }
+      var invited = val("ws-tpl-invited")
+        ? val("ws-tpl-invited").split(",").map(function(x){
+            return x.trim(); }).filter(Boolean) : [];
+      if (invited.length > 50)
+        return bad("Invite at most 50 participant ids.");
+      if (invited.length) payload.invited_dealers = invited;
+      api("/api/rfq-templates", {method:"POST",
+        body:{name: name, payload: payload}})
+        .then(function(){ toast("Template saved."); return load(); })
+        .catch(function(err){ bad(err.message); });
     });
     on("wsHookForm", "submit", function(e){
       e.preventDefault();
@@ -4236,6 +4707,46 @@ function workspaceView(){
         });
       });
     Array.prototype.forEach.call(
+      document.querySelectorAll("[data-ws-hook]"), function(b){
+        b.addEventListener("click", function(){
+          var act = b.getAttribute("data-act");
+          b.disabled = true;
+          api("/api/webhooks/" + b.getAttribute("data-ws-hook") + "/" +
+            act, {method:"POST", body:{}})
+            .then(function(r){
+              if (act === "test" && r.delivery)
+                toast(r.delivery.status === "sent"
+                  ? "Test delivered (HTTP " +
+                    (r.delivery.last_status_code || 200) + ")."
+                  : "Test not delivered yet: " +
+                    (r.delivery.last_error || r.delivery.status) +
+                    " — will retry.", r.delivery.status !== "sent");
+              else toast("Webhook " + act + " done.");
+              return load();
+            })
+            .catch(function(err){ b.disabled = false;
+              toast(err.message, true); });
+        });
+      });
+    Array.prototype.forEach.call(
+      document.querySelectorAll("[data-ws-retry]"), function(b){
+        b.addEventListener("click", function(){
+          b.disabled = true;
+          api("/api/webhooks/deliveries/" +
+            b.getAttribute("data-ws-retry") + "/retry",
+            {method:"POST", body:{}})
+            .then(function(r){
+              toast(r.delivery && r.delivery.status === "sent"
+                ? "Delivered." : "Still not delivered: " +
+                  ((r.delivery && r.delivery.last_error) || "pending"),
+                !(r.delivery && r.delivery.status === "sent"));
+              return load();
+            })
+            .catch(function(err){ b.disabled = false;
+              toast(err.message, true); });
+        });
+      });
+    Array.prototype.forEach.call(
       document.querySelectorAll("[data-ws-tpl]"), function(b){
         b.addEventListener("click", function(){
           api("/api/rfq-templates/" + b.getAttribute("data-ws-tpl") +
@@ -4246,8 +4757,197 @@ function workspaceView(){
             }).catch(function(err){ toast(err.message, true); });
         });
       });
+    /* Inline delete confirm (no browser dialog): Delete reveals
+       Yes/Keep in the row; only Yes calls the API. */
+    function tplConfirm(id, show){
+      var el = document.querySelector(
+        '[data-ws-tpl-confirm="' + id + '"]');
+      if (el) el.hidden = !show;
+    }
+    Array.prototype.forEach.call(
+      document.querySelectorAll("[data-ws-tpl-del]"), function(b){
+        b.addEventListener("click", function(){
+          tplConfirm(b.getAttribute("data-ws-tpl-del"), true);
+        });
+      });
+    Array.prototype.forEach.call(
+      document.querySelectorAll("[data-ws-tpl-del-no]"), function(b){
+        b.addEventListener("click", function(){
+          tplConfirm(b.getAttribute("data-ws-tpl-del-no"), false);
+        });
+      });
+    Array.prototype.forEach.call(
+      document.querySelectorAll("[data-ws-tpl-del-yes]"), function(b){
+        b.addEventListener("click", function(){
+          b.disabled = true;
+          api("/api/rfq-templates/" +
+              encodeURIComponent(b.getAttribute("data-ws-tpl-del-yes")) +
+              "/delete", {method:"POST", body:{}})
+            .then(function(){ toast("Template deleted."); return load(); })
+            .catch(function(err){
+              b.disabled = false; toast(err.message, true); });
+        });
+      });
   }
   return load();
+}
+
+
+/* Settings: your agents. Scopes come from the server grantable
+   list, so binding/settlement-release can never be offered here.
+   The token is shown once; the server keeps only its hash. */
+var AGENT_SCOPE_HELP = {
+  "read": "Read your desk (RFQs, quotes, activity)",
+  "intake:create": "Submit intake (text, file, dealer screenshot)",
+  "intake:confirm": "Confirm intake at/above the review floor only",
+  "rfq:create": "Create RFQs",
+  "quote:create": "Submit quotes",
+  "feedback:create": "Send correction feedback"
+};
+function loadSettingsAgents(pendingToken){
+  var host = document.getElementById("settingsAgents");
+  if (!host) return;
+  api("/api/agents").then(function(d){
+    if (!document.getElementById("settingsAgents")) return;
+    var rows = (d.agents || []).map(function(a){
+      return '<div class="row" style="justify-content:space-between;' +
+        'align-items:flex-start;gap:12px;padding:10px 0;' +
+        'border-bottom:1px solid var(--line)"><div>' +
+        '<b>' + esc(a.name) + '</b> <span class="badge ' +
+        (a.status === "active" ? "b-good" : "b-bad") + '">' +
+        esc(a.status) + '</span><br><span class="muted">UID ' +
+        esc(a.agent_uid) + ' · ' + esc(a.surface) + ' · scopes: ' +
+        esc((a.scopes || []).join(", ")) + '<br>Created ' +
+        esc(String(a.created_at || "").slice(0, 10)) +
+        (a.last_seen_at ? ' · last seen ' +
+          esc(String(a.last_seen_at).slice(0, 10)) : "") +
+        (a.revoked_at ? ' · revoked ' +
+          esc(String(a.revoked_at).slice(0, 10)) : "") +
+        '</span></div>' +
+        (a.status === "active"
+          ? '<span data-revoke-host="' + esc(a.agent_uid) + '">' +
+            '<button class="btn secondary" type="button" ' +
+            'data-agent-revoke="' + esc(a.agent_uid) +
+            '">Revoke</button></span>'
+          : "") + '</div>';
+    }).join("");
+    var scopeBoxes = (d.grantable_scopes || []).map(function(sc){
+      var checked = (sc === "read" || sc === "intake:create")
+        ? " checked" : "";
+      return '<label style="display:block;margin:6px 0">' +
+        '<input type="checkbox" data-agent-scope="' + esc(sc) + '"' +
+        checked + '> <b>' + esc(sc) + '</b> — ' +
+        esc(AGENT_SCOPE_HELP[sc] || sc) + '</label>';
+    }).join("");
+    var surfaces = (d.surfaces || ["api"]).map(function(sf){
+      return '<option value="' + esc(sf) + '"' +
+        (sf === "api" ? " selected" : "") + '>' + esc(sf) +
+        '</option>';
+    }).join("");
+    host.innerHTML =
+      '<div id="agentTokenOnce">' + (pendingToken
+        ? '<div class="card" style="margin:12px 0">' +
+          '<h4>Agent token — shown once</h4>' +
+          '<p class="muted">Copy it now. Only its hash is stored, so ' +
+          'it cannot be shown again. Send it as the ' +
+          '<code>x-agent-token</code> header with ' +
+          '<code>x-agent-uid: ' + esc(pendingToken.agent_uid) +
+          '</code>.</p><p><code>' + esc(pendingToken.token) +
+          '</code></p>' +
+          '<button class="btn secondary" type="button" ' +
+          'id="agentTokenCopy">Copy token</button> ' +
+          '<button class="btn secondary" type="button" ' +
+          'id="agentTokenHide">I saved it — hide</button></div>'
+        : "") + '</div>' +
+      (rows || '<p class="muted">No agents yet. Create one below; ' +
+        'it acts only for your company, with only the scopes you ' +
+        'grant, and every action is hash-chain logged.</p>') +
+      '<form id="agentCreateForm" novalidate style="margin-top:14px">' +
+      '<h4>Create agent</h4><div class="formgrid">' +
+      '<div><label for="agentName">Name</label>' +
+      '<input id="agentName" type="text" maxlength="80" required ' +
+      'placeholder="e.g. Intake bot"></div>' +
+      '<div><label for="agentSurface">Surface</label>' +
+      '<select id="agentSurface">' + surfaces + '</select></div>' +
+      '</div><div style="margin-top:10px">' + scopeBoxes + '</div>' +
+      '<p class="muted">Agents can never bind an award or release ' +
+      'settlement — those scopes do not exist for agents. Below the ' +
+      'confidence review floor an agent escalates to a human (the ' +
+      'owner queue); it cannot confirm.</p>' +
+      '<p id="agentCreateStatus" class="muted" role="alert"></p>' +
+      '<button class="btn" type="submit" id="agentCreateSubmit">' +
+      'Create agent</button></form>';
+    if (pendingToken){
+      var copyBtn = document.getElementById("agentTokenCopy");
+      if (copyBtn) copyBtn.addEventListener("click", function(){
+        if (navigator.clipboard)
+          navigator.clipboard.writeText(pendingToken.token)
+            .then(function(){ toast("Token copied."); });
+      });
+      var hideBtn = document.getElementById("agentTokenHide");
+      if (hideBtn) hideBtn.addEventListener("click", function(){
+        var box = document.getElementById("agentTokenOnce");
+        if (box) box.innerHTML = "";
+      });
+    }
+    host.querySelectorAll("[data-agent-revoke]").forEach(function(b){
+      b.addEventListener("click", function(){
+        var uid = b.getAttribute("data-agent-revoke");
+        var cell = host.querySelector(
+          '[data-revoke-host="' + uid + '"]');
+        if (!cell) return;
+        cell.innerHTML = '<span class="muted">Revoke now? </span>' +
+          '<button class="btn secondary" type="button" ' +
+          'data-revoke-yes="' + esc(uid) + '">Yes, revoke</button> ' +
+          '<button class="btn secondary" type="button" ' +
+          'data-revoke-no="1">Cancel</button>';
+        cell.querySelector("[data-revoke-no]")
+          .addEventListener("click", loadSettingsAgents);
+        cell.querySelector("[data-revoke-yes]")
+          .addEventListener("click", function(ev){
+            ev.target.disabled = true;
+            api("/api/agents/" + encodeURIComponent(uid) + "/revoke",
+              {method: "POST", body: {}}).then(function(){
+                toast("Agent revoked.");
+                loadSettingsAgents();
+              }).catch(function(e){
+                ev.target.disabled = false; toast(e.message, true);
+              });
+          });
+      });
+    });
+    document.getElementById("agentCreateForm")
+      .addEventListener("submit", function(ev){
+        ev.preventDefault();
+        var name = document.getElementById("agentName").value.trim();
+        var scopes = [];
+        host.querySelectorAll("[data-agent-scope]:checked")
+          .forEach(function(el){
+            scopes.push(el.getAttribute("data-agent-scope")); });
+        var status = document.getElementById("agentCreateStatus");
+        if (!name){ status.textContent = "Give the agent a name.";
+          return; }
+        if (!scopes.length){
+          status.textContent = "Grant at least one scope."; return; }
+        var btn = document.getElementById("agentCreateSubmit");
+        btn.disabled = true; status.textContent = "";
+        api("/api/agents", {method: "POST", body: {
+          name: name,
+          surface: document.getElementById("agentSurface").value,
+          scopes: scopes
+        }}).then(function(r){
+          loadSettingsAgents({agent_uid: r.agent.agent_uid,
+            token: r.agent_token});
+          toast("Agent created.");
+        }).catch(function(e){
+          btn.disabled = false; status.textContent = e.message;
+        });
+      });
+  }).catch(function(e){
+    var el = document.getElementById("settingsAgents");
+    if (el) el.innerHTML = '<p class="muted">Agents unavailable: ' +
+      esc(e.message) + '</p>';
+  });
 }
 
 /* Settings */
@@ -4310,6 +5010,12 @@ function settingsView(){
       ? '<p class="muted">Loading price collar, exposure limit and trading status…</p>'
       : '<p class="muted">Log in as Buyer or Dealer to see your price collar, exposure limit and trading status.</p>') + '</div>' +
     '<p><a class="btn secondary" href="#/workspace">Watchlists, alerts, templates, API keys &amp; fleet</a></p></div>' +
+    '<div class="card"><h3>Your agents</h3>' +
+    '<p class="muted">Automated helpers that act for your company ' +
+    'with narrow scopes. Every action is written to the hash-chained ' +
+    'log the owner can verify; low-confidence work escalates to a ' +
+    'human instead of being confirmed by the agent.</p>' +
+    '<div id="settingsAgents"><p class="muted">Loading your agents…</p></div></div>' +
     /* Reset is operator-only and never shown to buyer/dealer/market. */
     '<div class="card"><h3>Data labels</h3>' +
     '<p class="muted"><span class="badge b-real">Real public data</span> published market data with source and date. ' +
@@ -4356,6 +5062,7 @@ function settingsView(){
       status.textContent = e.message;
     });
   });
+  if (session.user) loadSettingsAgents();
   if (session.user) api("/api/risk/me").then(function(r){
     var el = document.getElementById("settingsRisk"); if (!el) return;
     var c = r.config || {}, e = r.exposure || {};
@@ -4849,6 +5556,82 @@ function unknownFieldsHtml(fields){
   return '<h3>Extra fields kept as submitted (not used to create anything)</h3>' +
     '<table class="tbl"><tbody>' + rows + itemRows + '</tbody></table>';
 }
+
+/* "Correct this extraction": participant feedback on the intake
+   result via POST /api/feedback. The correction is PII-redacted
+   server-side before storage and feeds owner calibration; it does
+   NOT edit the extraction — the editable fields above are what
+   Confirm creates. Pure builders/collector for tests. */
+function intakeCorrectionFormHtml(keys){
+  var fieldOptions = (keys || []).map(function(k){
+    var def = INTAKE_FIELD_DEFS[k] || {label:k.replace(/_/g, " ")};
+    return '<option value="' + esc(k) + '">' + esc(def.label) +
+      '</option>';
+  }).join("");
+  return '<form id="intakeCorrectionForm" novalidate>' +
+    '<h3>Correct this extraction</h3>' +
+    '<p class="muted">Tell us what the extractor got wrong. Your ' +
+    'correction is redacted (emails, phone numbers and similar are ' +
+    'removed) before it is stored, and it feeds the calibration ' +
+    'that sets review thresholds. It does not change this intake: ' +
+    'edit the fields above to change what Confirm creates.</p>' +
+    '<div class="formgrid">' +
+    '<div><label for="correctionVerdict">Verdict</label>' +
+    '<select id="correctionVerdict">' +
+    '<option value="corrected" selected>Corrected — a field is wrong</option>' +
+    '<option value="wrong">Wrong — extraction is wrong overall</option>' +
+    '<option value="correct">Correct — extraction is right</option>' +
+    '</select></div>' +
+    '<div><label for="correctionField">Field</label>' +
+    '<select id="correctionField">' + fieldOptions + '</select></div>' +
+    '<div><label for="correctionValue">Correct value</label>' +
+    '<input id="correctionValue" type="text" ' +
+    'placeholder="e.g. 6, or 213000 for a USD price field"></div>' +
+    '</div>' +
+    '<div><label for="correctionNote">Note (optional)</label>' +
+    '<textarea id="correctionNote" rows="2" maxlength="2000" ' +
+    'placeholder="What did the source actually say?"></textarea></div>' +
+    '<p class="muted" id="correctionError" role="alert" hidden></p>' +
+    '<div class="row" style="margin-top:10px">' +
+    '<button class="btn" type="submit" id="submitCorrection">' +
+    'Send correction</button>' +
+    '<button class="btn secondary" type="button" ' +
+    'id="cancelCorrection">Cancel</button></div></form>';
+}
+function collectIntakeCorrection(values, intakeId){
+  var v = values || {};
+  var verdict = String(v.verdict || "");
+  if (["corrected", "wrong", "correct"].indexOf(verdict) === -1)
+    return {error:"Choose a verdict."};
+  var note = String(v.note || "").trim();
+  if (note.length > 2000)
+    return {error:"Note must be up to 2000 characters."};
+  var corrected = {};
+  if (verdict === "corrected"){
+    var field = String(v.field || "");
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(field))
+      return {error:"Choose the field that is wrong."};
+    var raw = String(v.value === undefined || v.value === null
+      ? "" : v.value).trim();
+    if (!raw) return {error:"Enter the correct value."};
+    if (raw.length > 500)
+      return {error:"Correct value must be up to 500 characters."};
+    var def = INTAKE_FIELD_DEFS[field] || {type:"text"};
+    if (def.type === "money"){
+      var dollars = Number(raw.replace(/[$,]/g, ""));
+      if (!isFinite(dollars) || dollars < 0)
+        return {error:"Enter the correct price in USD, e.g. 213000."};
+      corrected[field] = Math.round(dollars * 100);
+    } else if (def.type === "number"){
+      var n = Number(raw);
+      if (!isFinite(n))
+        return {error:"Enter the correct value as a number."};
+      corrected[field] = n;
+    } else corrected[field] = raw;
+  }
+  return {body:{entity_type:"intake", entity_id:intakeId,
+    verdict:verdict, corrected_fields:corrected, note:note}};
+}
 function renderIntakeReview(data){
   var host = document.getElementById("reviewBody");
   if (!host || !data) return;
@@ -4932,7 +5715,9 @@ function renderIntakeReview(data){
     '<div class="row" style="margin-top:14px">' +
     '<button class="btn" type="submit" id="confirmIntake">Confirm — create ' + esc(kind) + '</button>' +
     '<button class="btn secondary" type="button" id="discardIntake">Discard draft</button>' +
-    '</div><p class="muted" id="confirmHint"></p></form></div>';
+    '<button class="btn secondary" type="button" id="correctIntake">Correct this extraction</button>' +
+    '</div><p class="muted" id="confirmHint"></p></form>' +
+    '<div id="intakeCorrectionHost"></div></div>';
   function collect(){
     var out = {};
     Array.prototype.forEach.call(host.querySelectorAll("[data-field]"), function(el){
@@ -4964,11 +5749,52 @@ function renderIntakeReview(data){
     el.addEventListener("change", validate);
   });
   validate();
+
   document.getElementById("discardIntake").addEventListener("click", function(){
     intakeReview = null;
     host.innerHTML = "";
     toast("Draft discarded from review. Nothing was created.");
     loadIntakeHistory();
+  });
+  document.getElementById("correctIntake").addEventListener("click", function(){
+    var correctionHost = document.getElementById("intakeCorrectionHost");
+    if (!correctionHost) return;
+    correctionHost.innerHTML = intakeCorrectionFormHtml(keys);
+    var form = document.getElementById("intakeCorrectionForm");
+    var errEl = document.getElementById("correctionError");
+    document.getElementById("cancelCorrection")
+      .addEventListener("click", function(){
+        correctionHost.innerHTML = "";
+        document.getElementById("correctIntake").focus();
+      });
+    form.addEventListener("submit", function(ev){
+      ev.preventDefault();
+      var collected = collectIntakeCorrection({
+        verdict:document.getElementById("correctionVerdict").value,
+        field:document.getElementById("correctionField").value,
+        value:document.getElementById("correctionValue").value,
+        note:document.getElementById("correctionNote").value
+      }, data.intake_id || data.id);
+      if (collected.error){
+        errEl.textContent = collected.error; errEl.hidden = false;
+        return;
+      }
+      var btn = document.getElementById("submitCorrection");
+      btn.disabled = true; errEl.hidden = true;
+      api("/api/feedback", {method:"POST", body:collected.body})
+        .then(function(){
+          correctionHost.innerHTML =
+            '<p class="muted" role="status">Thanks — correction ' +
+            'recorded (redacted) for calibration. Edit the fields ' +
+            'above if Confirm should create the corrected values.</p>';
+          toast("Correction recorded for calibration.");
+        }).catch(function(err){
+          btn.disabled = false;
+          errEl.textContent = err.message; errEl.hidden = false;
+        });
+    });
+    form.scrollIntoView({behavior:"smooth", block:"start"});
+    document.getElementById("correctionValue").focus();
   });
   document.getElementById("reviewForm").addEventListener("submit", function(ev){
     ev.preventDefault();
@@ -5447,7 +6273,8 @@ function init(){
 if (typeof document !== "undefined" && document.getElementById("view")) init();
 if (typeof module !== "undefined" && module.exports){
   module.exports = {fmt:fmt, fmtCents:fmtCents, markOf:markOf, currentRoute:currentRoute,
-    intakeView:intakeView, renderIntakeReview:renderIntakeReview, detectSourceType:detectSourceType,
+    intakeView:intakeView, renderIntakeReview:renderIntakeReview,
+    intakeCorrectionFormHtml:intakeCorrectionFormHtml, collectIntakeCorrection:collectIntakeCorrection, detectSourceType:detectSourceType,
     countByType:countByType, INTAKE_SAMPLES:INTAKE_SAMPLES,
     REAL_MARKS:REAL_MARKS, LEGAL_NEXT:LEGAL_NEXT, researchView:researchView, RESEARCH_FACTS:RESEARCH_FACTS,
     api:api, isParticipantUser:isParticipantUser, sessionKey:sessionKey, setView:setView, loadingHtml:loadingHtml, countdownText:countdownText, loadMarketStrip:loadMarketStrip,

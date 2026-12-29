@@ -18,15 +18,15 @@
   Two live websites, one database: buyers and dealers trade on the first;
   the company owner controls everything from the second.
   <br>
-  <strong>v1.2.18 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 290 Node tests</strong>
+  <strong>v1.2.19 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 317 Node tests</strong>
 </p>
 
 <p align="center">
-  <img src="docs/screenshot-buyer-dealer.svg" alt="Buyer and dealer site: dropdown login, cited price cards, identity-hidden blind quotes" width="100%">
-  <br><em>Buyer / dealer site — dropdown login (Buyer 1–3, Dealer A–E), cited prices, identity-hidden quotes.</em>
+  <img src="docs/screenshot-buyer-dealer.svg" alt="Illustration (not a screenshot) of the buyer and dealer site: dropdown login, cited price cards, identity-hidden blind quotes" width="100%">
+  <br><em>Illustration, not a screenshot — buyer / dealer site: dropdown login (Buyer 1–3, Dealer A–E), cited prices, identity-hidden quotes.</em>
   <br><br>
-  <img src="docs/screenshot-owner.svg" alt="Owner dashboard: whole-company overview, trading, quotes, cited prices, trust and risk controls" width="100%">
-  <br><em>Owner dashboard — whole-company overview, trust, risk, receipts, ledger and audit.</em>
+  <img src="docs/screenshot-owner.svg" alt="Illustration (not a screenshot) of the owner dashboard: whole-company overview, trading, quotes, cited prices, trust and risk controls" width="100%">
+  <br><em>Illustration, not a screenshot — owner dashboard: whole-company overview, trust, risk, receipts, ledger and audit.</em>
 </p>
 
 ---
@@ -147,8 +147,9 @@ Sample requests are labelled **Sample** and never mixed with real
 data: 26 requests and 88 blind quotes across the three buyers and
 five dealers, priced near the cited observations. The settled mark
 is per lane (GPU + asset type + condition), never averaged across
-lanes, hidden below three settled trades, and Sample trades never
-enter it. Conditions are **NEW / REFURBISHED / USED / AS_IS** in UI
+lanes, and hidden below three settled trades. Sample settled trades
+form their own separate, labelled Sample lanes
+(`sampleSettledMark`) and never enter the real mark. Conditions are **NEW / REFURBISHED / USED / AS_IS** in UI
 and API; legacy grades A/B/C/D are accepted on input and mapped
 (A=NEW, B=REFURBISHED, C=USED, D=AS_IS).
 
@@ -171,12 +172,14 @@ and API; legacy grades A/B/C/D are accepted on input and mapped
   that halts new trading while reads and settlement continue, and
   four-eyes second approval for large awards.
 - **Receipts and the settled mark.** Every settled trade issues an
-  immutable receipt; the published mark is the quantity-weighted
+  immutable receipt shown to both trade parties and the owner (corrections supersede, never edit); the published mark is the quantity-weighted
   median of receipts per lane over 90 days, suppressed below three
-  trades (spread below five), Sample trades excluded.
+  trades (spread below five). Sample receipts publish only in the
+  separate labelled Sample lanes, never in the real mark.
 - **Workspace.** Watchlists and price alerts (invited-only), request
   templates, participant API keys (hash-only, cannot bind), signed
-  webhook outbox, and a fleet register valued from cited medians.
+  webhooks (signed HTTPS POSTs with retries), and a fleet register
+  valued from cited medians.
 - **Session coherence.** Switching accounts is logout-first; in-flight
   requests are aborted/guarded so a previous account's private data can
   never paint under a new banner; identity is revalidated on tab focus
@@ -227,15 +230,15 @@ flowchart TD
     N --> O["Feedback + calibration<br/>versioned policies"]
     O --> F
     P["Participant API keys<br/>hash-only · cannot bind"] --> K
-    K --> Q["Signed webhook outbox"]
+    K --> Q["Signed webhook deliveries"]
 ```
 
 | Layer | What it does | Hard limit |
 |---|---|---|
 | **Intake + guardrails** | Reads Excel, PDF, dealer screenshots/photos (AI vision, image never stored), email and JSON; redacts PII/secrets before storage, flags prompt injection, extracts fields with a confidence score | Drafts only; missing fields are never invented; below 0.95 a human must review |
 | **LLM extraction** | OpenAI `gpt-4o` assists extraction on redacted text and dealer screenshots/photos (vision, image never stored), strict schema, temperature 0; the `OPENAI_API_KEY` secret is set on the production buyer/dealer Worker (verified on owner System: key configured yes), and buyer + owner intake screens state the extraction method used | Deterministic fallback on any LLM error; conflicts flagged, never silently overwritten; removing the secret reverts to deterministic-only |
-| **Agent identity + log** | Per-agent UID, scoped one-time token (hash stored), append-only hash-chained action log | `award:bind` / `settlement:release` are ungrantable; agent award/settlement returns 403 |
-| **Feedback + policies** | Human corrections recorded (redacted), calibration buckets, versioned policies | Threshold changes are recommendations until a human publishes a new policy version |
+| **Agent identity + log** | Per-agent UID, scoped one-time token (hash stored; scopes incl. `feedback:create` and dealer-owned `intake:create` for screenshot intake), append-only hash-chained action log recording every agent-authenticated request (reads and denials included), identifiable credential failures, and agent create/revoke; an operator reset never deletes the registry or log | `award:bind` / `settlement:release` are ungrantable; agent award/settlement returns 403 |
+| **Feedback + policies** | Participant "Correct this extraction" feedback (redacted), owner Agents & feedback section with calibration/drift, HITL queue directed to the owner, and owner policy-version publishing (atomic supersede, audit-logged) | Threshold changes are recommendations until a human publishes a new policy version |
 | **Human binding** | Creator reviews quotes and gives the binding acknowledgement; settlement is human-gated | No agent, API key or file can award, bind or release settlement |
 
 Detail: [`docs/AGENT_IDENTITY.md`](docs/AGENT_IDENTITY.md),
@@ -268,7 +271,7 @@ Owner dashboard ──────┘    sessions · blindness in SQL · ledger 
   `SITE=main`, and `wrangler.owner.jsonc`, `SITE=owner`); the backend
   enforces host separation, and both share one D1 database that
   bootstraps and migrates itself — no manual SQL.
-- Version **v1.2.18**. Source of truth is GitHub `main`:
+- Version **v1.2.19**. Source of truth is GitHub `main`:
   `origin` → `https://github.com/vishalgwu/blind-rfq-award-desk.git`.
   Cloudflare deploys from `main`, so the live sites update only
   when a new version is committed and pushed — never by editing
@@ -298,22 +301,26 @@ This is a working product, not a finished company. Plainly:
   accounts are public **Sample accounts** with documented passwords.
   Production needs private credentials per company, email verification,
   password reset, and/or OIDC/SSO before real prices or money move.
-- Notifications are recorded in a webhook-ready outbox (`GET /api/notifications`)
-  with channel/status/attempts fields; no email or SMS service is connected yet.
+- Notifications are in-app (`GET /api/notifications`); no email or SMS
+  service is connected. Webhooks are really delivered: signed HTTPS
+  POSTs on enqueue, up to 5 attempts with backoff (retries fire on
+  the participant's next event or a manual retry — no cron).
 - Rate limits guard login (per IP and per account), intake/PDF, other
   writes and expensive reads (HTTP 429); they are in-memory per Worker
   isolate, not a distributed quota.
 - CSP still allows `'unsafe-inline'` because each frontend is a single
-  inline HTML file, and the buyer/dealer intake loads pdf.js/Tesseract.js
-  from a CDN at runtime (pinned where possible, CSP-scoped); splitting
-  the frontends or self-hosting those libraries would tighten this.
+  inline HTML file, and the buyer/dealer intake loads pdf.js from a
+  CDN at runtime (pinned, CSP-scoped; Tesseract.js was removed —
+  screenshot/photo reading is server-side AI vision, dealer-only);
+  splitting the frontends or self-hosting pdf.js would tighten this.
 - Payments, shipping, and contracts are modelled in the ledger and
   workflow; no bank, carrier, or e-signature service is connected.
 - Company verification (KYB) is an apply-and-approve flow, not a check
   against a real registry.
 - The AI reader for messy files runs when the `OPENAI_API_KEY`
-  server secret is set (set in production; owner verification
-  pending); without it, or on any LLM error, the built-in
+  server secret is set (set in production; verified on the owner
+  System page: key configured yes); without it, or on any LLM error,
+  the built-in
   deterministic reader handles every file. LLM calls are billed
   per use by OpenAI; the rest of the stack runs on free tiers.
 
@@ -348,8 +355,9 @@ had to be true), **Action** (what was built), and **Result** (proof).
   *Task:* one reference price people can mark against. *Action:*
   settled-trade mark published per lane (GPU + asset type +
   condition), never averaged across lanes, suppressed below three
-  settled trades, Sample trades excluded. *Result:* no mark is shown
-  until real settled evidence exists in that lane.
+  settled trades, with Sample receipts only in separate labelled
+  Sample lanes. *Result:* no real mark is shown until real settled
+  evidence exists in that lane.
 - **Real cited market data.** *Situation:* invented demo prices would
   destroy trust in a pricing product. *Task:* every real price must
   be checkable. *Action:* stored 56 public observations (server
@@ -402,7 +410,7 @@ had to be true), **Action** (what was built), and **Result** (proof).
   hop; queries-per-request is the figure that transfers to production.
 - **Verified and deployed live.** *Situation:* a marketplace selling
   correctness cannot ship untested. *Task:* prove the rules, then
-  put it in front of people at zero cost. *Action:* 290 Node tests
+  put it in front of people at zero cost. *Action:* 317 Node tests
   (backend, auth, owner, security red-team, catalog, receipts,
   quote types, trust, risk controls, workspace), 26 Python
   tests, and 54/54 evals; deployed two Cloudflare Workers sharing

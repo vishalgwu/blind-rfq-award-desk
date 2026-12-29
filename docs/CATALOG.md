@@ -59,7 +59,8 @@ One row per observation, never a blended number:
   published with `n`, total quantity, unit and IQR/range dispersion.
   Below n=3 receipts the value and dispersion are suppressed (n and
   unit still publish), so one trade cannot republish a counterparty
-  price. Sample receipts never enter the real mark.
+  price. Sample receipts publish only in separate labelled Sample
+  lanes (`sampleSettledMark`), never in the real mark.
 - **Disagreement is flagged, never averaged:** cross-source
   disagreement >10% on the same SKU/condition/metric is reported by
   the pipeline; quote prices outside 0.2×–3× the cited median trip

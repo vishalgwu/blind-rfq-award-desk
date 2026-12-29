@@ -54,6 +54,7 @@ import {
   policyRule, thresholdFromPolicies, policyDecisionStmt,
   policyDecisionStmtGated, detectDestination,
   handleListPolicies, handleCreatePolicy, handleActivatePolicy,
+  publishPolicyVersion, POLICY_NAMES,
 } from "./policy.js";
 
 // Risk controls
@@ -695,7 +696,7 @@ const ITEM7_TABLES_SQL = [
   "CREATE INDEX IF NOT EXISTS idx_api_keys_participant\n  ON api_keys(participant_id, status);",
   "CREATE TABLE IF NOT EXISTS webhooks (\n    id               TEXT PRIMARY KEY,\n    participant_id   TEXT NOT NULL REFERENCES participants(id),\n    name             TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 80),\n    url              TEXT NOT NULL CHECK (length(url) BETWEEN 8 AND 500),\n    secret_hash      TEXT NOT NULL,\n    event_types_json TEXT NOT NULL DEFAULT '[]',\n    status           TEXT NOT NULL DEFAULT 'active'\n                     CHECK (status IN ('active','disabled')),\n    created_at       TEXT NOT NULL,\n    updated_at       TEXT NOT NULL,\n    revoked_at       TEXT\n);",
   "CREATE INDEX IF NOT EXISTS idx_webhooks_participant\n  ON webhooks(participant_id, status);",
-  "CREATE TABLE IF NOT EXISTS webhook_deliveries (\n    id              TEXT PRIMARY KEY,\n    webhook_id      TEXT NOT NULL REFERENCES webhooks(id),\n    participant_id  TEXT NOT NULL REFERENCES participants(id),\n    event_type      TEXT NOT NULL,\n    rfq_id          TEXT,\n    payload_json    TEXT NOT NULL DEFAULT '{}',\n    signature       TEXT NOT NULL,\n    status          TEXT NOT NULL DEFAULT 'pending'\n                    CHECK (status IN ('pending','sent','failed')),\n    attempts        INTEGER NOT NULL DEFAULT 0,\n    next_attempt_at TEXT,\n    sent_at         TEXT,\n    last_error      TEXT,\n    created_at      TEXT NOT NULL\n);",
+  "CREATE TABLE IF NOT EXISTS webhook_deliveries (\n    id              TEXT PRIMARY KEY,\n    webhook_id      TEXT NOT NULL REFERENCES webhooks(id),\n    participant_id  TEXT NOT NULL REFERENCES participants(id),\n    event_type      TEXT NOT NULL,\n    rfq_id          TEXT,\n    payload_json    TEXT NOT NULL DEFAULT '{}',\n    signature       TEXT NOT NULL,\n    status          TEXT NOT NULL DEFAULT 'pending'\n                    CHECK (status IN ('pending','sent','failed')),\n    attempts        INTEGER NOT NULL DEFAULT 0,\n    next_attempt_at TEXT,\n    sent_at         TEXT,\n    last_error      TEXT,\n    last_attempt_at TEXT,\n    last_status_code INTEGER,\n    created_at      TEXT NOT NULL\n);",
   "CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_outbox\n  ON webhook_deliveries(status, next_attempt_at, created_at);",
   "CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_participant\n  ON webhook_deliveries(participant_id, created_at);",
   "CREATE TABLE IF NOT EXISTS fleet_assets (\n    id               TEXT PRIMARY KEY,\n    participant_id   TEXT NOT NULL REFERENCES participants(id),\n    serial           TEXT NOT NULL CHECK (length(serial) BETWEEN 1 AND 80),\n    gpu              TEXT NOT NULL CHECK (gpu IN\n                     ('A100','H100','H200','B200','B300','MI300X',\n                      'MI325X','MI355X','GAUDI3')),\n    condition        TEXT NOT NULL CHECK (condition IN\n                     ('new','refurbished','used','as_is')),\n    grade            TEXT NOT NULL CHECK (grade IN ('A','B','C','D')),\n    asset_type       TEXT NOT NULL DEFAULT 'node'\n                     CHECK (asset_type IN ('bare','node','rack')),\n    catalog_sku      TEXT,\n    location_city    TEXT NOT NULL CHECK (length(location_city) <= 100),\n    location_state   TEXT,\n    location_country TEXT NOT NULL DEFAULT 'US'\n                     CHECK (length(location_country) = 2),\n    location_region  TEXT CHECK (location_region IS NULL OR\n                     length(location_region) <= 100),\n    status           TEXT NOT NULL DEFAULT 'in_service'\n                     CHECK (status IN ('in_service','storage','listed',\n                      'maintenance','retired','sold')),\n    created_at       TEXT NOT NULL,\n    updated_at       TEXT NOT NULL,\n    UNIQUE (participant_id, serial)\n);",
@@ -704,7 +705,7 @@ const ITEM7_TABLES_SQL = [
 // Core-schema migration version. Bump whenever ensureCoreSchema gains
 // a step; the marker row in system_secrets lets steady-state cold
 // starts skip the whole migration after one probe query.
-const CORE_SCHEMA_VERSION = "2026-12-29-batch-v13";
+const CORE_SCHEMA_VERSION = "2026-12-29-batch-v14";
 // P2 repairs (2026-12-28 audit), all idempotent and Sample-scoped
 // where they rewrite history: a Sample quote cannot predate its
 // request or expire before it was placed; Sample companies get a
@@ -1199,6 +1200,29 @@ async function ensureCoreSchemaInner(db) {
   await group("ddl-workspace", () => batchSqlFallback([
     ...ITEM7_TABLES_SQL,
   ]));
+  // Part 3 (webhook delivery): additive columns on pre-delivery
+  // databases. Distinct batch name; idempotent — probe first and
+  // ALTER only what is missing, tolerating a concurrent isolate
+  // that added the same column first. Fresh databases already
+  // carry both columns (db/schema.sql / ITEM7_TABLES_SQL).
+  await group("ddl-webhook-delivery-part3", async () => {
+    const cols = (await db.prepare(
+      "SELECT name FROM pragma_table_info('webhook_deliveries')")
+      .all()).results.map((r) => r.name);
+    if (!cols.length) return; // table absent: ddl-workspace retries
+    const wantCols = { last_attempt_at: "TEXT",
+      last_status_code: "INTEGER" };
+    for (const [col, decl] of Object.entries(wantCols)) {
+      if (cols.includes(col)) continue;
+      try {
+        await db.prepare("ALTER TABLE webhook_deliveries ADD COLUMN " +
+          col + " " + decl).run();
+      } catch (err) {
+        if (!/duplicate column|already exists/i
+            .test(String(err && err.message || err))) throw err;
+      }
+    }
+  });
   await group("ddl-auth", () => batchSqlFallback([
     ...AUTH_TABLES_SQL,
   ]));
@@ -1364,39 +1388,54 @@ const SAMPLE = {
 // Agent identity
 // Every automated surface acts under its own agent UID, owned by a
 // verified participant, with narrow scopes. Agents can never bind an
-// award or release settlement. Every agent action is written to the
-// immutable hash-chained agent_actions log. Confidence thresholds:
+// award or release settlement. Every agent-authenticated request
+// (reads included), every identifiable agent credential failure, and
+// agent create/revoke are written to the immutable hash-chained
+// agent_actions log (see the handleApi wrapper). Confidence thresholds:
 // >= CONFIDENCE_AUTO_THRESHOLD (0.95) auto, >= CONFIDENCE_REVIEW_FLOOR
 // (0.90) human review, below floor human review mandatory and agents
 // cannot confirm. See docs/AGENT_IDENTITY.md.
 const AGENT_SURFACES = ["web", "cli", "api", "email", "phone", "mcp"];
 const AGENT_SCOPES = ["read", "intake:create", "intake:confirm",
-  "rfq:create", "quote:create"];
+  "rfq:create", "quote:create", "feedback:create"];
 const AGENT_FORBIDDEN_SCOPES = ["award:bind", "settlement:release"];
 
-async function logAgentAction(db, auth, { action, entity_type = null,
-    entity_id = null, payload = {}, confidence = null,
-    threshold_decision = "auto", outcome = "ok" }) {
-  if (!auth || !auth.agent) return null;
+// Build one hash-chained log insert. prev_hash is read first; the
+// UNIQUE(prev_hash) index makes a concurrent append fail instead of
+// forking the chain, and callers retry with the new head.
+async function agentLogStmt(db, agentUid, ownerId, { action,
+    entity_type = null, entity_id = null, payload = {},
+    confidence = null, threshold_decision = "auto", outcome = "ok" }) {
   const payloadHash = await sha256Hex(canonical(payload));
+  const last = await db.prepare(
+    "SELECT entry_hash FROM agent_actions ORDER BY id DESC LIMIT 1").first();
+  const prevHash = last ? last.entry_hash : "GENESIS";
+  const createdAt = nowIso();
+  const entry = { agent_uid: agentUid, owner_id: ownerId,
+    action, entity_type, entity_id, payload_hash: payloadHash,
+    confidence, threshold_decision, outcome, prev_hash: prevHash,
+    created_at: createdAt };
+  const entryHash = await sha256Hex(prevHash + canonical(entry));
+  const stmt = db.prepare(
+    "INSERT INTO agent_actions (agent_uid, owner_id, action, entity_type, " +
+    "entity_id, payload_hash, confidence, threshold_decision, outcome, " +
+    "prev_hash, entry_hash, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+    .bind(agentUid, ownerId, action, entity_type, entity_id,
+      payloadHash, confidence, threshold_decision, outcome, prevHash,
+      entryHash, createdAt);
+  return { stmt, entryHash };
+}
+// Append a log entry, optionally in the same transaction as the
+// mutation it records (makeStmts), retrying on chain-head races.
+// A failed batch rolls the mutation back too: no unlogged write.
+async function appendAgentLog(db, agentUid, ownerId, fields,
+    makeStmts = null) {
   for (let attempt = 0; attempt < 8; attempt++) {
-    const last = await db.prepare(
-      "SELECT entry_hash FROM agent_actions ORDER BY id DESC LIMIT 1").first();
-    const prevHash = last ? last.entry_hash : "GENESIS";
-    const createdAt = nowIso();
-    const entry = { agent_uid: auth.agent.agent_uid, owner_id: auth.actor,
-      action, entity_type, entity_id, payload_hash: payloadHash,
-      confidence, threshold_decision, outcome, prev_hash: prevHash,
-      created_at: createdAt };
-    const entryHash = await sha256Hex(prevHash + canonical(entry));
+    const { stmt, entryHash } =
+      await agentLogStmt(db, agentUid, ownerId, fields);
     try {
-      await db.prepare(
-        "INSERT INTO agent_actions (agent_uid, owner_id, action, entity_type, " +
-        "entity_id, payload_hash, confidence, threshold_decision, outcome, " +
-        "prev_hash, entry_hash, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
-        .bind(entry.agent_uid, entry.owner_id, action, entity_type, entity_id,
-          payloadHash, confidence, threshold_decision, outcome, prevHash,
-          entryHash, createdAt).run();
+      if (makeStmts) await db.batch([...makeStmts(), stmt]);
+      else await stmt.run();
       return entryHash;
     } catch (e) {
       if (!/unique|constraint/i.test(String(e && e.message || e)) ||
@@ -1404,32 +1443,68 @@ async function logAgentAction(db, auth, { action, entity_type = null,
     }
   }
 }
-async function authenticateAgent(request, db) {
+async function logAgentAction(db, auth, fields) {
+  if (!auth || !auth.agent) return null;
+  const entryHash = await appendAgentLog(db, auth.agent.agent_uid,
+    auth.actor, fields);
+  // The handleApi wrapper logs a generic entry only when no handler
+  // already recorded this request with richer detail.
+  auth._agentLogCount = (auth._agentLogCount || 0) + 1;
+  return entryHash;
+}
+async function authenticateAgent(request, db, ctx = null) {
   const agentUid = request.headers.get("x-agent-uid") || "";
   const token = request.headers.get("x-agent-token") || "";
   if (!agentUid) return null;
-  if (!token)
-    return fail(401, "x-agent-token header required", "unauthorized");
   const row = await db.prepare(
     "SELECT a.*, p.role AS owner_role, p.name AS owner_name, " +
     "p.kyb_status FROM agents a JOIN participants p " +
     "ON p.id = a.owner_participant_id WHERE a.agent_uid = ?")
     .bind(agentUid).first();
+  // Unknown UID: not identifiable (no agent row to attach a log
+  // entry to), so this failure cannot be recorded in the chain.
   if (!row) return fail(401, "unknown agent uid", "unauthorized");
+  // Identifiable credential failures are recorded against the agent
+  // (payload is method+path only, never the presented token).
+  // Best-effort: a log failure never turns a refusal into a grant.
+  const authFail = async (status, message, code, outcome) => {
+    try {
+      await appendAgentLog(db, row.agent_uid, row.owner_participant_id, {
+        action: "agent:auth", entity_type: "route",
+        entity_id: new URL(request.url).pathname,
+        payload: { method: request.method,
+          path: new URL(request.url).pathname, outcome },
+        threshold_decision: "rejected", outcome });
+    } catch (e) {
+      console.error(JSON.stringify({ level: "error",
+        message: "agent auth-failure log failed: " +
+          String(e && e.message || e) }));
+    }
+    return fail(status, message, code);
+  };
+  if (!token)
+    return authFail(401, "x-agent-token header required",
+      "unauthorized", "missing_token");
   const presented = await sha256Hex(token);
   if (!timingSafeEqualHex(presented, row.token_hash))
-    return fail(401, "invalid agent token", "unauthorized");
+    return authFail(401, "invalid agent token", "unauthorized",
+      "invalid_token");
   if (row.status !== "active")
-    return fail(403, "agent is revoked", "agent_revoked");
+    return authFail(403, "agent is revoked", "agent_revoked",
+      "agent_revoked");
   if (row.kyb_status !== "verified")
-    return fail(403, "agent owner is not KYB-verified", "not_verified");
+    return authFail(403, "agent owner is not KYB-verified",
+      "not_verified", "owner_not_verified");
   await db.prepare("UPDATE agents SET last_seen_at = ? WHERE agent_uid = ?")
     .bind(nowIso(), agentUid).run();
-  return { role: row.owner_role, actor: row.owner_participant_id,
+  const auth = { role: row.owner_role, actor: row.owner_participant_id,
     participant: { id: row.owner_participant_id, name: row.owner_name,
       role: row.owner_role, kyb_status: row.kyb_status },
     agent: { agent_uid: row.agent_uid, name: row.name,
-      surface: row.surface, scopes: JSON.parse(row.scopes_json || "[]") } };
+      surface: row.surface, scopes: JSON.parse(row.scopes_json || "[]") },
+    _agentLogCount: 0 };
+  if (ctx) ctx.agentAuth = auth;
+  return auth;
 }
 function agentView(row) {
   return { agent_uid: row.agent_uid,
@@ -1441,8 +1516,9 @@ function agentView(row) {
 async function handleCreateAgent(db, auth, body) {
   if (auth.agent)
     return fail(403, "agents cannot create agents", "forbidden");
-  if (auth.role === "market")
-    return fail(403, "market role cannot create agents", "forbidden");
+  if (!["buyer", "dealer"].includes(auth.role))
+    return fail(403, "only buyer/dealer companies can create agents",
+      "forbidden");
   if (!body || typeof body !== "object")
     return fail(400, "JSON body required", "invalid_body");
   const name = typeof body.name === "string" ? body.name.trim().slice(0, 80) : "";
@@ -1452,7 +1528,8 @@ async function handleCreateAgent(db, auth, body) {
     return fail(422, "surface must be " + AGENT_SURFACES.join("|"),
       "invalid_surface");
   const scopes = body.scopes === undefined
-    ? ["read", "intake:create"] : body.scopes;
+    ? ["read", "intake:create"]
+    : Array.isArray(body.scopes) ? [...new Set(body.scopes)] : body.scopes;
   if (!Array.isArray(scopes) || !scopes.length)
     return fail(422, "scopes must be a non-empty array", "invalid_scopes");
   for (const sc of scopes) {
@@ -1467,11 +1544,20 @@ async function handleCreateAgent(db, auth, body) {
   const token = "agt_" + crypto.randomUUID().replace(/-/g, "") +
     crypto.randomUUID().replace(/-/g, "");
   const when = nowIso();
-  await db.prepare(
+  const tokenHash = await sha256Hex(token);
+  // Registry row + agent:create chain entry + audit row commit
+  // together (or none do): log covers the agent's whole lifecycle,
+  // token stored hash-only.
+  await appendAgentLog(db, agentUid, auth.actor, {
+    action: "agent:create", entity_type: "agent", entity_id: agentUid,
+    payload: { name, surface, scopes }, outcome: "created" },
+  () => [db.prepare(
     "INSERT INTO agents (agent_uid, owner_participant_id, name, surface, " +
     "scopes_json, token_hash, status, created_at) VALUES (?,?,?,?,?,?,?,?)")
     .bind(agentUid, auth.actor, name, surface, JSON.stringify(scopes),
-      await sha256Hex(token), "active", when).run();
+      tokenHash, "active", when),
+  auditStmt(db, "system", "agent", agentUid, auth.actor,
+    "agent_created", { name, surface, scopes }, when)]);
   const row = await db.prepare("SELECT * FROM agents WHERE agent_uid = ?")
     .bind(agentUid).first();
   return json({ agent: agentView(row), agent_token: token,
@@ -1479,12 +1565,19 @@ async function handleCreateAgent(db, auth, body) {
       "cannot be shown again." }, 201);
 }
 async function handleListAgents(db, auth) {
-  if (auth.role === "market")
-    return fail(403, "market role cannot view agents", "forbidden");
+  if (auth.agent)
+    return fail(403, "agents cannot list agents", "forbidden");
+  if (!["buyer", "dealer"].includes(auth.role))
+    return fail(403, "only buyer/dealer companies have agents",
+      "forbidden");
   const rows = (await db.prepare(
-    "SELECT * FROM agents WHERE owner_participant_id = ? ORDER BY created_at")
-    .bind(auth.actor).all()).results;
-  return json({ agents: rows.map(agentView) });
+    "SELECT * FROM agents WHERE owner_participant_id = ? " +
+    "ORDER BY created_at DESC").bind(auth.actor).all()).results;
+  // Grantable lists come from the server so Settings can never offer
+  // a scope the API would reject (award:bind / settlement:release
+  // are never grantable and never listed).
+  return json({ agents: rows.map(agentView),
+    grantable_scopes: AGENT_SCOPES, surfaces: AGENT_SURFACES });
 }
 async function handleRevokeAgent(db, auth, agentUid) {
   if (auth.agent)
@@ -1493,10 +1586,23 @@ async function handleRevokeAgent(db, auth, agentUid) {
     "SELECT * FROM agents WHERE agent_uid = ? AND owner_participant_id = ?")
     .bind(agentUid, auth.actor).first();
   if (!row) return fail(404, "agent not found", "not_found");
-  if (row.status !== "revoked")
-    await db.prepare(
-      "UPDATE agents SET status = 'revoked', revoked_at = ? " +
-      "WHERE agent_uid = ?").bind(nowIso(), agentUid).run();
+  // Revocation + agent:revoke chain entry + gated audit row commit
+  // together; repeat revoke still recorded in chain as attempt,
+  // audit row exactly once.
+  const alreadyRevoked = row.status === "revoked";
+  const when = nowIso();
+  await appendAgentLog(db, agentUid, auth.actor, {
+    action: "agent:revoke", entity_type: "agent", entity_id: agentUid,
+    payload: { already_revoked: alreadyRevoked },
+    outcome: alreadyRevoked ? "already_revoked" : "revoked" },
+  alreadyRevoked ? null : () => [db.prepare(
+    "UPDATE agents SET status = 'revoked', revoked_at = ? " +
+    "WHERE agent_uid = ? AND owner_participant_id = ? " +
+    "AND status = 'active'").bind(when, agentUid, auth.actor),
+  auditStmtGated(db, "system", "agent", agentUid, auth.actor,
+    "agent_revoked", { name: row.name }, when,
+    "EXISTS (SELECT 1 FROM agents WHERE agent_uid = ? " +
+    "AND revoked_at = ?)", [agentUid, when])]);
   const after = await db.prepare("SELECT * FROM agents WHERE agent_uid = ?")
     .bind(agentUid).first();
   return json({ agent: agentView(after) });
@@ -1524,9 +1630,9 @@ async function handleAgentActions(db, auth, agentUid, url) {
     has_more: hasMore,
     next_before: hasMore && page.length ? page[page.length - 1].id : null });
 }
-async function handleAuditVerify(db, auth) {
-  if (auth.role === "market")
-    return fail(403, "market role cannot verify audit", "forbidden");
+// Recompute every hash link. Shared by the participant verdict
+// endpoint and the owner Agents & feedback verify button.
+async function verifyAgentChain(db) {
   const rows = (await db.prepare(
     "SELECT * FROM agent_actions ORDER BY id").all()).results;
   let prev = "GENESIS";
@@ -1539,12 +1645,18 @@ async function handleAuditVerify(db, auth) {
       created_at: r.created_at };
     const expect = await sha256Hex(r.prev_hash + canonical(entry));
     if (r.prev_hash !== prev || expect !== r.entry_hash)
-      return json({ ok: false, broken_at: r.id });
+      return { ok: false, broken_at: r.id, count: rows.length };
     prev = r.entry_hash;
   }
+  return { ok: true, broken_at: null, count: rows.length };
+}
+async function handleAuditVerify(db, auth) {
+  if (auth.role === "market")
+    return fail(403, "market role cannot verify audit", "forbidden");
+  const v = await verifyAgentChain(db);
   // Global entry count/head would reveal other participants' agent
   // activity timing; participants get the verdict only.
-  return json({ ok: true, broken_at: null });
+  return json({ ok: v.ok, broken_at: v.broken_at });
 }
 async function handleReviewQueue(db, auth) {
   if (auth.role === "market")
@@ -2592,11 +2704,11 @@ function journalStmtsGated(db, tradeId, memo, lines, when, gateSql,
         ...gateBinds));
 }
 
-// Notifications outbox: events recorded for recipients to pull via
-// GET /api/notifications, with webhook/email-ready delivery fields
-// (channel/status/attempts/next_attempt_at/sent_at/last_error).
-// No external email/webhook service is connected; a drainer polls
-// status='pending' rows later (see docs/FULLSTACK.md).
+// Notifications: in-app events recipients pull via
+// GET /api/notifications. No email is sent. Webhooks are a
+// separate signed delivery path (webhook_deliveries, delivered by
+// attemptWebhookDelivery below); a notification row itself is
+// never emailed or POSTed anywhere.
 function notifyStmt(db, recipientId, eventType, rfqId, detail, when) {
   if (!when || !(Date.parse(when) > Date.parse("2020-01-01")))
     when = nowIso();
@@ -2621,9 +2733,10 @@ const NOTIFICATION_LABELS = {
   watchlist_alert: "Watchlist alert",
   price_alert: "Price alert",
 };
-// Honest in-app semantics: channel is in_app, nothing was emailed or
-// webhooked, attempts stay 0. display_status is read/unread; UIs must
-// not render the stored outbox status ('sent') as external delivery.
+// Honest in-app semantics: channel is in_app, no email was sent,
+// attempts stay 0 (a configured webhook delivers separately and
+// reports its own status). display_status is read/unread; UIs must
+// not render the stored status ('sent') as external delivery.
 function notificationDisplay(r, detail = {}) {
   const unread = !r.read_at;
   const label = NOTIFICATION_LABELS[r.event_type] ||
@@ -2647,7 +2760,7 @@ function notificationDisplay(r, detail = {}) {
     display_status: unread ? "unread" : "read",
     display_label: unread ? "Unread" : "Read",
     is_unread: unread,
-    delivery_label: "In-app only — no email or webhook was sent" };
+    delivery_label: "In-app only — no email was sent" };
 }
 async function handleNotifications(db, auth, url) {
   if (auth.role === "market" || !auth.actor)
@@ -2709,7 +2822,8 @@ async function handleNotifications(db, auth, url) {
 
 // Watchlists/templates/keys/fleet
 // Participant workspace: watchlists with in-app alerts, reusable RFQ
-// templates, scoped API keys, signed webhook outbox, fleet register.
+// templates, scoped API keys, signed webhooks (really
+// POSTed, with retries), fleet register.
 // Privacy invariants kept: an RFQ alert only reaches INVITED bidders
 // (an uninvited watchlist learns nothing, not even that an RFQ
 // exists); a quote-price alert only reaches the RFQ creator, who is
@@ -2722,6 +2836,15 @@ const ALL_GPUS = [...new Set([...GPU_CATALOG,
   ...Object.values(CATALOG_SKUS).map(([, g]) => g)])];
 const WEBHOOK_EVENTS = ["rfq_published", "quote_deadline", "award",
   "watchlist_alert", "price_alert"];
+// Real delivery (part 3): each enqueued row is POSTed immediately
+// after enqueue; failures stay 'pending' with exponential backoff
+// and are retried on the participant's next enqueue (sweep) or via
+// POST /api/webhooks/deliveries/:id/retry. There is no cron
+// scheduler on the free tier, so a retry only fires on one of
+// those two triggers. Cap: 5 attempts, then terminal 'failed'.
+const WEBHOOK_MAX_ATTEMPTS = 5;
+const WEBHOOK_TIMEOUT_MS = 5000;
+const WEBHOOK_SIGNATURE_HEADER = "x-blind-rfq-signature";
 const API_KEY_SCOPES = ["read", "write"];
 const FLEET_STATUSES = ["in_service", "storage", "listed",
   "maintenance", "retired", "sold"];
@@ -2805,6 +2928,147 @@ async function citedLaneMedian(db, gpu, condition, assetType) {
 // Signing key derivation: only SHA-256(secret) is stored, and that
 // hash is the HMAC key. A receiver holding the secret recomputes
 // SHA-256(secret), then verifies HMAC over the canonical payload.
+// The POST body IS the canonical JSON, so the receiver can verify
+// the signature header over the raw request body directly.
+function webhookBackoffMs(attemptsDone) {
+  // 30s, 60s, 120s, 240s after attempts 1-4 (cap reached at 5).
+  return Math.min(3600_000, 30_000 * 2 ** Math.max(0, attemptsDone - 1));
+}
+function webhookUrlBlocked(urlText) {
+  let url;
+  try { url = new URL(urlText); } catch { return "invalid_url"; }
+  if (url.protocol !== "https:") return "url_must_be_https";
+  if (url.username || url.password) return "url_embeds_credentials";
+  if (isNonPublicWebhookHost(url.hostname)) return "non_public_host";
+  return null;
+}
+// One delivery attempt. NEVER throws: every failure (network,
+// timeout, non-2xx, blocked URL, DB hiccup while recording) is
+// recorded on the row and returned, so trade flow that enqueued
+// the delivery can never be broken by a receiver. The attempt is
+// claimed with a conditional UPDATE before fetching, so two
+// concurrent sweeps/retries cannot double-POST the same attempt.
+// Response bodies are never stored — only the status code and a
+// truncated error string. Redirects are not followed (a 3xx is a
+// failed attempt), so a public URL cannot bounce the POST to a
+// private address.
+async function attemptWebhookDelivery(db, deliveryId) {
+  try {
+    const row = await db.prepare(
+      "SELECT d.*, h.url AS hook_url, h.status AS hook_status, " +
+      "h.revoked_at AS hook_revoked_at FROM webhook_deliveries d " +
+      "JOIN webhooks h ON h.id = d.webhook_id WHERE d.id = ?")
+      .bind(deliveryId).first();
+    if (!row || row.status !== "pending") return row || null;
+    if (row.hook_status !== "active" || row.hook_revoked_at)
+      return row; // disabled/revoked: stays pending, no attempt spent
+    if (row.attempts >= WEBHOOK_MAX_ATTEMPTS) {
+      await db.prepare(
+        "UPDATE webhook_deliveries SET status = 'failed', " +
+        "next_attempt_at = NULL, last_error = COALESCE(last_error, " +
+        "'attempt_cap_reached') WHERE id = ? AND status = 'pending'")
+        .bind(deliveryId).run();
+      return { ...row, status: "failed" };
+    }
+    const attemptAt = nowIso();
+    // Compare-and-swap on the attempts value read above: a
+    // concurrent attempt that claimed first makes this match 0.
+    const claim = await db.prepare(
+      "UPDATE webhook_deliveries SET attempts = attempts + 1, " +
+      "last_attempt_at = ? WHERE id = ? AND status = 'pending' " +
+      "AND attempts = ?")
+      .bind(attemptAt, deliveryId, row.attempts).run();
+    if (!claim.meta || claim.meta.changes !== 1) return row;
+    const attempts = row.attempts + 1;
+    let statusCode = null, error = null, terminal = false;
+    const blocked = webhookUrlBlocked(row.hook_url);
+    if (blocked) {
+      // URL is immutable (no update endpoint), so retrying a
+      // blocked URL can never succeed: fail terminally, no fetch.
+      error = "blocked_url:" + blocked;
+      terminal = true;
+    } else {
+      const payload = parseJsonSafe(row.payload_json, {});
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(),
+        WEBHOOK_TIMEOUT_MS);
+      try {
+        const res = await fetch(row.hook_url, {
+          method: "POST", redirect: "manual",
+          signal: controller.signal,
+          headers: { "content-type": "application/json",
+            [WEBHOOK_SIGNATURE_HEADER]: row.signature,
+            "x-blind-rfq-event": row.event_type,
+            "x-blind-rfq-delivery": row.id,
+            "user-agent": "BlindRFQ-Webhooks/1.0" },
+          body: canonical(payload) });
+        statusCode = res.status;
+        try { await res.body?.cancel(); } catch { /* unread body */ }
+        if (statusCode < 200 || statusCode >= 300)
+          error = "http_" + statusCode;
+      } catch (err) {
+        error = controller.signal.aborted
+          ? "timeout_after_" + WEBHOOK_TIMEOUT_MS + "ms"
+          : String(err && err.message || err).slice(0, 200);
+      } finally { clearTimeout(timer); }
+    }
+    const delivered = !error;
+    const failed = !delivered &&
+      (terminal || attempts >= WEBHOOK_MAX_ATTEMPTS);
+    const nextAttemptAt = delivered || failed ? null
+      : new Date(Date.now() + webhookBackoffMs(attempts)).toISOString();
+    await db.prepare(
+      "UPDATE webhook_deliveries SET status = ?, sent_at = ?, " +
+      "next_attempt_at = ?, last_error = ?, last_status_code = ? " +
+      "WHERE id = ? AND status = 'pending'")
+      .bind(delivered ? "sent" : failed ? "failed" : "pending",
+        delivered ? nowIso() : null, nextAttemptAt,
+        delivered ? null : error, statusCode, deliveryId).run();
+    // Audit the attempt (no URL, no payload: paths can carry
+    // secrets). rfq_id stays 'system' so webhook activity never
+    // appears in an RFQ's audit tape to other parties.
+    try {
+      await auditStmt(db, "system", "webhook_delivery", deliveryId,
+        row.participant_id,
+        delivered ? "webhook_delivery_sent"
+          : failed ? "webhook_delivery_failed"
+          : "webhook_delivery_retry_scheduled",
+        { webhook_id: row.webhook_id, event_type: row.event_type,
+          attempt: attempts, status_code: statusCode,
+          error: delivered ? null : error }, nowIso()).run();
+    } catch { /* audit is best-effort; delivery result stands */ }
+    return { ...row, attempts, last_attempt_at: attemptAt,
+      status: delivered ? "sent" : failed ? "failed" : "pending",
+      last_error: delivered ? null : error,
+      last_status_code: statusCode, next_attempt_at: nextAttemptAt,
+      sent_at: delivered ? nowIso() : null };
+  } catch (err) {
+    console.error(JSON.stringify({ level: "error",
+      message: "webhook delivery attempt failed to record: " +
+        String(err && err.message || err) }));
+    return null;
+  }
+}
+// Retry sweep: due 'pending' rows for one participant (active
+// hooks only), bounded so one enqueue cannot fan out unboundedly.
+async function sweepDueWebhookDeliveries(db, participantId,
+    excludeIds = []) {
+  try {
+    const rows = (await db.prepare(
+      "SELECT d.id FROM webhook_deliveries d " +
+      "JOIN webhooks h ON h.id = d.webhook_id " +
+      "WHERE d.participant_id = ? AND d.status = 'pending' " +
+      "AND d.attempts < ? AND d.next_attempt_at IS NOT NULL " +
+      "AND d.next_attempt_at <= ? AND h.status = 'active' " +
+      "AND h.revoked_at IS NULL ORDER BY d.next_attempt_at, d.id " +
+      "LIMIT 5")
+      .bind(participantId, WEBHOOK_MAX_ATTEMPTS, nowIso()).all())
+      .results.filter((r) => !excludeIds.includes(r.id));
+    await Promise.allSettled(rows.map((r) =>
+      attemptWebhookDelivery(db, r.id)));
+    return rows.length;
+  } catch { return 0; }
+}
 async function enqueueWebhooks(db, participantId, eventType, rfqId,
     detail, when) {
   const hooks = (await db.prepare(
@@ -2812,6 +3076,7 @@ async function enqueueWebhooks(db, participantId, eventType, rfqId,
     "AND status = 'active'").bind(participantId).all()).results
     .filter((h) => parseJsonSafe(h.event_types_json, [])
       .includes(eventType));
+  const deliveryIds = [];
   for (const hook of hooks) {
     const deliveryId = uid("whd");
     const payload = { id: deliveryId, event: eventType,
@@ -2825,7 +3090,17 @@ async function enqueueWebhooks(db, participantId, eventType, rfqId,
       "status, attempts, created_at) VALUES (?,?,?,?,?,?,?,'pending',0,?)")
       .bind(deliveryId, hook.id, participantId, eventType,
         rfqId || null, JSON.stringify(payload), signature, when).run();
+    deliveryIds.push(deliveryId);
   }
+  // Deliver immediately after enqueue, in parallel, fully caught:
+  // a slow/dead receiver (5s timeout each) never fails the trade
+  // flow that produced the event. Then sweep this participant's
+  // due retries — the only automatic retry trigger (no cron).
+  try {
+    await Promise.allSettled(deliveryIds.map((id) =>
+      attemptWebhookDelivery(db, id)));
+    await sweepDueWebhookDeliveries(db, participantId, deliveryIds);
+  } catch { /* attempt/sweep already catch; belt and braces */ }
   return hooks.length;
 }
 async function alertNotify(db, recipientId, eventType, rfqId, detail,
@@ -3277,10 +3552,11 @@ function webhookView(h) {
     created_at: h.created_at,
     updated_at: h.updated_at, revoked_at: h.revoked_at };
 }
-// SSRF guard for webhook URLs. Deliveries are queued in the outbox
-// today (nothing fetches the URL yet); this validation is the gate
-// a future drainer inherits, and it must re-validate the RESOLVED
-// address at send time (DNS rebinding cannot be checked here).
+// SSRF guard for webhook URLs, checked at creation AND re-checked
+// at send time in attemptWebhookDelivery (redirects are not
+// followed). Residual risk: a public hostname whose DNS resolves
+// to a private address (rebinding) cannot be checked from a
+// Worker fetch; the platform fetch is the last line there.
 // https only — no localhost exception — and no private, loopback,
 // link-local, CGNAT, documentation, multicast or reserved IP
 // literals (v4, v6, and v4-mapped v6), no *.localhost/*.local/
@@ -3367,13 +3643,18 @@ async function handleCreateWebhook(db, auth, body) {
     .bind(id, auth.actor, name, url.toString(),
       await sha256Hex(secret),
       JSON.stringify([...new Set(events)]), when, when).run();
+  await auditStmt(db, "system", "webhook", id, auth.actor,
+    "webhook_created",
+    { event_types: [...new Set(events)] }, when).run();
   return json({ webhook: webhookView(
       await getOwnRow(db, "webhooks", id, auth.actor)),
     secret,
     note: "Store this secret now; only its SHA-256 hash is kept. " +
-      "Deliveries are queued in the outbox (no external send yet) " +
-      "with signature sha256=HMAC-SHA256(key=SHA-256(secret), " +
-      "canonical JSON payload)." }, 201);
+      "Each event is POSTed to your URL as canonical JSON with " +
+      "header " + WEBHOOK_SIGNATURE_HEADER + ": sha256=" +
+      "HMAC-SHA256(key=SHA-256(secret) bytes, raw body). " +
+      "Failed deliveries retry up to " + WEBHOOK_MAX_ATTEMPTS +
+      " attempts." }, 201);
 }
 async function handleListWebhooks(db, auth) {
   const bad = requireParticipant(auth); if (bad) return bad;
@@ -3383,6 +3664,24 @@ async function handleListWebhooks(db, auth) {
   return json({ webhooks: rows.map(webhookView),
     counts: statusCounts(rows, ["active", "disabled"]) });
 }
+function webhookDeliveryView(r, actor) {
+  return { id: r.id, webhook_id: r.webhook_id,
+    event_type: r.event_type, rfq_id: r.rfq_id,
+    payload: (() => { const raw = parseJsonSafe(r.payload_json, {});
+      const clean = scrubQuoteIdsDetail(
+        scrubIdentityDetail(raw, new Set([actor])), r.rfq_id);
+      if (raw && raw.id) clean.id = raw.id;
+      return clean; })(),
+    signature: r.signature, status: r.status, attempts: r.attempts,
+    max_attempts: WEBHOOK_MAX_ATTEMPTS,
+    retryable: r.status === "pending" &&
+      r.attempts < WEBHOOK_MAX_ATTEMPTS,
+    next_attempt_at: r.next_attempt_at || null,
+    sent_at: r.sent_at || null, last_error: r.last_error || null,
+    last_attempt_at: r.last_attempt_at || null,
+    last_status_code: r.last_status_code ?? null,
+    created_at: r.created_at };
+}
 async function handleWebhookAction(db, auth, id, action) {
   const bad = requireParticipant(auth); if (bad) return bad;
   const row = await getOwnRow(db, "webhooks", id, auth.actor);
@@ -3390,15 +3689,20 @@ async function handleWebhookAction(db, auth, id, action) {
   if (action === "disable" || action === "revoke") {
     // Disable is reversible; revoke is terminal (revoked_at set,
     // secret hash cleared) so a leaked secret can never be revived
-    // by enable. Schema status stays active|disabled.
+    // by enable. Schema status stays active|disabled. Pending
+    // deliveries of a disabled/revoked hook are never attempted.
+    const when = nowIso();
     if (action === "revoke")
       await db.prepare("UPDATE webhooks SET status = 'disabled', " +
         "revoked_at = ?, secret_hash = '', updated_at = ? WHERE id = ?")
-        .bind(nowIso(), nowIso(), id).run();
+        .bind(when, when, id).run();
     else
       await db.prepare("UPDATE webhooks SET status = 'disabled', " +
         "updated_at = ? WHERE id = ? AND revoked_at IS NULL")
-        .bind(nowIso(), id).run();
+        .bind(when, id).run();
+    await auditStmt(db, "system", "webhook", id, auth.actor,
+      action === "revoke" ? "webhook_revoked" : "webhook_disabled",
+      {}, when).run();
     return json({ webhook: webhookView(
       await getOwnRow(db, "webhooks", id, auth.actor)) });
   }
@@ -3406,23 +3710,28 @@ async function handleWebhookAction(db, auth, id, action) {
     if (row.revoked_at)
       return fail(409, "webhook was revoked and cannot be re-enabled; " +
         "create a new webhook for a fresh secret", "webhook_revoked");
+    const when = nowIso();
     const upd = await db.prepare("UPDATE webhooks SET status = 'active', " +
       "updated_at = ? WHERE id = ? AND revoked_at IS NULL")
-      .bind(nowIso(), id).run();
+      .bind(when, id).run();
     if (!upd.meta || upd.meta.changes !== 1)
       return fail(409, "webhook was revoked and cannot be re-enabled",
         "webhook_revoked");
+    await auditStmt(db, "system", "webhook", id, auth.actor,
+      "webhook_enabled", {}, when).run();
     return json({ webhook: webhookView(
       await getOwnRow(db, "webhooks", id, auth.actor)) });
   }
-  // test: queue one signed delivery in the outbox; nothing is sent.
-  if (row.status !== "active")
+  // test: enqueue one signed delivery and POST it immediately; the
+  // response reports the real outcome (sent / pending-retry /
+  // failed), never a queued-only claim.
+  if (row.status !== "active" || row.revoked_at)
     return fail(409, "webhook is disabled", "webhook_disabled");
   const when = nowIso();
   const deliveryId = uid("whd");
   const payload = { id: deliveryId, event: "webhook_test",
     created_at: when, participant_id: auth.actor, rfq_id: null,
-    data: { message: "test delivery; queued only, not sent" } };
+    data: { message: "test delivery" } };
   const signature = "sha256=" +
     await hmacHex(row.secret_hash, canonical(payload));
   await db.prepare(
@@ -3431,11 +3740,42 @@ async function handleWebhookAction(db, auth, id, action) {
     "created_at) VALUES (?,?,?,'webhook_test',NULL,?,?,'pending',0,?)")
     .bind(deliveryId, id, auth.actor, JSON.stringify(payload),
       signature, when).run();
-  return json({ delivery: { id: deliveryId, webhook_id: id,
-    event_type: "webhook_test", payload, signature,
-    status: "pending", attempts: 0, created_at: when,
-    note: "Queued in outbox only; no external send is connected." } },
+  await auditStmt(db, "system", "webhook", id, auth.actor,
+    "webhook_test_sent", { delivery_id: deliveryId }, when).run();
+  await attemptWebhookDelivery(db, deliveryId);
+  const saved = await db.prepare(
+    "SELECT * FROM webhook_deliveries WHERE id = ?")
+    .bind(deliveryId).first();
+  return json({ delivery: webhookDeliveryView(saved, auth.actor) },
     201);
+}
+// Manual retry: force one attempt now, ignoring next_attempt_at
+// backoff. Own deliveries only (404 otherwise); terminal rows and
+// disabled/revoked hooks are 409, never silently re-sent.
+async function handleRetryWebhookDelivery(db, auth, deliveryId) {
+  const bad = requireParticipant(auth); if (bad) return bad;
+  const row = await db.prepare(
+    "SELECT d.*, h.status AS hook_status, " +
+    "h.revoked_at AS hook_revoked_at FROM webhook_deliveries d " +
+    "JOIN webhooks h ON h.id = d.webhook_id " +
+    "WHERE d.id = ? AND d.participant_id = ?")
+    .bind(deliveryId, auth.actor).first();
+  if (!row) return fail(404, "delivery not found", "not_found");
+  if (row.status !== "pending" ||
+      row.attempts >= WEBHOOK_MAX_ATTEMPTS)
+    return fail(409, "delivery is " + row.status +
+      " and cannot be retried", "delivery_not_retryable");
+  if (row.hook_status !== "active" || row.hook_revoked_at)
+    return fail(409, "webhook is disabled", "webhook_disabled");
+  await auditStmt(db, "system", "webhook_delivery", deliveryId,
+    auth.actor, "webhook_delivery_retry_requested",
+    { webhook_id: row.webhook_id, attempt: row.attempts + 1 },
+    nowIso()).run();
+  await attemptWebhookDelivery(db, deliveryId);
+  const saved = await db.prepare(
+    "SELECT * FROM webhook_deliveries WHERE id = ?")
+    .bind(deliveryId).first();
+  return json({ delivery: webhookDeliveryView(saved, auth.actor) });
 }
 async function handleListWebhookDeliveries(db, auth, url) {
   const bad = requireParticipant(auth); if (bad) return bad;
@@ -3452,17 +3792,8 @@ async function handleListWebhookDeliveries(db, auth, url) {
   return json({ ...pageMeta(offset, limit,
       Math.min(rows.length, limit),
       hasMore ? offset + limit + 1 : offset + rows.length),
-    deliveries: rows.slice(0, limit).map((r) => ({
-    id: r.id, webhook_id: r.webhook_id, event_type: r.event_type,
-    rfq_id: r.rfq_id,
-    payload: (() => { const raw = parseJsonSafe(r.payload_json, {});
-      const clean = scrubQuoteIdsDetail(
-        scrubIdentityDetail(raw, new Set([auth.actor])), r.rfq_id);
-      if (raw && raw.id) clean.id = raw.id;
-      return clean; })(),
-    signature: r.signature, status: r.status, attempts: r.attempts,
-    next_attempt_at: r.next_attempt_at, sent_at: r.sent_at,
-    last_error: r.last_error, created_at: r.created_at })) });
+    deliveries: rows.slice(0, limit).map((r) =>
+      webhookDeliveryView(r, auth.actor)) });
 }
 
 async function fleetView(db, a) {
@@ -4793,6 +5124,24 @@ async function handleAward(db, env, auth, rfqId, body, idemKey, bodyText) {
       { outcome: "awarded", result: "lost",
         ...rankFields(l.dealer_id) }, when)),
   ]);
+  // Award webhooks carry the same rank-only detail as the in-app
+  // notices. Fully caught: the award is committed and a receiver
+  // failure must never turn it into an error response.
+  try {
+    await enqueueWebhooks(db, quote.dealer_id, "award", rfqId,
+      { outcome: "won", trade_id: tradeId,
+        ...rankFields(quote.dealer_id) }, when);
+    await enqueueWebhooks(db, rfq.buyer_id, "award", rfqId,
+      { outcome: "awarded", trade_id: tradeId }, when);
+    for (const l of losers)
+      await enqueueWebhooks(db, l.dealer_id, "award", rfqId,
+        { outcome: "awarded", result: "lost",
+          ...rankFields(l.dealer_id) }, when);
+  } catch (err) {
+    console.error(JSON.stringify({ level: "error",
+      message: "award webhook enqueue failed (award stands): " +
+        String(err && err.message || err) }));
+  }
   return json(payload, 200);
 }
 
@@ -5227,6 +5576,11 @@ async function handleExtendDeadline(db, auth, rfqId, body) {
   if (invited.length) await db.batch(invited.map((id) =>
     notifyStmt(db, id, "quote_deadline", rfqId,
       { side: rfq.side || "buy", gpu: rfq.gpu, due_at: next }, when)));
+  try {
+    for (const id of invited)
+      await enqueueWebhooks(db, id, "quote_deadline", rfqId,
+        { side: rfq.side || "buy", gpu: rfq.gpu, due_at: next }, when);
+  } catch { /* extension stands; delivery failures are recorded */ }
   const saved = await getRfq(db, rfqId);
   return json({ rfq: rfqView(saved, auth) });
 }
@@ -6342,14 +6696,51 @@ async function handleTradeConfirmation(db, auth, tradeId) {
       insurance: tradeView(trade).insurance,
       created_at: trade.created_at, settled_at: trade.settled_at,
       audit_refs: auditRows,
-      receipt: receiptView(receipt),
+      receipt: receipt ? { ...receiptView(receipt),
+        is_current: true, chain_status: "current",
+        superseded_by_receipt_id: null } : null,
       sample: !!(rfq && rfq.is_sample),
       note: "Trade confirmation record (stub document, not a legal contract).",
     },
   });
 }
 
+// Receipt chain payload shared by the party and owner views. The
+// immutable receipt rows are never edited; chain_status/is_current
+// are derived labels (head = current, every ancestor = superseded
+// by its successor) so UIs cannot mislabel a corrected original as
+// live. Fee/settled state ride alongside from the trade row — they
+// are not part of the hashed receipt payload.
+async function receiptChainPayload(db, trade) {
+  const rows = (await db.prepare(
+    "SELECT * FROM receipts WHERE trade_id = ? ORDER BY issued_at, id")
+    .bind(trade.id).all()).results;
+  const supersededBy = new Map(rows
+    .filter((r) => r.supersedes_receipt_id)
+    .map((r) => [r.supersedes_receipt_id, r.id]));
+  const chain = rows.map((r) => ({ ...receiptView(r),
+    is_current: !supersededBy.has(r.id),
+    chain_status: supersededBy.has(r.id) ? "superseded" : "current",
+    superseded_by_receipt_id: supersededBy.get(r.id) || null }));
+  return {
+    receipt: chain.find((r) => r.is_current) || null,
+    chain,
+    trade: {
+      trade_id: trade.id, rfq_id: trade.rfq_id,
+      status: trade.status, settled: trade.status === "settled",
+      created_at: trade.created_at, settled_at: trade.settled_at,
+      confirmation_id: "conf-" + trade.id,
+      platform_fee: { bps: trade.platform_fee_bps ?? 0,
+        fee_cents: trade.platform_fee_cents ?? 0,
+        charged_to: trade.buyer_id },
+    },
+  };
+}
+
 // Party-only receipt chain for one trade (head + superseded history).
+// Market gets 403; a non-party participant (incl. a losing dealer)
+// gets the same 404 as a nonexistent trade, so receipt existence,
+// winner and price never leak through enumeration.
 async function handleGetReceipt(db, auth, tradeId) {
   if (auth.role === "market")
     return fail(403, "market role cannot view receipts", "forbidden");
@@ -6358,14 +6749,17 @@ async function handleGetReceipt(db, auth, tradeId) {
   if (!trade) return fail(404, "trade not found", "not_found");
   if (auth.actor !== trade.buyer_id && auth.actor !== trade.dealer_id)
     return fail(404, "trade not found", "not_found");
-  const rows = (await db.prepare(
-    "SELECT * FROM receipts WHERE trade_id = ? ORDER BY issued_at, id")
-    .bind(tradeId).all()).results;
-  const superseded = new Set(
-    rows.map((r) => r.supersedes_receipt_id).filter(Boolean));
-  const head = rows.find((r) => !superseded.has(r.id)) || null;
-  return json({ receipt: receiptView(head),
-    chain: rows.map(receiptView) });
+  return json(await receiptChainPayload(db, trade));
+}
+
+// Owner view of one trade's receipt chain. Reachable only through
+// handleOwnerApi (requireOwner: owner session, header actors never
+// qualify); participants use the party endpoint above.
+async function handleOwnerTradeReceipt(db, tradeId) {
+  const trade = await db.prepare(
+    TRADE_SELECT + " WHERE t.id = ?").bind(tradeId).first();
+  if (!trade) return fail(404, "trade not found", "not_found");
+  return json(await receiptChainPayload(db, trade));
 }
 
 // Correction stub (operator-only, x-admin-token): appends a correction
@@ -6437,8 +6831,10 @@ async function handleReset(db) {
       "BEGIN SELECT RAISE(ABORT, 'receipts are immutable'); END"),
     db.prepare("DELETE FROM sessions"),
     db.prepare("DELETE FROM owner_sessions"),
-    db.prepare("DELETE FROM agent_actions"),
-    db.prepare("DELETE FROM agents"),
+    // Agents and the immutable agent_actions hash chain are NOT
+    // touched: an operator reseed must never rewrite or erase the
+    // audit log. Their owner participants (and logins, below) are
+    // kept too, or the surviving rows would dangle.
     db.prepare("DELETE FROM participant_exposure_limits"),
     db.prepare("DELETE FROM webhook_deliveries"),
     db.prepare("DELETE FROM webhooks"),
@@ -6460,18 +6856,30 @@ async function handleReset(db) {
     db.prepare("DELETE FROM trades"),
     db.prepare("DELETE FROM quotes"),
     db.prepare("DELETE FROM rfqs"),
-    // Non-sample companies/logins/applications do not survive a
-    // reseed; the 8 Sample participants and their logins stay.
-    db.prepare("DELETE FROM participant_applications WHERE " +
-      "participant_id NOT IN ('buyer-1','buyer-2','buyer-3'," +
-      "'dealer-a','dealer-b','dealer-c','dealer-d','dealer-e')"),
-    db.prepare("DELETE FROM users WHERE is_sample = 0"),
-    db.prepare("DELETE FROM participants WHERE id NOT IN " +
-      "('buyer-1','buyer-2','buyer-3','dealer-a','dealer-b'," +
-      "'dealer-c','dealer-d','dealer-e')"),
-    db.prepare("DELETE FROM idempotency_keys"),
+    // Intake/feedback reference participants: clear them before
+    // the participant wipe below or D1 foreign keys reject it.
     db.prepare("DELETE FROM intake_submissions"),
     db.prepare("DELETE FROM feedback"),
+    // Non-sample companies/logins/applications do not survive a
+    // reseed; the 8 Sample participants and their logins stay, as
+    // do any participants who own agents / agent log entries (the
+    // registry and chain above survive, so their owners must).
+    db.prepare("DELETE FROM participant_applications WHERE " +
+      "participant_id NOT IN ('buyer-1','buyer-2','buyer-3'," +
+      "'dealer-a','dealer-b','dealer-c','dealer-d','dealer-e') " +
+      "AND participant_id NOT IN " +
+      "(SELECT owner_participant_id FROM agents) " +
+      "AND participant_id NOT IN (SELECT owner_id FROM agent_actions)"),
+    db.prepare("DELETE FROM users WHERE is_sample = 0 " +
+      "AND participant_id NOT IN " +
+      "(SELECT owner_participant_id FROM agents) " +
+      "AND participant_id NOT IN (SELECT owner_id FROM agent_actions)"),
+    db.prepare("DELETE FROM participants WHERE id NOT IN " +
+      "('buyer-1','buyer-2','buyer-3','dealer-a','dealer-b'," +
+      "'dealer-c','dealer-d','dealer-e') " +
+      "AND id NOT IN (SELECT owner_participant_id FROM agents) " +
+      "AND id NOT IN (SELECT owner_id FROM agent_actions)"),
+    db.prepare("DELETE FROM idempotency_keys"),
     db.prepare("DELETE FROM policy_decisions"),
     db.prepare("DELETE FROM market_observations WHERE kind = 'settled'"),
     db.prepare(
@@ -6536,7 +6944,8 @@ async function handleReset(db) {
     stmts.push(db.prepare(stmt));
   await db.batch(stmts);
   return json({ ok: true, rfq_id: r.id, sell_rfq_id: sr.id,
-    note: "Sample scenario reseeded; cited real observations kept." });
+    note: "Sample scenario reseeded; cited real observations, the " +
+      "agent registry and the immutable agent action log kept." });
 }
 
 async function handleIntakePdf(db, env, auth, body) {
@@ -7291,19 +7700,23 @@ function calibrationBuckets(rows) {
     const inBucket = rows.filter((r) => typeof r.confidence === "number" &&
       r.confidence >= lo && r.confidence < hi);
     const correct = inBucket.filter((r) => r.verdict === "correct").length;
+    const corrected = inBucket.filter((r) =>
+      r.verdict === "corrected" || r.verdict === "wrong").length;
+    const rate = (n) => inBucket.length
+      ? Math.round(1000 * n / inBucket.length) / 1000 : null;
     return { bucket: lo.toFixed(2) + "-" + Math.min(hi, 1).toFixed(2),
       lo, hi: Math.min(hi, 1), n: inBucket.length, correct,
-      correct_rate: inBucket.length
-        ? Math.round(1000 * correct / inBucket.length) / 1000 : null };
+      correct_rate: rate(correct),
+      corrected_or_wrong: corrected,
+      correction_rate: rate(corrected) };
   });
 }
-async function handleFeedbackStats(db, auth) {
-  if (auth.role === "market")
-    return fail(403, "market role cannot view feedback stats",
-      "forbidden");
-  const rows = (await db.prepare(
-    "SELECT * FROM feedback WHERE actor_id = ? ORDER BY id")
-    .bind(auth.actor).all()).results;
+// Shared calibration/drift computation for the participant
+// (own-only) stats endpoint and the owner (whole-company) feedback
+// view: same buckets, same recommendation logic, different row
+// scope. actorId null = all feedback + all intakes (owner only;
+// callers enforce that gate before passing null).
+async function feedbackStatsPayload(db, rows, actorId) {
   const total = rows.length;
   const rate = (n, d) => d ? Math.round(1000 * n / d) / 1000 : null;
   const byField = Object.create(null), byKind = Object.create(null),
@@ -7330,9 +7743,13 @@ async function handleFeedbackStats(db, auth) {
       v.correction_rate = rate(v.corrected_or_wrong, v.n);
   const calibration = calibrationBuckets(rows);
   // Drift: daily buckets of own intake confidence + feedback corrections.
-  const intakes = (await db.prepare(
-    "SELECT extraction_json, created_at FROM intake_submissions " +
-    "WHERE actor_id = ? ORDER BY created_at").bind(auth.actor).all()).results;
+  const intakes = (await (actorId
+    ? db.prepare(
+        "SELECT extraction_json, created_at FROM intake_submissions " +
+        "WHERE actor_id = ? ORDER BY created_at").bind(actorId)
+    : db.prepare(
+        "SELECT extraction_json, created_at FROM intake_submissions " +
+        "ORDER BY created_at")).all()).results;
   const driftMap = Object.create(null);
   for (const i of intakes) {
     const day = String(i.created_at).slice(0, 10);
@@ -7384,13 +7801,69 @@ async function handleFeedbackStats(db, auth) {
       current_auto: auto, suggested_auto: 0.90,
       reason: "0.90-0.95 bucket correct_rate " + near.correct_rate +
         " (n=" + near.n + "); human review there may be unnecessary" };
-  return json({ total, by_verdict: byVerdict,
+  return { total, by_verdict: byVerdict,
     correction_rate_by_field: byField,
     correction_rate_by_kind: byKind,
     correction_rate_by_source_type: bySource,
     calibration, drift, threshold_recommendation: recommendation,
-    note: "Recommendation only. Policy changes require an operator " +
-      "creating a new policy version; nothing auto-tunes." });
+    note: "Recommendation only. Policy changes require a human " +
+      "publishing a new policy version; nothing auto-tunes." };
+}
+async function handleFeedbackStats(db, auth) {
+  if (auth.role === "market")
+    return fail(403, "market role cannot view feedback stats",
+      "forbidden");
+  const rows = (await db.prepare(
+    "SELECT * FROM feedback WHERE actor_id = ? ORDER BY id")
+    .bind(auth.actor).all()).results;
+  return json(await feedbackStatsPayload(db, rows, auth.actor));
+}
+// Owner feedback loop view: whole-company recent feedback (stored
+// redacted; re-redacted on the way out so a legacy row can never
+// surface raw PII) + calibration/drift over every participant.
+// Owner-session gate is requireOwner in handleOwnerApi.
+function ownerFeedbackView(row) {
+  const view = feedbackView(row);
+  return { ...view,
+    actor_name: row.actor_name || null,
+    actor_role: row.actor_role || null,
+    corrected_fields: redactValue(view.corrected_fields),
+    note: redactPii(String(view.note || "")).redacted,
+    policy_tags: (view.policy_tags || [])
+      .map((t) => redactPii(String(t)).redacted) };
+}
+async function handleOwnerFeedback(db, url) {
+  const limit = ownerLimit(url, 50);
+  const offset = pageOffset(url);
+  if (limit === null || offset === null)
+    return fail(422, "limit must be an integer 1-500, offset >= 0",
+      "invalid_limit");
+  const [recent, all] = await db.batch([
+    db.prepare(
+      "SELECT f.*, p.name AS actor_name, p.role AS actor_role " +
+      "FROM feedback f LEFT JOIN participants p ON p.id = f.actor_id " +
+      "ORDER BY f.id DESC LIMIT ? OFFSET ?").bind(limit, offset),
+    db.prepare("SELECT * FROM feedback ORDER BY id"),
+  ]);
+  const stats = await feedbackStatsPayload(db, all.results, null);
+  return json({ feedback: recent.results.map(ownerFeedbackView),
+    total_count: stats.total,
+    ...pageMeta(offset, limit, recent.results.length, stats.total),
+    ...stats });
+}
+// Owner-session policy publish: same versioned core as the
+// ADMIN_TOKEN API, plus an audit row in the same atomic batch.
+// Decisions after publish load the new active version
+// (loadActivePolicies), so the change takes effect immediately
+// and is replayable from policy_decisions + this audit event.
+async function handleOwnerPublishPolicy(db, auth, body) {
+  return publishPolicyVersion(db, { actor: auth.actor, body,
+    extraStmts: ({ id, name, version, status, when, rule,
+        superseded }) => [
+      auditStmt(db, id, "policy", id, auth.actor, "policy_published",
+        { name, version, status, rule,
+          superseded_version: superseded ? superseded.version : null },
+        when)] });
 }
 async function handleFeedbackEvalExport(db, auth) {
   if (auth.role === "market")
@@ -7698,9 +8171,10 @@ async function handleRiskMe(db, env, auth) {
 // reconciliation, price-mark integrity, abuse) is impossible blind.
 // Write powers are control-room only: KYB and intake approve/reject,
 // intake field edit, dispute freeze/resolve, serial release, trading
-// halt/resume, exposure limits, four-eyes decisions. The owner cannot
-// award, quote, move settlement, or edit policies here; trading stays with
-// the parties, policy changes stay operator-token gated. Buyer/dealer
+// halt/resume, exposure limits, four-eyes decisions, agent revoke
+// and policy-version publishing (Agents & feedback). The owner cannot
+// award, quote, or move settlement; trading stays with the parties.
+// Buyer/dealer
 // sessions get 403, no session 401, header actors never qualify.
 async function requireOwner(request, db) {
   const auth = await sessionAuth(request, db);
@@ -8607,7 +9081,9 @@ async function handleOwnerWorkspace(db, url) {
         .bind(limit),
       db.prepare("SELECT d.id, d.webhook_id, d.participant_id, " +
         "p.name AS participant_name, d.event_type, d.rfq_id, " +
-        "d.signature, d.status, d.attempts, d.created_at " +
+        "d.signature, d.status, d.attempts, d.created_at, " +
+        "d.last_attempt_at, d.last_status_code, d.last_error, " +
+        "d.next_attempt_at, d.sent_at " +
         "FROM webhook_deliveries d JOIN participants p " +
         "ON p.id = d.participant_id " +
         "ORDER BY d.created_at DESC, d.id DESC LIMIT ?").bind(limit),
@@ -8653,8 +9129,12 @@ async function handleOwnerWorkspace(db, url) {
     fleet_label: "Valuation is the cited median of real public " +
       "data per lane, not a settled trade price",
     webhook_deliveries: deliveries.results,
-    webhook_note: "Signed deliveries are queued in the outbox; " +
-      "no external send is connected",
+    webhook_note: "Signed deliveries are POSTed to each " +
+      "participant's HTTPS URL on enqueue (5s timeout, up to " +
+      WEBHOOK_MAX_ATTEMPTS + " attempts with backoff; retries " +
+      "fire on the participant's next event or a manual retry — " +
+      "no cron scheduler). Pending means awaiting retry, not " +
+      "unsent-by-design",
     api_keys: keys.results.map((k) => {
       const view = apiKeyView(k);
       return { ...view, participant_name: k.participant_name,
@@ -8678,6 +9158,140 @@ async function handleOwnerWorkspace(db, url) {
         read_at: r.read_at, channel: r.channel, status: r.status,
         attempts: r.attempts, ...notificationDisplay(r, detail) };
     }) });
+}
+
+// Agents & feedback (owner): the agentic layer made visible and
+// governable. Registered agents, hash-chain log + verify, the
+// feedback -> calibration -> policy loop, and one human-in-the-loop
+// queue directed to the owner: every item an agent or guardrail
+// escalated for a human decision lands here, because agents can
+// never confirm below the review floor, bind, or release.
+async function handleOwnerAgentsFeedback(db, url) {
+  const [agents, actions, feedback, intakes, approvals, escalations,
+    chainCount] = await db.batch([
+    db.prepare(
+      "SELECT a.*, p.name AS owner_name, p.role AS owner_role " +
+      "FROM agents a JOIN participants p " +
+      "ON p.id = a.owner_participant_id " +
+      "ORDER BY a.created_at DESC, a.agent_uid LIMIT 200"),
+    db.prepare(
+      "SELECT aa.*, ag.name AS agent_name, p.name AS owner_name " +
+      "FROM agent_actions aa " +
+      "LEFT JOIN agents ag ON ag.agent_uid = aa.agent_uid " +
+      "LEFT JOIN participants p ON p.id = aa.owner_id " +
+      "ORDER BY aa.id DESC LIMIT 50"),
+    db.prepare(
+      "SELECT f.*, p.name AS actor_name, p.role AS actor_role " +
+      "FROM feedback f JOIN participants p ON p.id = f.actor_id " +
+      "ORDER BY f.id DESC LIMIT 50"),
+    db.prepare(
+      "SELECT i.id, i.actor_id, p.name AS actor_name, " +
+      "p.role AS actor_role, i.source_type, i.status, " +
+      "i.extraction_json, i.created_at FROM intake_submissions i " +
+      "JOIN participants p ON p.id = i.actor_id " +
+      "WHERE i.status = 'needs_review' " +
+      "ORDER BY i.created_at DESC LIMIT 50"),
+    db.prepare(
+      "SELECT * FROM award_approvals WHERE status = 'pending' " +
+      "AND expires_at > ? ORDER BY created_at DESC LIMIT 50")
+      .bind(nowIso()),
+    db.prepare(
+      "SELECT aa.*, ag.name AS agent_name, p.name AS owner_name " +
+      "FROM agent_actions aa " +
+      "LEFT JOIN agents ag ON ag.agent_uid = aa.agent_uid " +
+      "LEFT JOIN participants p ON p.id = aa.owner_id " +
+      "WHERE aa.threshold_decision = 'human_review' " +
+      "OR aa.outcome = 'human_review_required' " +
+      "ORDER BY aa.id DESC LIMIT 50"),
+    db.prepare("SELECT COUNT(*) AS n FROM agent_actions"),
+  ]);
+  const policiesRes = await handleListPolicies(db,
+    new URL(url.origin + "/api/policies?include_history=1"));
+  const policies = (await policiesRes.json()).policies;
+  const hitl = [
+    ...intakes.results.map((r) => {
+      const ex = parseJsonSafe(r.extraction_json, {});
+      const conf = ex.confidence && typeof ex.confidence === "object"
+        ? ex.confidence.overall : ex.confidence;
+      return { type: "intake_review", id: r.id,
+        title: "Intake needs human review (" +
+          String(ex.kind || "unknown").toUpperCase() + ", " +
+          r.source_type + ")",
+        actor_id: r.actor_id, actor_name: r.actor_name,
+        actor_role: r.actor_role,
+        confidence: typeof conf === "number" ? conf : null,
+        created_at: r.created_at, section: "intake",
+        action: "Review, edit or approve in Intake review" };
+    }),
+    ...approvals.results.map((r) => ({
+      type: "four_eyes_approval", id: r.id,
+      title: "Large award needs four-eyes approval",
+      actor_id: r.requested_by, rfq_id: r.rfq_id,
+      total_cents: r.total_cents, expires_at: r.expires_at,
+      created_at: r.created_at, section: "risk",
+      action: r.approver_id
+        ? "Designated participant approver decides; owner monitors"
+        : "Owner decides in Risk controls" })),
+    ...escalations.results.map((r) => ({
+      type: "agent_escalation", id: String(r.id),
+      title: "Agent escalated to a human: " + r.action +
+        " (" + r.outcome + ")",
+      actor_id: r.owner_id, actor_name: r.owner_name,
+      agent_uid: r.agent_uid, agent_name: r.agent_name,
+      entity_type: r.entity_type, entity_id: r.entity_id,
+      confidence: r.confidence, created_at: r.created_at,
+      section: "agents-feedback",
+      action: "Owner reviews; agent cannot confirm or bind" })),
+  ].sort((a, b) =>
+    String(b.created_at).localeCompare(String(a.created_at)));
+  for (const item of hitl) {
+    const t = Date.parse(item.created_at || "");
+    item.age_seconds = Number.isFinite(t)
+      ? Math.max(0, Math.round((Date.now() - t) / 1000)) : null;
+  }
+  return json({
+    agents: agents.results.map((r) => ({ ...agentView(r),
+      owner_name: r.owner_name, owner_role: r.owner_role })),
+    agent_actions: actions.results,
+    chain: { count: chainCount.results[0].n },
+    feedback: feedback.results.map((r) => ({ ...feedbackView(r),
+      actor_name: r.actor_name, actor_role: r.actor_role })),
+    feedback_stats: await feedbackStatsPayload(db, (await db.prepare(
+      "SELECT * FROM feedback ORDER BY id").all()).results, null),
+    policies, policy_names: POLICY_NAMES,
+    hitl_queue: hitl,
+    hitl_counts: {
+      intake_review: intakes.results.length,
+      four_eyes_approval: approvals.results.length,
+      agent_escalation: escalations.results.length,
+      total: hitl.length },
+    note: "Human-in-the-loop is directed to the owner: agents " +
+      "escalate, the owner (or the designated participant approver " +
+      "for four-eyes) decides. Agents never confirm below the " +
+      "review floor, bind awards, or release settlement.",
+  });
+}
+async function handleOwnerRevokeAgent(db, auth, agentUid) {
+  const row = await db.prepare(
+    "SELECT * FROM agents WHERE agent_uid = ?").bind(agentUid).first();
+  if (!row) return fail(404, "agent not found", "not_found");
+  const when = nowIso();
+  if (row.status !== "revoked")
+    await db.batch([
+      db.prepare(
+        "UPDATE agents SET status = 'revoked', revoked_at = ? " +
+        "WHERE agent_uid = ? AND status = 'active'")
+        .bind(when, agentUid),
+      auditStmtGated(db, "system", "agent", agentUid, auth.actor,
+        "agent_revoked_by_owner",
+        { owner_participant_id: row.owner_participant_id,
+          name: row.name }, when,
+        "EXISTS (SELECT 1 FROM agents WHERE agent_uid = ? " +
+        "AND revoked_at = ?)", [agentUid, when]),
+    ]);
+  const after = await db.prepare(
+    "SELECT * FROM agents WHERE agent_uid = ?").bind(agentUid).first();
+  return json({ agent: agentView(after) });
 }
 async function handleOwnerApi(request, env, url, db, path, method, body) {
   const auth = await requireOwner(request, db);
@@ -8708,6 +9322,10 @@ async function handleOwnerApi(request, env, url, db, path, method, body) {
   if (path === "/api/owner/policies" && method === "GET")
     return await handleListPolicies(db,
       new URL(url.origin + "/api/policies?include_history=1"));
+  if (path === "/api/owner/policies" && method === "POST")
+    return await handleOwnerPublishPolicy(db, auth, body);
+  if (path === "/api/owner/feedback" && method === "GET")
+    return await handleOwnerFeedback(db, url);
   if (path === "/api/owner/intake" && method === "GET")
     return await handleOwnerIntake(db, url);
   const im = path.match(/^\/api\/owner\/intake\/([^/]+)\/(approve|reject)$/);
@@ -8716,13 +9334,24 @@ async function handleOwnerApi(request, env, url, db, path, method, body) {
   const iem = path.match(/^\/api\/owner\/intake\/([^/]+)\/edit$/);
   if (iem && method === "POST")
     return await handleOwnerIntakeEdit(db, auth, safeDecode(iem[1]), body);
+  if (path === "/api/owner/agents-feedback" && method === "GET")
+    return await handleOwnerAgentsFeedback(db, url);
+  if (path === "/api/owner/agents-feedback/verify-chain" &&
+      method === "POST")
+    return json(await verifyAgentChain(db));
+  let agm = path.match(/^\/api\/owner\/agents\/([^/]+)\/revoke$/);
+  if (agm && method === "POST")
+    return await handleOwnerRevokeAgent(db, auth, safeDecode(agm[1]));
   if (path === "/api/owner/workspace" && method === "GET")
     return await handleOwnerWorkspace(db, url);
   if (path === "/api/owner/health" && method === "GET")
     return await handleOwnerHealth(db, env);
   if (path === "/api/owner/trust" && method === "GET")
     return await handleOwnerTrust(db, url);
-  let tm = path.match(/^\/api\/owner\/trades\/([^/]+)\/documents$/);
+  let tm = path.match(/^\/api\/owner\/trades\/([^/]+)\/receipt$/);
+  if (tm && method === "GET")
+    return await handleOwnerTradeReceipt(db, safeDecode(tm[1]));
+  tm = path.match(/^\/api\/owner\/trades\/([^/]+)\/documents$/);
   if (tm && method === "GET")
     return await handleOwnerTradeDocuments(db,
       safeDecode(tm[1]));
@@ -8761,8 +9390,54 @@ async function handleOwnerApi(request, env, url, db, path, method, body) {
     "not_found");
 }
 
-// Router
+// Router. handleApi wraps handleApiInner so EVERY agent-authenticated
+// request lands in the immutable agent_actions log: handlers that
+// already recorded a rich entry (intake/rfq/quote/feedback, scope
+// denials, bind/release refusals) are not double-logged; everything
+// else — reads included, plus denied/failed writes no handler
+// logged — gets a generic route entry with the HTTP outcome.
+// Writes must log or fail (500); reads log best-effort (attempted
+// always, a log failure does not break the read). Requests rejected
+// before authentication (rate limit, CSRF, wrong site) never
+// authenticated as an agent and are not in the chain; identifiable
+// credential failures are logged in authenticateAgent.
+function agentRouteAction(path, method) {
+  if (method === "GET") return "read";
+  if (/^\/api\/intake(\/(pdf|image))?$/.test(path)) return "intake:create";
+  if (/^\/api\/intake\/[^/]+\/confirm$/.test(path)) return "intake:confirm";
+  if (path === "/api/feedback") return "feedback:create";
+  if (path === "/api/rfqs") return "rfq:create";
+  if (/^\/api\/rfqs\/[^/]+\/deadline$/.test(path)) return "rfq:deadline";
+  if (/^\/api\/rfqs\/[^/]+\/quotes$/.test(path)) return "quote:create";
+  if (/\/withdraw$/.test(path)) return "quote:withdraw";
+  if (/\/convert-to-firm$/.test(path)) return "quote:convert_to_firm";
+  if (path === "/api/agents") return "agent:create";
+  if (/^\/api\/agents\/[^/]+\/revoke$/.test(path)) return "agent:revoke";
+  return "write";
+}
 async function handleApi(request, env, url) {
+  const ctx = { agentAuth: null };
+  const res = await handleApiInner(request, env, url, ctx);
+  const auth = ctx.agentAuth;
+  if (!auth || auth._agentLogCount > 0) return res;
+  const path = url.pathname, method = request.method;
+  try {
+    await logAgentAction(env.DB, auth, {
+      action: agentRouteAction(path, method),
+      entity_type: "route", entity_id: path,
+      payload: { method, path, status: res.status },
+      threshold_decision: res.status < 400 ? "auto" : "rejected",
+      outcome: "http_" + res.status });
+  } catch (err) {
+    console.error(JSON.stringify({ level: "error", path, method,
+      message: "agent action log failed: " +
+        String(err && err.message || err) }));
+    if (method !== "GET")
+      return fail(500, "internal error", "internal");
+  }
+  return res;
+}
+async function handleApiInner(request, env, url, ctx) {
   const db = env.DB;
   if (!db)
     return fail(503,
@@ -8929,7 +9604,7 @@ async function handleApi(request, env, url) {
 
     let auth = await authenticateApiKey(request, db);
     if (auth instanceof Response) return auth;
-    if (!auth) auth = await authenticateAgent(request, db);
+    if (!auth) auth = await authenticateAgent(request, db, ctx);
     if (auth instanceof Response) return auth;
     let deadCookie = false;
     if (!auth) {
@@ -9022,7 +9697,8 @@ async function handleApi(request, env, url) {
           "human-only", "agent_cannot_release");
       }
       const needScope =
-        (path === "/api/intake" || path === "/api/intake/pdf") &&
+        (path === "/api/intake" || path === "/api/intake/pdf" ||
+          path === "/api/intake/image") &&
           method === "POST" ? "intake:create" :
         /^\/api\/intake\/[^/]+\/confirm$/.test(path) ? "intake:confirm" :
         path === "/api/feedback" && method === "POST" ? "feedback:create" :
@@ -9133,6 +9809,11 @@ async function handleApi(request, env, url) {
       return await handleListWebhooks(db, auth);
     if (path === "/api/webhooks/deliveries" && method === "GET")
       return await handleListWebhookDeliveries(db, auth, url);
+    wm = path.match(
+      /^\/api\/webhooks\/deliveries\/([^/]+)\/retry$/);
+    if (wm && method === "POST")
+      return await handleRetryWebhookDelivery(db, auth,
+        safeDecode(wm[1]));
     wm = path.match(
       /^\/api\/webhooks\/([^/]+)\/(disable|revoke|enable|test)$/);
     if (wm && method === "POST")

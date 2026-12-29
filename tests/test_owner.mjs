@@ -310,11 +310,16 @@ test("headers: CSP/HSTS/Permissions-Policy on both sites, intake-safe",
       assert.match(text, /script-src 'self' 'unsafe-inline'/, name);
       assert.match(text, /style-src 'self' 'unsafe-inline'/, name);
     }
-    // Web intake: pdf.js + Tesseract.js load from jsDelivr, spawn
+    // Web intake: pdf.js loads from jsDelivr and spawns a blob
+    // worker (Tesseract.js removed; no tessdata allowance remains).
     assert.match(web, /script-src[^;]*'wasm-unsafe-eval'/);
     assert.match(web, /script-src[^;]*https:\/\/cdn\.jsdelivr\.net/);
     assert.match(web, /worker-src 'self' blob: https:\/\/cdn\.jsdelivr\.net/);
-    assert.match(web, /connect-src[^;]*https:\/\/tessdata\.projectnaptha\.com/);
+    assert.ok(!web.includes("tessdata"));
+    // (The _headers comment records the removal; the CSP itself
+    // must carry no Tesseract allowance.)
+    assert.ok(!web.split("\n").find((l) =>
+      l.includes("Content-Security-Policy")).includes("Tesseract"));
     assert.match(web, /img-src 'self' data: blob:/);
     assert.ok(!owner.includes("jsdelivr"));
     assert.ok(!owner.includes("wasm-unsafe-eval"));

@@ -989,6 +989,86 @@ test("agents: scope deny, cannot bind award or move settlement", async () => {
   }
 });
 
+test("agents: feedback:create is grantable and gates feedback POST",
+  async () => {
+    const env = makeEnv();
+    const withScope = await makeAgent(env, buyer,
+      ["read", "feedback:create"]);
+    const ok = await agentCall(env, withScope, "POST", "/api/feedback",
+      { entity_type: "rfq", entity_id: "rfq-sample-1",
+        verdict: "correct" });
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    assert.equal(ok.body.feedback.agent_uid, withScope.agent_uid);
+
+    const without = await makeAgent(env, buyer, ["read", "intake:create"]);
+    const denied = await agentCall(env, without, "POST", "/api/feedback",
+      { entity_type: "rfq", entity_id: "rfq-sample-1",
+        verdict: "correct" });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.code, "scope_denied");
+    assert.equal(denied.body.required_scope, "feedback:create");
+  });
+
+test("agents: reads, revoke and credential failures are all logged",
+  async () => {
+    const env = makeEnv();
+    const agent = await makeAgent(env, buyer, ["read"]);
+    const read = await agentCall(env, agent, "GET", "/api/rfqs");
+    assert.equal(read.status, 200, JSON.stringify(read.body));
+    // Identifiable credential failures: bad token, then (after the
+    // owner revokes) the revoked token itself.
+    const bad = await call(env, "GET", "/api/rfqs",
+      { headers: { "x-agent-uid": agent.agent_uid,
+        "x-agent-token": "agt_wrong" } });
+    assert.equal(bad.status, 401);
+    const rev = await call(env, "POST",
+      `/api/agents/${agent.agent_uid}/revoke`, { ...buyer, body: {} });
+    assert.equal(rev.body.agent.status, "revoked");
+    const after = await agentCall(env, agent, "GET", "/api/rfqs");
+    assert.equal(after.status, 403);
+    assert.equal(after.body.code, "agent_revoked");
+
+    const actions = await call(env, "GET",
+      `/api/agents/${agent.agent_uid}/actions?limit=50`, buyer);
+    const kinds = actions.body.actions.map((a) => a.action + ":" + a.outcome);
+    assert.ok(kinds.includes("agent:create:created"), kinds.join(","));
+    assert.ok(kinds.includes("read:http_200"), kinds.join(","));
+    assert.ok(kinds.includes("agent:auth:invalid_token"), kinds.join(","));
+    assert.ok(kinds.includes("agent:revoke:revoked"), kinds.join(","));
+    assert.ok(kinds.includes("agent:auth:agent_revoked"), kinds.join(","));
+    // No presented token material in the log payloads (hashes only,
+    // and the chain still verifies under the extra volume).
+    const verify = await call(env, "GET", "/api/audit/verify", buyer);
+    assert.equal(verify.body.ok, true, JSON.stringify(verify.body));
+  });
+
+test("reset preserves agents + immutable log; chain still verifies",
+  async () => {
+    const env = makeEnv();
+    const agent = await makeAgent(env, buyer, ["read", "intake:create"]);
+    await agentCall(env, agent, "GET", "/api/rfqs");
+    const before = env.DB._sqlite.prepare(
+      "SELECT COUNT(*) AS n FROM agent_actions").get().n;
+    assert.ok(before >= 2);
+    // Prove the reseed batch is foreign-key clean, like D1.
+    env.DB._sqlite.exec("PRAGMA foreign_keys = ON");
+    const reset = await call(env, "POST", "/api/reset",
+      { headers: { "x-admin-token": "test-admin-token" }, body: {} });
+    assert.equal(reset.status, 200, reset.text);
+    assert.equal(env.DB._sqlite.prepare(
+      "SELECT COUNT(*) AS n FROM agents").get().n, 1);
+    assert.equal(env.DB._sqlite.prepare(
+      "SELECT COUNT(*) AS n FROM agent_actions").get().n, before);
+    const verify = await call(env, "GET", "/api/audit/verify", buyer);
+    assert.equal(verify.body.ok, true, JSON.stringify(verify.body));
+    // The surviving agent still authenticates after the reseed, and
+    // that read appends to the same chain.
+    const read = await agentCall(env, agent, "GET", "/api/rfqs");
+    assert.equal(read.status, 200, JSON.stringify(read.body));
+    const verify2 = await call(env, "GET", "/api/audit/verify", buyer);
+    assert.equal(verify2.body.ok, true, JSON.stringify(verify2.body));
+  });
+
 test("agent action log: hash chain verifies, tamper blocked + detected", async () => {
   const env = makeEnv();
   const agent = await makeAgent(env, dealerB,
@@ -2959,7 +3039,7 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
   assert.ok(!/fmtCents\(q\.|fmtCents\(total|fmtCents\(quote/.test(html),
     "no raw cents in buyer/dealer UI");
   assert.ok(html.includes("r.sample ? '<span class=\"badge b-sample\">Sample scenario</span>'"));
-  assert.ok(html.includes("logo.svg?v=1.2.18"));
+  assert.ok(html.includes("logo.svg?v=1.2.19"));
   assert.ok(owner.includes("detailText(r.detail)"));
   assert.ok(owner.includes("actorHtml(r.actor_name, r.actor_id, r.actor_role)"));
   assert.ok(owner.includes("invited_participants"));
@@ -2967,7 +3047,7 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
     assert.match(readFileSync(new URL(f, import.meta.url), "utf8"),
       /Cache-Control: no-store/);
   const workerSrc = readFileSync(new URL("../src/worker.js", import.meta.url), "utf8");
-  assert.ok(workerSrc.includes("batch-v13"));
+  assert.ok(workerSrc.includes("batch-v14"));
   assert.ok(workerSrc.includes("is_sample = 1 AND status = 'open'"));
 });
 
@@ -3085,7 +3165,7 @@ test("v1.2.4 residuals: blindness allowlist, intake, sell, invite, collar, reset
   // Sample passwords stay plain/prefilled by instruction.
   assert.ok(html.includes("Buyer1-Sample-2026!"));
   assert.ok(owner.includes("Owner-Sample-2026!"));
-  assert.ok(html.includes("logo.svg?v=1.2.18"));
+  assert.ok(html.includes("logo.svg?v=1.2.19"));
 });
 
 test("post-award disclosure, People emails, owner totals", async () => {

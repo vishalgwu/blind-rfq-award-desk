@@ -1173,6 +1173,8 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
     next_attempt_at TEXT,
     sent_at         TEXT,
     last_error      TEXT,
+    last_attempt_at TEXT,
+    last_status_code INTEGER,
     created_at      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_outbox

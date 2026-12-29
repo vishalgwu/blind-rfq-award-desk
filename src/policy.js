@@ -32,7 +32,7 @@ function thresholdDecision(env, confidence) {
 // corrections feed calibration/drift/eval export — a learning loop
 // with humans approving policy changes, never silent auto-tuning.
 // See docs/FEEDBACK_POLICY.md.
-const POLICY_NAMES = ["confidence_threshold", "price_sanity",
+export const POLICY_NAMES = ["confidence_threshold", "price_sanity",
   "export_control_review", "pii_redaction", "agent_cannot_bind",
   "mark_suppression"];
 const DESTINATION_NAMES = { "hong kong": "HK", china: "CN", russia: "RU",
@@ -201,30 +201,128 @@ export async function handleListPolicies(db, url) {
     "ORDER BY name, version DESC").all()).results;
   return json({ policies: rows.map(policyView) });
 }
+// Strict per-policy rule shapes: unknown keys, stringly numbers,
+// duplicates and hard-guardrail weakening are all rejected, so a
+// published version can never silently change semantics the
+// evaluator does not implement. pii_redaction.mandatory and
+// agent_cannot_bind are invariants, not tunables.
+const POLICY_RULE_KEYS = {
+  confidence_threshold: ["auto", "review_floor"],
+  price_sanity: ["min_ratio", "max_ratio"],
+  export_control_review: ["destinations", "action"],
+  pii_redaction: ["mandatory"],
+  agent_cannot_bind: ["agent_can_bind"],
+  mark_suppression: ["min_n"],
+};
 function validatePolicyRule(name, rule) {
   if (!rule || typeof rule !== "object" || Array.isArray(rule))
     return "rule must be a JSON object";
-  const num01 = (v) => typeof v === "number" && v > 0 && v <= 1;
+  const allowed = POLICY_RULE_KEYS[name] || [];
+  const extra = Object.keys(rule).filter((k) => !allowed.includes(k));
+  if (extra.length)
+    return name + " rule has unknown key(s): " + extra.join(", ");
+  if (JSON.stringify(rule).length > 2000)
+    return "rule JSON must be <=2000 chars";
+  const num01 = (v) => typeof v === "number" && Number.isFinite(v) &&
+    v > 0 && v <= 1;
   if (name === "confidence_threshold" &&
       (!num01(rule.auto) || !num01(rule.review_floor) ||
        rule.review_floor > rule.auto))
-    return "confidence_threshold needs 0 < review_floor <= auto <= 1";
+    return "confidence_threshold needs numeric " +
+      "0 < review_floor <= auto <= 1";
   if (name === "price_sanity" &&
-      (!(rule.min_ratio > 0) || !(rule.max_ratio > rule.min_ratio)))
-    return "price_sanity needs 0 < min_ratio < max_ratio";
+      (typeof rule.min_ratio !== "number" ||
+       typeof rule.max_ratio !== "number" ||
+       !Number.isFinite(rule.min_ratio) ||
+       !Number.isFinite(rule.max_ratio) ||
+       !(rule.min_ratio > 0) || !(rule.max_ratio > rule.min_ratio) ||
+       rule.max_ratio > 100))
+    return "price_sanity needs numeric 0 < min_ratio < max_ratio <= 100";
   if (name === "export_control_review" &&
       (!Array.isArray(rule.destinations) ||
-       rule.destinations.some((d) => !/^[A-Z]{2}$/.test(d))))
-    return "export_control_review needs destinations as ISO2 codes";
-  if (name === "pii_redaction" && typeof rule.mandatory !== "boolean")
-    return "pii_redaction needs mandatory boolean";
-  if (name === "agent_cannot_bind" &&
-      typeof rule.agent_can_bind !== "boolean")
-    return "agent_cannot_bind needs agent_can_bind boolean";
+       rule.destinations.length < 1 ||
+       rule.destinations.length > 50 ||
+       new Set(rule.destinations).size !== rule.destinations.length ||
+       rule.destinations.some((d) =>
+         typeof d !== "string" || !/^[A-Z]{2}$/.test(d)) ||
+       (rule.action !== undefined && rule.action !== "human_review")))
+    return "export_control_review needs 1-50 unique ISO2 " +
+      "destinations and action human_review";
+  if (name === "pii_redaction" && rule.mandatory !== true)
+    return "pii_redaction.mandatory must stay true (hard guardrail)";
+  if (name === "agent_cannot_bind" && rule.agent_can_bind !== false)
+    return "agent_cannot_bind.agent_can_bind must stay false " +
+      "(hard guardrail)";
   if (name === "mark_suppression" &&
-      (!Number.isInteger(rule.min_n) || rule.min_n < 1))
-    return "mark_suppression needs integer min_n >= 1";
+      (!Number.isInteger(rule.min_n) || rule.min_n < 1 ||
+       rule.min_n > 1000))
+    return "mark_suppression needs integer min_n 1-1000";
   return null;
+}
+// Shared publish core for the ADMIN_TOKEN API and the owner-session
+// endpoint: validate, then ONE batch supersedes the previous active
+// version and inserts the new version row (never edited in place),
+// plus any caller statements (the owner audit row) in the same
+// atomic batch. Concurrent publishers race on UNIQUE(name,version):
+// the loser gets 409 and its batch (incl. supersede) rolls back.
+export async function publishPolicyVersion(db, { actor, body,
+    extraStmts } = {}) {
+  if (!body || typeof body !== "object" || Array.isArray(body))
+    return fail(400, "JSON body required", "invalid_body");
+  const extraKeys = Object.keys(body)
+    .filter((k) => !["name", "rule", "status"].includes(k));
+  if (extraKeys.length)
+    return fail(422, "unknown field(s): " + extraKeys.join(", "),
+      "invalid_body");
+  const name = typeof body.name === "string" ? body.name : "";
+  if (!POLICY_NAMES.includes(name))
+    return fail(422, "name must be one of " + POLICY_NAMES.join(", "),
+      "invalid_policy_name");
+  const ruleErr = validatePolicyRule(name, body.rule);
+  if (ruleErr) return fail(422, ruleErr, "invalid_policy_rule");
+  if (body.status !== undefined &&
+      !["draft", "active"].includes(body.status))
+    return fail(422, "status must be draft|active",
+      "invalid_policy_status");
+  const status = body.status === "draft" ? "draft" : "active";
+  const [prev, prevActive] = await db.batch([
+    db.prepare("SELECT MAX(version) AS v FROM policies WHERE name = ?")
+      .bind(name),
+    db.prepare("SELECT id, version FROM policies " +
+      "WHERE name = ? AND status = 'active'").bind(name),
+  ]);
+  const version = (prev.results[0] && prev.results[0].v
+    ? prev.results[0].v : 0) + 1;
+  const id = "pol-" + name.replace(/_/g, "-") + "-v" + version;
+  const when = nowIso();
+  const superseded = status === "active" && prevActive.results[0]
+    ? prevActive.results[0] : null;
+  const stmts = [];
+  if (status === "active")
+    stmts.push(db.prepare(
+      "UPDATE policies SET status = 'superseded' " +
+      "WHERE name = ? AND status = 'active'").bind(name));
+  stmts.push(db.prepare(
+    "INSERT INTO policies (id, name, rule_json, version, status, " +
+    "created_by, created_at) VALUES (?,?,?,?,?,?,?)")
+    .bind(id, name, JSON.stringify(body.rule), version, status,
+      actor, when));
+  if (extraStmts)
+    stmts.push(...extraStmts({ id, name, version, status, when,
+      rule: body.rule, superseded }));
+  try { await db.batch(stmts); } catch (err) {
+    if (/unique|constraint/i.test(String(err && err.message || err)))
+      return fail(409, "policy version was created concurrently; retry",
+        "policy_version_conflict");
+    throw err;
+  }
+  const row = await db.prepare("SELECT * FROM policies WHERE id = ?")
+    .bind(id).first();
+  return json({ policy: policyView(row),
+    superseded: superseded
+      ? { id: superseded.id, version: superseded.version } : null,
+    note: "New version created; previous active version retained " +
+      "as superseded, never edited in place." }, 201);
 }
 export async function handleCreatePolicy(db, env, request, auth, body) {
   if (auth.api_key)
@@ -235,45 +333,7 @@ export async function handleCreatePolicy(db, env, request, auth, body) {
   if (!await isAdminToken(request, env))
     return fail(403, "policy changes are operator-only " +
       "(x-admin-token required)", "admin_required");
-  if (!body || typeof body !== "object")
-    return fail(400, "JSON body required", "invalid_body");
-  const name = String(body.name || "");
-  if (!POLICY_NAMES.includes(name))
-    return fail(422, "name must be one of " + POLICY_NAMES.join(", "),
-      "invalid_policy_name");
-  const ruleErr = validatePolicyRule(name, body.rule);
-  if (ruleErr) return fail(422, ruleErr, "invalid_policy_rule");
-  if (body.status !== undefined &&
-      !["draft", "active"].includes(body.status))
-    return fail(422, "status must be draft|active", "invalid_policy_status");
-  const status = body.status === "draft" ? "draft" : "active";
-  const prev = await db.prepare(
-    "SELECT MAX(version) AS v FROM policies WHERE name = ?")
-    .bind(name).first();
-  const version = (prev && prev.v ? prev.v : 0) + 1;
-  const id = "pol-" + name.replace(/_/g, "-") + "-v" + version;
-  const when = nowIso();
-  const stmts = [];
-  if (status === "active")
-    stmts.push(db.prepare(
-      "UPDATE policies SET status = 'superseded' " +
-      "WHERE name = ? AND status = 'active'").bind(name));
-  stmts.push(db.prepare(
-    "INSERT INTO policies (id, name, rule_json, version, status, " +
-    "created_by, created_at) VALUES (?,?,?,?,?,?,?)")
-    .bind(id, name, JSON.stringify(body.rule), version, status,
-      auth.actor, when));
-  try { await db.batch(stmts); } catch (err) {
-    if (/unique|constraint/i.test(String(err && err.message || err)))
-      return fail(409, "policy version was created concurrently; retry",
-        "policy_version_conflict");
-    throw err;
-  }
-  const row = await db.prepare("SELECT * FROM policies WHERE id = ?")
-    .bind(id).first();
-  return json({ policy: policyView(row),
-    note: "New version created; previous active version retained " +
-      "as superseded, never edited in place." }, 201);
+  return publishPolicyVersion(db, { actor: auth.actor, body });
 }
 
 export async function handleActivatePolicy(db, env, request, auth, id) {

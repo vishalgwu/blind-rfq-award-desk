@@ -36,10 +36,12 @@ function rateLimitedFail(bucket, windowMs = 60000) {
 export function rateLimit(request, env, path, method) {
   const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
   // Expensive GETs: audit/verify re-hashes the whole agent-action
-  // chain; feedback stats/eval-export scan all of the caller's rows.
+  // chain; feedback stats/eval-export scan all of the caller's rows,
+  // owner feedback scans every participant's feedback + intakes.
   const expensiveGet = method === "GET" &&
     (path === "/api/audit/verify" || path === "/api/feedback/stats" ||
-     path === "/api/feedback/eval-export");
+     path === "/api/feedback/eval-export" ||
+     path === "/api/owner/feedback");
   if (!mutating && !expensiveGet) return null;
   const intake = path === "/api/intake" || path === "/api/intake/pdf";
   const login = path === "/api/auth/login";

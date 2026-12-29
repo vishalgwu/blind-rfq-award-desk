@@ -52,5 +52,6 @@ system design: `docs/ARCHITECTURE.md`; API contract: `docs/FULLSTACK.md`.
 6. **Price mark.** Settlement issues an immutable receipt. The
    published mark is the quantity-weighted median of receipts per
    lane (GPU + asset type + condition) over 90 days, suppressed
-   below three trades, Sample trades excluded. Quotes, asks and
+   below three trades; Sample receipts publish only in separate
+   labelled Sample lanes, never in the real mark. Quotes, asks and
    cited reference data never enter it.

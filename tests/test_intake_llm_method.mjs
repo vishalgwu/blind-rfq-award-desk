@@ -1,4 +1,4 @@
-// v1.2.18: buy-side intake classification, budget/date extraction,
+// v1.2.19: buy-side intake classification, budget/date extraction,
 // and honest extraction-method surfacing (buyer + owner UI).
 import { test } from "node:test";
 import assert from "node:assert/strict";

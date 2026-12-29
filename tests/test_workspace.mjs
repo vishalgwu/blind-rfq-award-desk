@@ -254,9 +254,29 @@ test("api keys: scoped auth, hash-only, revoke, no credential minting",
       body: { name: "bad", scopes: ["admin"] } })).status, 422);
   });
 
-test("webhooks: signed outbox delivery, test, disable, validation",
-  async () => {
+// Mocked receiver: records every POST the worker makes.
+function mockReceiver(handler) {
+  const realFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, opts) => {
+    calls.push({ url: String(url), opts });
+    return handler(url, opts, calls.length);
+  };
+  return { calls, restore: () => { globalThis.fetch = realFetch; } };
+}
+async function makeHook(env, who, events = ["price_alert"]) {
+  const hook = await call(env, "POST", "/api/webhooks", { ...who,
+    body: { name: "alerts", url: "https://example.com/hook",
+      event_types: events } });
+  assert.equal(hook.status, 201, hook.text);
+  return hook.body;
+}
+
+test("webhooks: signed delivery really POSTs, test, disable, " +
+  "validation", async () => {
     const env = makeEnv();
+    const rx = mockReceiver(() => new Response("ok", { status: 200 }));
+    try {
     assert.equal((await call(env, "POST", "/api/webhooks", { ...buyer,
       body: { name: "bad", url: "http://example.com/hook" } })).status,
       422);
@@ -268,23 +288,39 @@ test("webhooks: signed outbox delivery, test, disable, validation",
     const list = await call(env, "GET", "/api/webhooks", buyer);
     assert.ok(!list.text.includes(hook.body.secret));
     assert.ok(!list.text.includes("secret_hash"));
-    // Cited price alert enqueues a signed pending delivery.
+    // Cited price alert POSTs a signed delivery immediately.
     await call(env, "POST", "/api/watchlists", { ...buyer,
       body: { gpu: "H100", condition: "used",
         max_price_cents: 20000000 } });
+    assert.equal(rx.calls.length, 1);
+    assert.equal(rx.calls[0].url, "https://example.com/hook");
+    assert.equal(rx.calls[0].opts.method, "POST");
+    assert.equal(rx.calls[0].opts.redirect, "manual");
     const deliveries = await call(env, "GET",
       "/api/webhooks/deliveries", buyer);
     assert.equal(deliveries.body.deliveries.length, 1);
     const d = deliveries.body.deliveries[0];
-    assert.equal(d.status, "pending");
+    assert.equal(d.status, "sent");
+    assert.equal(d.attempts, 1);
+    assert.equal(d.last_status_code, 200);
+    assert.equal(d.last_error, null);
+    assert.ok(d.sent_at && d.last_attempt_at);
     assert.equal(d.event_type, "price_alert");
     verifySignature(hook.body.secret, d.payload, d.signature);
+    // Header signature verifies over the raw body as sent.
+    assert.equal(
+      rx.calls[0].opts.headers["x-blind-rfq-signature"], d.signature);
+    assert.equal(rx.calls[0].opts.headers["x-blind-rfq-event"],
+      "price_alert");
+    assert.equal(rx.calls[0].opts.body, canonical(d.payload));
     const other = await call(env, "GET", "/api/webhooks/deliveries",
       buyer2);
     assert.deepEqual(other.body.deliveries, []);
     const testD = await call(env, "POST",
       `/api/webhooks/${hook.body.webhook.id}/test`, { ...buyer, body: {} });
     assert.equal(testD.status, 201, testD.text);
+    assert.equal(testD.body.delivery.status, "sent");
+    assert.equal(testD.body.delivery.attempts, 1);
     verifySignature(hook.body.secret, testD.body.delivery.payload,
       testD.body.delivery.signature);
     await call(env, "POST",
@@ -293,6 +329,16 @@ test("webhooks: signed outbox delivery, test, disable, validation",
     assert.equal((await call(env, "POST",
       `/api/webhooks/${hook.body.webhook.id}/test`,
       { ...buyer, body: {} })).status, 409);
+    // Mutations + attempts are audit-logged.
+    const events = env.DB._sqlite.prepare(
+      "SELECT event FROM audit_events WHERE entity_type IN " +
+      "('webhook','webhook_delivery') ORDER BY id").all()
+      .map((r) => r.event);
+    assert.ok(events.includes("webhook_created"));
+    assert.ok(events.includes("webhook_delivery_sent"));
+    assert.ok(events.includes("webhook_test_sent"));
+    assert.ok(events.includes("webhook_disabled"));
+    } finally { rx.restore(); }
   });
 
 test("fleet register: cited-median valuation, serial, isolation",
@@ -489,3 +535,292 @@ test("api keys: e-sign and dispute freeze human-only, quote/RFQ kept",
           lead_days: 30, warranty_months: 12 } });
     assert.equal(quote.status, 201, quote.text);
   });
+
+test("webhooks: 500 stays retryable, manual retry delivers, " +
+  "non-owner denied", async () => {
+  const env = makeEnv();
+  let status = 500;
+  const rx = mockReceiver(() =>
+    new Response("receiver error body must not be stored",
+      { status }));
+  try {
+    const hook = await makeHook(env, buyer);
+    const id = hook.webhook.id;
+    const testD = await call(env, "POST",
+      `/api/webhooks/${id}/test`, { ...buyer, body: {} });
+    assert.equal(testD.status, 201, testD.text);
+    const d = testD.body.delivery;
+    assert.equal(d.status, "pending");
+    assert.equal(d.retryable, true);
+    assert.equal(d.attempts, 1);
+    assert.equal(d.last_status_code, 500);
+    assert.equal(d.last_error, "http_500");
+    assert.ok(d.next_attempt_at > d.last_attempt_at);
+    assert.ok(!JSON.stringify(d).includes("must not be stored"));
+    // Another participant: every mutation + retry is 404.
+    for (const act of ["test", "disable", "enable", "revoke"])
+      assert.equal((await call(env, "POST",
+        `/api/webhooks/${id}/${act}`, { ...buyer2, body: {} })).status,
+        404, act);
+    assert.equal((await call(env, "POST",
+      `/api/webhooks/deliveries/${d.id}/retry`,
+      { ...buyer2, body: {} })).status, 404);
+    // Owner retry forces an attempt despite backoff; now succeeds.
+    status = 200;
+    const retried = await call(env, "POST",
+      `/api/webhooks/deliveries/${d.id}/retry`,
+      { ...buyer, body: {} });
+    assert.equal(retried.status, 200, retried.text);
+    assert.equal(retried.body.delivery.status, "sent");
+    assert.equal(retried.body.delivery.attempts, 2);
+    assert.equal(retried.body.delivery.last_error, null);
+    assert.equal(rx.calls.length, 2);
+    // Terminal rows cannot be retried.
+    assert.equal((await call(env, "POST",
+      `/api/webhooks/deliveries/${d.id}/retry`,
+      { ...buyer, body: {} })).status, 409);
+  } finally { rx.restore(); }
+});
+
+test("webhooks: attempt cap 5 then failed; disabled hook not " +
+  "attempted", async () => {
+  const env = makeEnv();
+  const rx = mockReceiver(() => new Response("no", { status: 503 }));
+  try {
+    const hook = await makeHook(env, buyer);
+    const testD = await call(env, "POST",
+      `/api/webhooks/${hook.webhook.id}/test`, { ...buyer, body: {} });
+    const d = testD.body.delivery;
+    // Disable: manual retry is refused and spends no attempt.
+    await call(env, "POST",
+      `/api/webhooks/${hook.webhook.id}/disable`,
+      { ...buyer, body: {} });
+    assert.equal((await call(env, "POST",
+      `/api/webhooks/deliveries/${d.id}/retry`,
+      { ...buyer, body: {} })).status, 409);
+    assert.equal(rx.calls.length, 1);
+    await call(env, "POST",
+      `/api/webhooks/${hook.webhook.id}/enable`,
+      { ...buyer, body: {} });
+    let last = null;
+    for (let i = 0; i < 4; i++)
+      last = await call(env, "POST",
+        `/api/webhooks/deliveries/${d.id}/retry`,
+        { ...buyer, body: {} });
+    assert.equal(last.body.delivery.status, "failed");
+    assert.equal(last.body.delivery.attempts, 5);
+    assert.equal(last.body.delivery.retryable, false);
+    assert.equal(last.body.delivery.next_attempt_at, null);
+    assert.equal(rx.calls.length, 5);
+    assert.equal((await call(env, "POST",
+      `/api/webhooks/deliveries/${d.id}/retry`,
+      { ...buyer, body: {} })).status, 409);
+    assert.equal(rx.calls.length, 5);
+  } finally { rx.restore(); }
+});
+
+test("webhooks: receiver throw/timeout recorded, award flow " +
+  "unaffected", async () => {
+  const env = makeEnv();
+  const rx = mockReceiver(() => { throw new Error("conn refused"); });
+  try {
+    await makeHook(env, buyer, ["award"]);
+    const award = await call(env, "POST",
+      "/api/rfqs/rfq-sample-1/award",
+      { ...buyer, body: { quote_id: "quote-sample-b",
+        binding_ack: true } });
+    assert.equal(award.status, 200, award.text);
+    const deliveries = await call(env, "GET",
+      "/api/webhooks/deliveries", buyer);
+    assert.equal(deliveries.body.deliveries.length, 1);
+    const d = deliveries.body.deliveries[0];
+    assert.equal(d.event_type, "award");
+    assert.equal(d.status, "pending");
+    assert.equal(d.attempts, 1);
+    assert.match(d.last_error, /conn refused/);
+    assert.equal(d.payload.data.outcome, "awarded");
+  } finally { rx.restore(); }
+});
+
+test("webhooks: hanging receiver times out and records error",
+  async () => {
+    const env = makeEnv();
+    const rx = mockReceiver((url, opts) => new Promise((_, reject) => {
+      opts.signal.addEventListener("abort", () =>
+        reject(new Error("aborted")));
+    }));
+    try {
+      const hook = await makeHook(env, buyer);
+      const testD = await call(env, "POST",
+        `/api/webhooks/${hook.webhook.id}/test`,
+        { ...buyer, body: {} });
+      assert.equal(testD.body.delivery.status, "pending");
+      assert.equal(testD.body.delivery.attempts, 1);
+      assert.equal(testD.body.delivery.last_error,
+        "timeout_after_5000ms");
+      assert.equal(testD.body.delivery.last_status_code, null);
+    } finally { rx.restore(); }
+  });
+
+test("webhooks: SSRF URL in DB blocked at send, never fetched",
+  async () => {
+    const env = makeEnv();
+    const rx = mockReceiver(() => new Response("ok"));
+    try {
+      await call(env, "GET", "/api/webhooks", buyer); // migrate/seed
+      const db = env.DB._sqlite;
+      const when = new Date().toISOString();
+      db.prepare("INSERT INTO webhooks (id, participant_id, name, " +
+        "url, secret_hash, event_types_json, status, created_at, " +
+        "updated_at) VALUES ('whk-ssrf','buyer-1','evil'," +
+        "'https://169.254.169.254/latest','x','[\"price_alert\"]'," +
+        "'active',?,?)").run(when, when);
+      db.prepare("INSERT INTO webhook_deliveries (id, webhook_id, " +
+        "participant_id, event_type, payload_json, signature, " +
+        "status, attempts, created_at) VALUES ('whd-ssrf'," +
+        "'whk-ssrf','buyer-1','price_alert','{}','sha256=x'," +
+        "'pending',0,?)").run(when);
+      const r = await call(env, "POST",
+        "/api/webhooks/deliveries/whd-ssrf/retry",
+        { ...buyer, body: {} });
+      assert.equal(r.status, 200, r.text);
+      assert.equal(r.body.delivery.status, "failed");
+      assert.match(r.body.delivery.last_error, /blocked_url/);
+      assert.equal(rx.calls.length, 0);
+    } finally { rx.restore(); }
+  });
+
+test("webhooks: due retry swept on next enqueue", async () => {
+  const env = makeEnv();
+  let status = 500;
+  const rx = mockReceiver(() => new Response("x", { status }));
+  try {
+    await makeHook(env, buyer);
+    await call(env, "POST", "/api/watchlists", { ...buyer,
+      body: { gpu: "H100", condition: "used",
+        max_price_cents: 20000000 } });
+    let deliveries = (await call(env, "GET",
+      "/api/webhooks/deliveries", buyer)).body.deliveries;
+    assert.equal(deliveries[0].status, "pending");
+    const firstId = deliveries[0].id;
+    // Make the retry due, receiver recovers, next event sweeps it.
+    env.DB._sqlite.prepare("UPDATE webhook_deliveries SET " +
+      "next_attempt_at = '2020-01-01T00:00:00.000Z' WHERE id = ?")
+      .run(firstId);
+    status = 200;
+    await call(env, "POST", "/api/watchlists", { ...buyer,
+      body: { gpu: "A100", condition: "used",
+        max_price_cents: 7000000 } });
+    deliveries = (await call(env, "GET",
+      "/api/webhooks/deliveries", buyer)).body.deliveries;
+    const first = deliveries.find((d) => d.id === firstId);
+    assert.equal(first.status, "sent");
+    assert.equal(first.attempts, 2);
+  } finally { rx.restore(); }
+});
+
+test("webhooks: pre-delivery DB gains columns via migration",
+  async () => {
+    const oldSchema = SCHEMA
+      .replace("    last_attempt_at TEXT,\n", "")
+      .replace("    last_status_code INTEGER,\n", "");
+    assert.ok(!oldSchema.includes("last_attempt_at"));
+    const env = makeEnv(oldSchema);
+    const rx = mockReceiver(() => new Response("ok"));
+    try {
+      const hook = await makeHook(env, buyer);
+      const cols = env.DB._sqlite.prepare(
+        "SELECT name FROM pragma_table_info('webhook_deliveries')")
+        .all().map((r) => r.name);
+      assert.ok(cols.includes("last_attempt_at"));
+      assert.ok(cols.includes("last_status_code"));
+      const testD = await call(env, "POST",
+        `/api/webhooks/${hook.webhook.id}/test`,
+        { ...buyer, body: {} });
+      assert.equal(testD.body.delivery.status, "sent");
+      assert.equal(testD.body.delivery.last_status_code, 200);
+    } finally { rx.restore(); }
+  });
+test("templates: delete happy + denied; workspace UI wired inline",
+  async () => {
+    const env = makeEnv();
+    const created = await call(env, "POST", "/api/rfq-templates",
+      { ...buyer, body: { name: "delete me", payload: { ...RFQ_BODY } } });
+    assert.equal(created.status, 201, created.text);
+    const id = created.body.template.id;
+    // Another participant and the market role cannot delete it
+    // (404/403, no existence oracle beyond own rows).
+    assert.equal((await call(env, "POST",
+      `/api/rfq-templates/${id}/delete`, { ...buyer2, body: {} }))
+      .status, 404);
+    assert.equal((await call(env, "POST",
+      `/api/rfq-templates/${id}/delete`,
+      { role: "market", body: {} })).status, 403);
+    assert.equal((await call(env, "GET", "/api/rfq-templates", buyer))
+      .body.templates.length, 1);
+    const gone = await call(env, "POST",
+      `/api/rfq-templates/${id}/delete`, { ...buyer, body: {} });
+    assert.equal(gone.status, 200, gone.text);
+    assert.equal(gone.body.deleted, id);
+    assert.equal((await call(env, "GET", "/api/rfq-templates", buyer))
+      .body.templates.length, 0);
+    // Second delete is a clean 404, not a 500.
+    assert.equal((await call(env, "POST",
+      `/api/rfq-templates/${id}/delete`, { ...buyer, body: {} }))
+      .status, 404);
+    // UI: inline create form + inline delete confirm + key expiry
+    // + four-eyes pre-request + dealer inbox are all wired, with
+    // no browser dialog in the new controls.
+    const html = readFileSync(new URL("../web/index.html",
+      import.meta.url), "utf8");
+    for (const needle of ['id="wsTplForm"', 'id="ws-tpl-name"',
+        'id="ws-tpl-invited"', "data-ws-tpl-del-yes",
+        "data-ws-tpl-confirm", 'id="ws-keydays"',
+        'id="approvalRequestForm"', 'id="ar-approver"',
+        'api("/api/dealer/inbox?limit=50")',
+        'session.role === "dealer" && !quotedOnly'])
+      assert.ok(html.includes(needle), "missing UI: " + needle);
+    assert.ok(!html.includes(
+      "No templates yet — save one via the API"),
+      "API-only template hint replaced by the create form");
+  });
+
+test("api keys: expiry persisted, shown, and enforced", async () => {
+  const env = makeEnv();
+  const expiresAt = new Date(Date.now() + 90 * 86400e3).toISOString();
+  const created = await call(env, "POST", "/api/api-keys", { ...buyer,
+    body: { name: "expiring", scopes: ["read"],
+      expires_at: expiresAt } });
+  assert.equal(created.status, 201, created.text);
+  assert.equal(created.body.api_key.expires_at, expiresAt);
+  assert.equal(created.body.api_key.display_status, "active");
+  assert.equal(created.body.api_key.is_expired, false);
+  const keyH = { "x-api-key": created.body.secret };
+  assert.equal((await call(env, "GET", "/api/rfqs",
+    { headers: keyH })).status, 200);
+  // Past / malformed expiry is rejected at create.
+  for (const bad of [new Date(Date.now() - 1000).toISOString(),
+      "not-a-date", 12345]) {
+    const r = await call(env, "POST", "/api/api-keys", { ...buyer,
+      body: { name: "bad-expiry", expires_at: bad } });
+    assert.equal(r.status, 422, JSON.stringify(bad));
+    assert.equal(r.body.code, "invalid_expires_at");
+  }
+  // Once the expiry passes the key is a hard 401 and the list
+  // folds it to expired (not active, not revoked).
+  env.DB._sqlite.prepare(
+    "UPDATE api_keys SET expires_at = ? WHERE id = ?")
+    .run(new Date(Date.now() - 1000).toISOString(),
+      created.body.api_key.id);
+  const denied = await call(env, "GET", "/api/rfqs",
+    { headers: keyH });
+  assert.equal(denied.status, 401);
+  assert.equal(denied.body.code, "api_key_expired");
+  const list = await call(env, "GET", "/api/api-keys", buyer);
+  const row = list.body.api_keys
+    .find((k) => k.id === created.body.api_key.id);
+  assert.equal(row.display_status, "expired");
+  assert.equal(row.is_expired, true);
+  assert.equal(list.body.counts.expired, 1);
+  assert.equal(list.body.counts.active, 0);
+});

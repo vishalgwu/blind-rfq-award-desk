@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Award Desk — Owner Dashboard</title>
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.18">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.19">
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
@@ -179,6 +179,7 @@ const LABELS = {
   intake_owner_edited: "Intake fields edited by owner",
   trading_halted: "Trading halted", trading_resumed: "Trading resumed",
   serial_released: "Serial released",
+  policy_published: "Policy version published",
 };
 const humanise = (v) => {
   if (v === null || v === undefined || v === "") return "Not provided";
@@ -608,6 +609,176 @@ function collectExposureLimit(values) {
       "or leave blank for the default limit." };
   return { body: { exposure_limit_cents: cents } };
 }
+
+const ageText = (v) => {
+  const t = Date.parse(v || "");
+  if (!Number.isFinite(t)) return "—";
+  const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (mins < 60) return mins + "m ago";
+  if (mins < 1440) return Math.round(mins / 60) + "h ago";
+  return Math.round(mins / 1440) + "d ago";
+};
+function agentRevokeFormHtml(agent) {
+  const a = agent || {};
+  return ownerActionFormHtml({
+    id: "agentRevokeForm",
+    title: "Revoke agent",
+    sub: `<b>${esc(a.name || "Agent")}</b> (${idHtml(a.id, "agent UID")})` +
+      ` owned by ${esc(a.owner || "a participant")}. Revoking stops ` +
+      `this agent immediately; its past actions stay in the ` +
+      `hash-chained log and the revocation is audit-logged.`,
+    fields: actionConfirmCheck("agent-revoke-confirm",
+      "I understand this agent will stop working immediately."),
+    confirmLabel: "Revoke agent",
+  });
+}
+function collectAgentRevoke(values) {
+  if (!(values || {}).confirmed)
+    return { error: "Tick the confirmation box to revoke the agent." };
+  return { body: {} };
+}
+function agentsPolicyPublishFormHtml(names) {
+  const opts = (names || []).map((n) =>
+    `<option value="${esc(n)}">${esc(humanise(n))}</option>`).join("");
+  return ownerActionFormHtml({
+    id: "policyPublishForm",
+    title: "Publish new policy version",
+    sub: `Creates a new version and supersedes the current active ` +
+      `one — policies are never edited in place, and new intake ` +
+      `decisions record the version they used. Rule must be a JSON ` +
+      `object; thresholds are validated on the server. Example ` +
+      `confidence rule: <code>{"auto":0.95,"review_floor":0.90}</code>.`,
+    fields:
+      `<label for="policy-name">Policy</label>` +
+      `<select id="policy-name" data-action-field="name">${opts}</select>` +
+      `<label for="policy-rule">Rule (JSON object)</label>` +
+      `<textarea id="policy-rule" data-action-field="rule" rows="4" ` +
+      `placeholder='{"auto":0.95,"review_floor":0.90}'></textarea>` +
+      `<label for="policy-status">Status</label>` +
+      `<select id="policy-status" data-action-field="status">` +
+      `<option value="active">Active (supersedes current)</option>` +
+      `<option value="draft">Draft (not enforced yet)</option></select>` +
+      actionConfirmCheck("policy-confirm",
+        "I understand this publishes a new policy version."),
+    confirmLabel: "Publish policy version",
+  });
+}
+// Feedback loop + policy publish (Part 2). Self-contained render:
+// renderOwnerFeedbackLoopSection(data) paints the whole subsection
+// from GET /api/owner/feedback; wire() fetches it into the host in
+// the Policies view. Publishing is an inline action form (no
+// browser dialogs); the server re-validates strictly, supersedes
+// the previous active version atomically, and audit-logs it.
+const pctText = (v) => v === null || v === undefined ? "—"
+  : Math.round(v * 1000) / 10 + "%";
+function renderOwnerFeedbackLoopSection(d) {
+  const data = d || {};
+  const verdicts = data.by_verdict || {};
+  const bad = (verdicts.corrected || 0) + (verdicts.wrong || 0);
+  const rec = data.threshold_recommendation || {};
+  const drift = (data.drift || []).slice(-14);
+  return `<h2>Feedback &amp; calibration</h2>
+    <p class="muted">Human corrections from every participant
+      (notes and corrected values are PII-redacted before storage).
+      Calibration compares extraction confidence with how often a
+      human had to correct it — the evidence for the auto threshold.
+      Nothing auto-tunes: a threshold change is a human publishing a
+      new policy version above.</p>
+    <div class="kpis">
+      <div class="kpi"><div class="n">${num(data.total ?? 0)}</div>
+        <div class="l"><b>Feedback entries</b><br>all participants</div></div>
+      <div class="kpi"><div class="n">${num(bad)}</div>
+        <div class="l"><b>Corrected or wrong</b><br>${
+          pctText(data.total ? bad / data.total : null)} of feedback</div></div>
+      <div class="kpi"><div class="n">${num(verdicts.correct || 0)}</div>
+        <div class="l"><b>Marked correct</b><br>extraction confirmed</div></div>
+      <div class="kpi"><div class="n">${esc(humanise(rec.action || "keep"))}</div>
+        <div class="l"><b>Threshold recommendation</b><br>${
+          esc(rec.reason || "insufficient calibration data")}</div></div>
+    </div>
+    <h2>Calibration by confidence band</h2>` +
+    table([["Confidence band", (r) => esc(r.bucket)],
+      ["Feedback (n)", (r) => num(r.n)],
+      ["Correct", (r) => num(r.correct) + " (" +
+        pctText(r.correct_rate) + ")"],
+      ["Corrected / wrong", (r) => num(r.corrected_or_wrong ?? 0) +
+        " (" + pctText(r.correction_rate) + ")"]],
+      data.calibration, "No calibration data yet.") +
+    `<h2>Drift (last ${drift.length} day${drift.length === 1 ? "" : "s"})</h2>` +
+    table([["Day", (r) => esc(r.day)],
+      ["Intakes", (r) => num(r.intakes)],
+      ["Avg confidence", (r) => pctText(r.avg_confidence)],
+      ["Feedback", (r) => num(r.feedback)],
+      ["Correction rate", (r) => pctText(r.correction_rate)]],
+      drift, "No intake or feedback activity yet.") +
+    `<h2>Recent feedback (redacted)</h2>` +
+    table([["When", (r) => when(r.created_at)],
+      ["From", (r) => actorHtml(r.actor_name, r.actor_id,
+          r.actor_role) +
+        (r.agent_uid ? `<br><span class="muted">via agent</span> ` +
+          idHtml(r.agent_uid, "agent UID") : "")],
+      ["About", (r) => esc(humanise(r.entity_type)) + "<br>" +
+        idHtml(r.entity_id, "entity ID")],
+      ["Verdict", (r) => pill(humanise(r.verdict),
+        r.verdict === "correct" ? "good"
+        : r.verdict === "policy_violation" ? "bad" : "warn")],
+      ["Confidence", (r) => pctText(r.confidence) +
+        (r.kind || r.source_type
+          ? `<br><span class="muted">${esc([r.kind, r.source_type]
+              .filter(Boolean).map(humanise).join(" · "))}</span>` : "")],
+      ["Correction", (r) => {
+        const fields = r.corrected_fields || {};
+        return (Object.keys(fields).length ? fieldsHtml(fields)
+          : `<span class="muted">No field correction</span>`) +
+          (r.note ? `<br><span class="muted">${esc(r.note)}</span>` : "");
+      }]], data.feedback,
+      "No feedback yet. Participants can use “Correct this " +
+      "extraction” on an intake result.") +
+    (data.has_more
+      ? `<p class="muted">Showing the latest ${num((data.feedback || []).length)} ` +
+        `of ${num(data.total_count)} entries.</p>` : "");
+}
+function policyPublishFormHtml(policy) {
+  const pol = policy || {};
+  return ownerActionFormHtml({
+    id: "policyPublishForm",
+    title: "Publish new " + humanise(pol.name) + " version",
+    sub: `Current active version is v${num(pol.version)}. Publishing ` +
+      `creates a new version row and supersedes the current one in ` +
+      `the same atomic step; the old version is kept for audit and ` +
+      `decisions from then on use the new rule. The publish is ` +
+      `written to the audit log. Hard guardrails (PII redaction, ` +
+      `agents cannot bind) cannot be weakened.`,
+    fields:
+      `<input type="hidden" data-action-field="name" ` +
+      `value="${esc(pol.name || "")}">` +
+      `<label for="policy-status">Publish as</label>` +
+      `<select id="policy-status" data-action-field="status">` +
+      `<option value="active" selected>Active — takes effect now</option>` +
+      `<option value="draft">Draft — changes nothing live</option></select>` +
+      `<label for="policy-rule">Rule (JSON, strictly validated)</label>` +
+      `<textarea id="policy-rule" data-action-field="rule" rows="6" ` +
+      `spellcheck="false">${esc(JSON.stringify(pol.rule || {}, null, 2))}</textarea>` +
+      actionConfirmCheck("policy-confirm",
+        "I understand this publishes a new policy version."),
+    confirmLabel: "Publish policy version",
+  });
+}
+function collectPolicyPublish(values) {
+  const v = values || {};
+  const name = String(v.name ?? "").trim();
+  if (!name) return { error: "Policy name is missing — reopen the form." };
+  if (!["active", "draft"].includes(v.status))
+    return { error: "Choose Active or Draft." };
+  let rule;
+  try { rule = JSON.parse(String(v.rule ?? "")); }
+  catch { return { error: "Rule is not valid JSON." }; }
+  if (!rule || typeof rule !== "object" || Array.isArray(rule))
+    return { error: "Rule must be a JSON object." };
+  if (!v.confirmed)
+    return { error: "Tick the confirmation box to publish." };
+  return { body: { name, rule, status: v.status } };
+}
 const when = (v) => {
   if (!v) return "—";
   const t = Date.parse(v);
@@ -844,7 +1015,8 @@ const SECTIONS = [
   ["trades", "Trades"], ["trust", "Trust & disputes"],
   ["risk", "Risk controls"], ["market", "Prices & receipts"],
   ["people", "People & KYB"], ["ledger", "Ledger & fees"],
-  ["intake", "Intake review"], ["activity", "Audit"],
+  ["intake", "Intake review"], ["agents-feedback", "Agents & feedback"],
+  ["activity", "Audit"],
   ["notifications", "Notifications"], ["workspace", "Workspace"],
   ["policies", "Policies"], ["system", "System"],
 ];
@@ -857,6 +1029,7 @@ const ENDPOINTS = {
   notifications: "/api/owner/notifications?limit=50",
   workspace: "/api/owner/workspace?limit=150",
   intake: "/api/owner/intake?limit=150", trust: "/api/owner/trust",
+  "agents-feedback": "/api/owner/agents-feedback",
   policies: "/api/owner/policies", system: "/api/owner/health",
   risk: "/api/owner/risk",
 };
@@ -871,7 +1044,7 @@ function renderNotFound() {
   if (state.user && el) { el.innerHTML = body; return; }
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.18" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.19" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     ${body}</div></div>`;
 }
@@ -885,7 +1058,7 @@ window.addEventListener("hashchange", () => {
 function renderLogin(error) {
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.18" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.19" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     <h1>Log in as Owner</h1>
     <p class="sub">Company control room — separate from the buyer
@@ -943,7 +1116,7 @@ function renderLogin(error) {
 function renderShell() {
   $("#app").innerHTML = `<div class="shell">
     <aside class="rail">
-      <div class="brand"><img src="logo.svg?v=1.2.18" alt="Award Desk logo">
+      <div class="brand"><img src="logo.svg?v=1.2.19" alt="Award Desk logo">
         <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
       <nav class="nav">${SECTIONS.map(([id, label]) =>
         `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">
@@ -1038,6 +1211,29 @@ async function loadSection(id, force) {
 }
 function wire() {
   const gen = state.gen;
+  // Feedback loop subsection (Policies view): fetch owner feedback
+  // into its host; 15s reuse avoids a double fetch on cache paint.
+  const feedbackHost = $("#ownerFeedbackLoopHost");
+  if (feedbackHost) {
+    const cachedFb = state.feedbackLoopCache;
+    if (cachedFb && Date.now() - cachedFb.at < 15000) {
+      feedbackHost.innerHTML =
+        renderOwnerFeedbackLoopSection(cachedFb.data);
+    } else {
+      api("/api/owner/feedback?limit=50").then((data) => {
+        if (gen !== state.gen) return;
+        state.feedbackLoopCache = { at: Date.now(), data };
+        const host = $("#ownerFeedbackLoopHost");
+        if (host) host.innerHTML =
+          renderOwnerFeedbackLoopSection(data);
+      }).catch((e) => {
+        if (gen !== state.gen) return;
+        const host = $("#ownerFeedbackLoopHost");
+        if (host) host.innerHTML = `<h2>Feedback &amp; calibration</h2>` +
+          `<div class="err">Could not load feedback: ${esc(e.message)}</div>`;
+      });
+    }
+  }
   // Inline owner action form: Cancel discards and refocuses the
   // trigger; submit collects values, shows validation/API errors
   // inline with values kept, and only then calls the endpoint.
@@ -1075,6 +1271,26 @@ function wire() {
     const first = form.querySelector("[data-action-field]");
     if (first) first.focus();
   };
+  document.querySelectorAll("[data-policy-publish]").forEach((b) => {
+    b.onclick = () => {
+      const pol = (state.policyRows || {})[b.dataset.policyPublish];
+      if (!pol) return;
+      openActionForm("#policyPublishHost",
+        policyPublishFormHtml(pol), b, collectPolicyPublish,
+        async (body) => {
+          const r = await api("/api/owner/policies",
+            { method: "POST", body });
+          if (gen !== state.gen) return;
+          state.actionNotice = { section: "policies",
+            text: "Published " + humanise(r.policy.name) + " v" +
+              r.policy.version + " (" + r.policy.status + ")" +
+              (r.superseded
+                ? "; v" + r.superseded.version + " superseded." : ".") };
+          delete state.cache.policies;
+          loadSection("policies", true);
+        });
+    };
+  });
   document.querySelectorAll("[data-kyb]").forEach((b) => {
     b.onclick = async () => {
       b.disabled = true;
@@ -1295,6 +1511,90 @@ function wire() {
       }
     } catch (e) { showOwnerError(e.message, auditOlder); auditOlder.disabled = false; }
   };
+
+  document.querySelectorAll("[data-agent-revoke]").forEach((b) => {
+    b.onclick = () => openActionForm("#agentsActionHost",
+      agentRevokeFormHtml({ id: b.dataset.agentRevoke,
+        name: b.dataset.agentName || "",
+        owner: b.dataset.agentOwner || "" }), b,
+      collectAgentRevoke, async () => {
+        await api(`/api/owner/agents/${
+          encodeURIComponent(b.dataset.agentRevoke)}/revoke`,
+          { method: "POST", body: {} });
+        if (gen !== state.gen) return;
+        state.actionNotice = { section: "agents-feedback",
+          text: "Agent revoked — it can no longer act. " +
+            "Past actions remain in the hash-chained log." };
+        delete state.cache["agents-feedback"];
+        delete state.cache.overview;
+        loadSection("agents-feedback", true);
+      });
+  });
+  const verifyChain = document.querySelector("#verifyChain");
+  if (verifyChain) verifyChain.onclick = async () => {
+    const out = document.querySelector("#chainVerifyResult");
+    verifyChain.disabled = true;
+    try {
+      const r = await api(
+        "/api/owner/agents-feedback/verify-chain",
+        { method: "POST", body: {} });
+      if (gen !== state.gen) return;
+      if (out) out.innerHTML = r.ok
+        ? pill("Chain OK — " + num(r.count) + " entries verified",
+            "good")
+        : pill("Chain BROKEN at entry " + num(r.broken_at) +
+            " of " + num(r.count), "bad");
+    } catch (e) {
+      if (gen === state.gen && out)
+        out.innerHTML = pill("Verify failed: " + e.message, "bad");
+    } finally { verifyChain.disabled = false; }
+  };
+  const publishPolicy = document.querySelector("#publishPolicy");
+  if (publishPolicy) publishPolicy.onclick = () =>
+    openActionForm("#agentsActionHost",
+      agentsPolicyPublishFormHtml(
+        (state.agentsPolicyNames || [])), publishPolicy,
+      collectPolicyPublish, async (body) => {
+        const r = await api("/api/owner/policies",
+          { method: "POST", body });
+        if (gen !== state.gen) return;
+        state.actionNotice = { section: "agents-feedback",
+          text: "Policy published: " + humanise(r.policy.name) +
+            " v" + r.policy.version + " (" + r.policy.status +
+            "). Previous active version superseded." };
+        delete state.cache["agents-feedback"];
+        delete state.cache.policies;
+        loadSection("agents-feedback", true);
+      });
+  document.querySelectorAll("[data-receipt]").forEach((b) => {
+    b.onclick = async () => {
+      const host = $("#receiptHost");
+      if (!host) return;
+      b.disabled = true;
+      try {
+        const data = await api("/api/owner/trades/" +
+          encodeURIComponent(b.dataset.receipt) + "/receipt");
+        if (gen !== state.gen) return;
+        host.innerHTML = receiptPanelHtml(data);
+        host.scrollIntoView({ behavior: "smooth", block: "start" });
+        const close = $("[data-receipt-close]", host);
+        if (close) close.onclick = () => { host.innerHTML = ""; b.focus(); };
+        const dl = $("[data-receipt-download]", host);
+        if (dl) dl.onclick = () => {
+          const url = URL.createObjectURL(new Blob(
+            [JSON.stringify(data, null, 2)],
+            { type: "application/json" }));
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "receipt-" + b.dataset.receipt + ".json";
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        };
+      } catch (e) {
+        if (gen === state.gen) showOwnerError(e.message, b);
+      } finally { b.disabled = false; }
+    };
+  });
   document.querySelectorAll("[data-goto]").forEach((b) => {
     b.onclick = () => loadSection(b.dataset.goto);
   });
@@ -1305,6 +1605,61 @@ const head = (title, sub) => `<div class="row"><div class="grow">
   <h1>${esc(title)}</h1><p class="sub">${esc(sub)}</p></div>
   <button class="btn ghost small" id="refresh">Refresh</button></div>`;
 
+// One trade's immutable receipt chain (owner view). Current head is
+// labelled Current; corrected originals stay visible as Superseded
+// with their successor named — never presented as the live receipt.
+function receiptPanelHtml(data) {
+  const r = data.receipt || null;
+  const chain = data.chain || [];
+  const t = data.trade || {};
+  const fee = t.platform_fee || {};
+  const item = (x) => {
+    const current = x.is_current === true ||
+      x.chain_status === "current";
+    return `<li>${pill(current ? "Current" : "Superseded",
+        current ? "good" : "warn")} <b>${
+        esc(x.receipt_kind === "correction" ? "Correction"
+          : "Settlement")} receipt</b> ${idHtml(x.receipt_id,
+          "receipt ID")}<br>${esc(x.gpu)} × ${num(x.quantity)} · ${
+        esc(x.configuration)} · ${esc(conditionLabel(x.condition))} · ${
+        money(x.unit_cents)}/unit · <b>${money(x.total_cents)}</b>
+        total${x.sample ? " · " + pill("Sample", "warn") : ""}<br>
+        <span class="muted">Settled ${when(x.settled_at)} · issued ${
+        when(x.issued_at)}</span>` +
+      (x.supersedes_receipt_id
+        ? `<br><span class="muted">Supersedes ${
+            idHtml(x.supersedes_receipt_id, "receipt ID")}${
+            x.correction_reason ? " — reason: " +
+              esc(x.correction_reason) : ""}</span>` : "") +
+      (!current && x.superseded_by_receipt_id
+        ? `<br><span class="muted">Superseded by ${
+            idHtml(x.superseded_by_receipt_id, "receipt ID")} —
+            kept for audit, no longer live.</span>` : "") +
+      `<br><span class="muted">SHA-256</span> <code class="id"
+        data-copy="${esc(x.content_hash)}"
+        title="Click to copy full hash"
+        style="word-break:break-all">${esc(x.content_hash)}</code></li>`;
+  };
+  return `<div class="err ok" role="region"
+      aria-label="Trade receipt">
+    <b>Settlement receipt — trade ${idHtml(t.trade_id, "trade ID")}</b>
+    ${pill(t.settled ? "Settled" : statusLabel(t.status),
+      t.settled ? "good" : "warn")}<br>
+    <span class="muted">Confirmation ${idHtml(t.confirmation_id,
+      "confirmation ID")} · platform fee ${money(fee.fee_cents)}${
+      fee.bps ? ` (${num(fee.bps)} bps)` : ""} · trade created ${
+      when(t.created_at)} · settled ${when(t.settled_at)}.
+      Receipts are immutable; corrections append and supersede.</span>
+    ${r ? `<ul>${chain.map(item).join("")}</ul>`
+      : `<p class="muted">No receipt yet — issued when the trade
+          reaches Settled${t.status === "cancelled"
+            ? " (this trade was cancelled, so none will issue)"
+            : ""}.</p>`}
+    <button class="btn ghost small" type="button"
+      data-receipt-download>Download JSON</button>
+    <button class="btn ghost small" type="button"
+      data-receipt-close>Close receipt</button></div>`;
+}
 function auditRowHtml(r) {
   return "<tr><td>" + when(r.created_at) + "</td><td>" +
     esc(humanise(r.event)) +
@@ -1577,6 +1932,7 @@ const VIEWS = {
       (d.total_count ?? d.trades.length) + " binding awards and where each one sits in " +
       "settlement: confirmed → payment secured → shipped → delivered → " +
       "inspected → settled.") +
+      `<div id="receiptHost"></div>` +
       table([["Trade", (r) => `${esc(r.gpu)} × ${num(r.quantity)}` +
           (r.side ? `<br><span class="muted">${esc(sideLabel(r.side))}</span>` : "") +
           `<br>${idHtml(r.id, "trade ID")}`],
@@ -1603,7 +1959,12 @@ const VIEWS = {
         ["Logistics", (r) => logisticsHtml(r)],
         ["Insurance", (r) => insuranceHtml(r)],
         ["Created", (r) => when(r.created_at)],
-        ["Settled", (r) => when(r.settled_at)]], d.trades,
+        ["Settled", (r) => when(r.settled_at)],
+        ["Receipt", (r) => r.status === "settled"
+          ? `<button class="btn ghost small" type="button"
+              data-receipt="${esc(r.id)}">View receipt</button>`
+          : `<span class="muted">Issued at settlement</span>`]],
+        d.trades,
         "No trades yet.") +
       `<p class="muted">Documents, dispute freeze and serials for
         these trades are under
@@ -1724,6 +2085,10 @@ const VIEWS = {
         <div class="kpi"><div class="n">${num(published)}</div>
           <div class="l"><b>Published lanes</b><br>3+ receipts each</div></div>
       </div>
+      <p class="muted">Per-trade immutable receipts (current +
+        superseded correction chain) live on each settled trade:
+        <button class="btn ghost small" data-goto="trades">
+          View a trade receipt in Trades</button></p>
       <h2>Settled marks by lane</h2>` +
       table([["Lane", (r) => esc(r.gpu) + " " +
           esc(humanise(r.asset_type)) +
@@ -1933,7 +2298,7 @@ const VIEWS = {
     if (templates || templateTotal !== null)
       introParts.push("reusable request templates");
     introParts.push("API keys (metadata only)");
-    if (hasWebhookRows) introParts.push("signed webhook outbox");
+    if (hasWebhookRows) introParts.push("signed webhook deliveries");
     return head("Watchlists & fleet",
       introParts.join(", ") + ". " +
       (d.fleet_label ? d.fleet_label + ". " : "") +
@@ -1956,7 +2321,7 @@ const VIEWS = {
           <div class="l"><b>Request templates</b><br>saved by participants, listed below</div></div>` : ""}
         ${hasWebhookRows ? `<div class="kpi">
           <div class="n">${num(c.webhook_deliveries_pending)}</div>
-          <div class="l"><b>Webhook deliveries queued</b><br>signed, queued only — not sent</div></div>` : ""}
+          <div class="l"><b>Webhook deliveries pending</b><br>signed POSTs awaiting retry (max 5 attempts)</div></div>` : ""}
       </div>
       <h2>Fleet register</h2>
       ${table([["Serial", (r) => notProvided(r.serial)],
@@ -2047,7 +2412,7 @@ const VIEWS = {
             ? esc(r.event_types.map(humanise).join(", "))
             : `<span class="muted">Not provided</span>`],
           ["Status", (r) => statusPill(r.status)]], webhooks) : ""}
-      ${hasWebhookRows ? `<h2>Webhook deliveries (queued outbox)</h2>
+      ${hasWebhookRows ? `<h2>Webhook deliveries</h2>
       ${table([["When", (r) => when(r.created_at)],
         ["Participant", (r) => actorHtml(r.participant_name,
           r.participant_id)],
@@ -2055,12 +2420,18 @@ const VIEWS = {
         ["Request", (r) => r.rfq_id ? idHtml(r.rfq_id, "request ID")
           : `<span class="muted">No request</span>`],
         ["Status", (r) => r.status === "pending"
-          ? pill("Queued — not sent", "warn") : statusPill(r.status)],
+          ? pill("Pending retry", "warn")
+          : r.status === "sent" ? pill("Delivered", "good")
+          : statusPill(r.status)],
         ["Attempts", (r) => num(r.attempts ?? 0)],
+        ["Last result", (r) => r.last_status_code
+          ? "HTTP " + num(r.last_status_code)
+          : r.last_error ? esc(r.last_error)
+          : `<span class="muted">Not attempted yet</span>`],
         ["Signature", (r) => isBlank(r.signature)
           ? `<span class="muted">Not provided</span>`
           : esc(String(r.signature).slice(0, 23)) + "…"]],
-        deliveries, "No deliveries queued.")}` : ""}`;
+        deliveries, "No deliveries yet.")}` : ""}`;
   },
   intake(d) {
     state.intakeRows = Object.fromEntries((d.intake || [])
@@ -2122,17 +2493,168 @@ const VIEWS = {
           `<button class="btn small" data-intake-approve="${esc(r.intake_id)}">Approve</button> <button class="btn ghost small" data-intake-edit="${esc(r.intake_id)}">Edit fields</button> <button class="btn ghost small" data-intake-reject="${esc(r.intake_id)}">Reject</button>`]], d.intake,
         "No intake submissions yet. Upload a file on the buyer site.");
   },
-  policies(d) {
-    return head("Policies", "Versioned rules the system enforces. " +
-      "View only here — changing policy needs the operator token, " +
-      "so a stolen owner session cannot quietly weaken guardrails.") +
+
+  "agents-feedback"(d) {
+    state.agentsPolicyNames = d.policy_names || [];
+    const stats = d.feedback_stats || {};
+    const rec = stats.threshold_recommendation || {};
+    const counts = d.hitl_counts || {};
+    return head("Agents & feedback",
+      "The agentic layer, governed by a human. Agents escalate; " +
+      "the owner decides — human-in-the-loop is directed here. " +
+      "Agents never confirm below the review floor, bind awards, " +
+      "or release settlement.") +
+      actionNoticeHtml("agents-feedback") +
+      `<div id="agentsActionHost"></div>
+      <div class="kpis">
+        <div class="kpi ${counts.total ? "hot" : ""}"><div class="n">${
+          num(counts.total || 0)}</div>
+          <div class="l"><b>Waiting for a human</b><br>${
+            num(counts.intake_review || 0)} intake · ${
+            num(counts.four_eyes_approval || 0)} four-eyes · ${
+            num(counts.agent_escalation || 0)} agent escalations</div></div>
+        <div class="kpi"><div class="n">${num((d.agents || [])
+          .filter((a) => a.status === "active").length)}</div>
+          <div class="l"><b>Active agents</b><br>of ${
+            num((d.agents || []).length)} registered</div></div>
+        <div class="kpi"><div class="n">${num((d.chain || {}).count)}</div>
+          <div class="l"><b>Hash-chain entries</b><br>append-only ` +
+          `agent action log</div></div>
+        <div class="kpi"><div class="n">${num(stats.total || 0)}</div>
+          <div class="l"><b>Feedback entries</b><br>human corrections ` +
+          `feeding calibration</div></div>
+      </div>
+      <h2>Human-in-the-loop queue (directed to the owner)</h2>
+      <p class="muted">${esc(d.note || "")}</p>` +
+      table([["Waiting on", (r) => `<b>${esc(r.title)}</b><br>` +
+          idHtml(r.id, "item ID")],
+        ["From", (r) => actorHtml(r.actor_name, r.actor_id,
+          r.actor_role) + (r.agent_name
+          ? `<br><span class="muted">via agent ${
+              esc(r.agent_name)}</span>` : "")],
+        ["Confidence", (r) => typeof r.confidence === "number"
+          ? Math.round(r.confidence * 100) + "%" : "—"],
+        ["Age", (r) => ageText(r.created_at) + "<br>" +
+          `<span class="muted">${when(r.created_at)}</span>`],
+        ["Owner action", (r) => esc(r.action) +
+          (r.section && r.section !== "agents-feedback"
+            ? `<br><button class="btn ghost small" data-goto="${
+                esc(r.section)}">Open ${esc(r.section === "intake"
+                ? "Intake review" : "Risk controls")}</button>` : "")]],
+        d.hitl_queue,
+        "Nothing is waiting for a human decision.") +
+      `<h2>Registered agents</h2>` +
+      table([["Agent", (r) => `<b>${esc(r.name)}</b><br>` +
+          idHtml(r.agent_uid, "agent UID")],
+        ["Owned by", (r) => actorHtml(r.owner_name,
+          r.owner_participant_id, r.owner_role)],
+        ["Surface", (r) => esc(humanise(r.surface))],
+        ["Scopes", (r) => esc((r.scopes || []).join(", "))],
+        ["Status", (r) => statusPill(r.status) +
+          (r.revoked_at ? `<br><span class="muted">revoked ${
+            when(r.revoked_at)}</span>` : "")],
+        ["Created", (r) => when(r.created_at)],
+        ["Last seen", (r) => when(r.last_seen_at)],
+        ["", (r) => r.status === "active"
+          ? `<button class="btn ghost small" data-agent-revoke="${
+              esc(r.agent_uid)}" data-agent-name="${esc(r.name)}" ` +
+            `data-agent-owner="${esc(r.owner_name || "")}">Revoke</button>`
+          : `<span class="muted">—</span>`]],
+        d.agents, "No agents registered yet. A verified company " +
+        "registers one via the API; it appears here.") +
+      `<h2>Hash-chained action log</h2>
+      <p><button class="btn small" id="verifyChain">Verify chain</button>
+      <span id="chainVerifyResult" style="margin-left:10px"></span></p>` +
+      table([["#", (r) => num(r.id)],
+        ["When", (r) => when(r.created_at)],
+        ["Agent", (r) => esc(r.agent_name || "Agent") + "<br>" +
+          idHtml(r.agent_uid, "agent UID")],
+        ["Action", (r) => esc(r.action)],
+        ["Entity", (r) => esc(humanise(r.entity_type)) + "<br>" +
+          idHtml(r.entity_id, "entity ID")],
+        ["Decision", (r) => esc(humanise(r.threshold_decision))],
+        ["Outcome", (r) => esc(humanise(r.outcome))],
+        ["Confidence", (r) => typeof r.confidence === "number"
+          ? Math.round(r.confidence * 100) + "%" : "—"]],
+        d.agent_actions, "No agent actions logged yet.") +
+      `<h2>Feedback loop — calibration</h2>
+      <p class="muted">Human corrections by confidence band. ` +
+      `Recommendation: <b>${esc(humanise(rec.action || "keep"))}</b>` +
+      (rec.suggested_auto ? ` (suggested auto threshold ${
+        esc(rec.suggested_auto)})` : "") +
+      ` — ${esc(rec.reason || "")} Nothing auto-tunes; a human ` +
+      `publishes a new policy version below.</p>` +
+      table([["Confidence band", (r) => esc(r.bucket)],
+        ["Feedback n", (r) => num(r.n)],
+        ["Correct", (r) => num(r.correct)],
+        ["Correct rate", (r) => r.correct_rate === null ||
+          r.correct_rate === undefined ? "—"
+          : Math.round(r.correct_rate * 100) + "%"]],
+        stats.calibration, "No calibration data yet.") +
+      `<h2>Drift (by day)</h2>` +
+      table([["Day", (r) => esc(r.day)],
+        ["Intakes", (r) => num(r.intakes)],
+        ["Avg confidence", (r) => r.avg_confidence === null ||
+          r.avg_confidence === undefined ? "—"
+          : Math.round(r.avg_confidence * 100) + "%"],
+        ["Feedback", (r) => num(r.feedback)],
+        ["Correction rate", (r) => r.correction_rate === null ||
+          r.correction_rate === undefined ? "—"
+          : Math.round(r.correction_rate * 100) + "%"]],
+        stats.drift, "No drift data yet.") +
+      `<h2>Recent feedback (redacted)</h2>` +
+      table([["When", (r) => when(r.created_at)],
+        ["From", (r) => actorHtml(r.actor_name, r.actor_id,
+          r.actor_role) + (r.agent_uid
+          ? `<br><span class="muted">via agent</span>` : "")],
+        ["Verdict", (r) => pill(humanise(r.verdict),
+          r.verdict === "correct" ? "good" : "warn")],
+        ["Entity", (r) => esc(humanise(r.entity_type)) + "<br>" +
+          idHtml(r.entity_id, "entity ID")],
+        ["Corrected fields", (r) => fieldsHtml(r.corrected_fields)],
+        ["Note", (r) => isBlank(r.note)
+          ? `<span class="muted">—</span>` : esc(r.note)],
+        ["Confidence", (r) => typeof r.confidence === "number"
+          ? Math.round(r.confidence * 100) + "%" : "—"]],
+        d.feedback, "No feedback yet. Participants use " +
+        "\u201cCorrect this extraction\u201d on an intake result.") +
+      `<h2>Policy versions</h2>
+      <p><button class="btn small" id="publishPolicy">Publish new ` +
+      `policy version</button> <span class="muted">Owner-session ` +
+      `gated and audit-logged; the operator-token API still works.</span></p>` +
       table([["Policy", (r) => esc(humanise(r.name))],
         ["Version", (r) => "v" + num(r.version)],
         ["Status", (r) => statusPill(r.status)],
         ["Rule", (r) => fieldsHtml(r.rule)],
         ["Created by", (r) => actorHtml(r.created_by_name,
           r.created_by)],
-        ["When", (r) => when(r.created_at)]], d.policies);
+        ["When", (r) => when(r.created_at)]],
+        d.policies, "No policies yet.");
+  },
+  policies(d) {
+    state.policyRows = Object.fromEntries((d.policies || [])
+      .filter((r) => r.status === "active").map((r) => [r.name, r]));
+    return head("Policies", "Versioned rules the system enforces. " +
+      "Publishing creates a new version and supersedes the old one " +
+      "atomically (audit-logged, never edited in place); hard " +
+      "guardrails cannot be weakened. Feedback and calibration " +
+      "below are the evidence for threshold changes.") +
+      actionNoticeHtml("policies") +
+      `<div id="policyPublishHost"></div>` +
+      table([["Policy", (r) => esc(humanise(r.name))],
+        ["Version", (r) => "v" + num(r.version)],
+        ["Status", (r) => statusPill(r.status)],
+        ["Rule", (r) => fieldsHtml(r.rule)],
+        ["Created by", (r) => actorHtml(r.created_by_name,
+          r.created_by)],
+        ["When", (r) => when(r.created_at)],
+        ["", (r) => r.status === "active"
+          ? `<button class="btn ghost small" ` +
+            `data-policy-publish="${esc(r.name)}">` +
+            `Publish new version</button>`
+          : `<span class="muted">—</span>`]], d.policies) +
+      `<div id="ownerFeedbackLoopHost">` +
+      `<p class="muted">Loading feedback &amp; calibration…</p></div>`;
   },
   risk(d) {
     const cfg = d.config;

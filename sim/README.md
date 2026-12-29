@@ -28,12 +28,18 @@ failures with repro, ranked product fixes).
   London, Virginia, Texas and Mumbai; neocloud / enterprise / fund /
   university / miner-exit / lender; KYB verified/unverified mix.
   Unverified participants must be blocked (403) on intake and RFQ
-  creation. There is no onboarding API yet, so the harness inserts
-  participants directly into the fake D1, like the schema seed does.
+  creation. An onboarding API does exist (`POST
+  /api/participants/apply` + operator approve/reject), but the
+  harness still inserts its 100 participants directly into the fake
+  D1, like the schema seed does — bulk fixture setup with a
+  verified/unverified mix, not 100 application round-trips.
 - **Messy intake**: each verified participant submits one primary
   document through an assigned channel — Excel-CSV inventory,
-  PDF-extracted text, JSON payload, email, phone note, screenshot
-  OCR text (with character damage), TOML, WhatsApp shorthand,
+  PDF-extracted text, JSON payload, email, phone note, simulated
+  screenshot OCR text (`image_text`, with character damage — the
+  product's real screenshot path is dealer-only AI vision via
+  `POST /api/intake/image`, which the simulation does not exercise),
+  TOML, WhatsApp shorthand,
   Hinglish and Cantonese-English mix notes — via `POST /api/intake`.
   Extraction is scored field-by-field against generator ground
   truth; a human confirmer then confirms with ground-truth
@@ -76,6 +82,8 @@ simulation errors, unless the harness itself is at fault.
 - Human confirm uses ground truth; real confirmers err.
 - Quote dispersion is invented; it says nothing about real
   liquidity or prices.
-- PDF/Excel/screenshot binary parsing is client-side in the
-  product; the simulation feeds extracted text, including
-  simulated OCR damage.
+- The simulation feeds extracted text (including simulated OCR
+  damage) and never exercises the binary paths: in the product,
+  PDF parsing is a server-side reader, Excel extraction is
+  client-side, and dealer screenshots/photos are read by
+  server-side AI vision (image never stored).

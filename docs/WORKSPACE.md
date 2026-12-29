@@ -59,19 +59,38 @@ can still create RFQs and submit quotes.
 
 ## Signed webhooks
 
-`POST /api/webhooks` `{name, url, event_types}` (HTTPS, or HTTP on
-localhost; no embedded credentials). Event types:
-`rfq_published`, `quote_deadline`, `award`, `watchlist_alert`,
-`price_alert`. The secret (`whsec_…`) is shown once; only its
-SHA-256 hash is stored.
+`POST /api/webhooks` `{name, url, event_types}` (public HTTPS host
+only — private/loopback/link-local/reserved hosts and embedded
+credentials are rejected at creation and re-checked at send time;
+redirects are not followed). Event types: `rfq_published`,
+`quote_deadline`, `award`, `watchlist_alert`, `price_alert`. The
+secret (`whsec_…`) is shown once; only its SHA-256 hash is stored.
 
-Deliveries are queued in an outbox — **no external send is
-connected**. Each `webhook_deliveries` row carries the canonical
-JSON payload and `signature = "sha256=" + HMAC-SHA256(key =
-SHA-256(secret), canonical payload)`, so a receiver holding the
-secret can recompute the key and verify. Inspect with
-`GET /api/webhooks/deliveries`; queue a signed test row with
-`POST /api/webhooks/:id/test`; `disable`/`enable` toggle delivery.
+**Deliveries are really sent.** On each event the Worker POSTs the
+canonical JSON payload to the URL immediately after enqueue
+(5-second timeout), with headers `x-blind-rfq-signature:
+sha256=<hex>`, `x-blind-rfq-event` and `x-blind-rfq-delivery`.
+The signature is `HMAC-SHA256(key = raw SHA-256(secret) bytes,
+raw request body)`, so a receiver holding the secret recomputes
+the key and verifies over the body as received. Any 2xx is
+`sent`; a non-2xx, network error or timeout stays `pending` with
+exponential backoff (30s → 240s) and retries up to **5 attempts**,
+then terminal `failed`. Response bodies are never stored — only
+`last_status_code`, a truncated `last_error`, `attempts` and
+`last_attempt_at`. A receiver failure never breaks the trade flow
+that produced the event.
+
+Retry triggers (there is no cron scheduler on the free tier, so
+nothing retries on a timer): the participant's next webhook event
+sweeps their due retries, or `POST
+/api/webhooks/deliveries/:id/retry` forces one attempt now.
+Inspect with `GET /api/webhooks/deliveries`;
+`POST /api/webhooks/:id/test` sends a real signed test delivery
+and reports its outcome; `disable`/`enable` toggle delivery
+(pending rows of a disabled hook are not attempted) and `revoke`
+is terminal. All webhook mutations and delivery attempts are
+audit-logged. The Workspace UI exposes Send test / Disable /
+Enable / Revoke per webhook and Retry now per pending delivery.
 
 ## Fleet register
 
@@ -104,4 +123,4 @@ Watchlist and fleet responses carry the stored `condition`
 `GET /api/owner/workspace` (owner dashboard, "Watchlists & fleet")
 shows counts, the fleet register with cited-median values,
 watchlists, API-key metadata (never hashes or secrets) and the
-signed webhook outbox.
+signed webhook deliveries with attempts/outcomes.

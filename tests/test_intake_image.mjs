@@ -1,4 +1,4 @@
-// v1.2.18: dealer-only screenshot/photo intake via AI vision.
+// v1.2.19: dealer-only screenshot/photo intake via AI vision.
 // Buyer rejected server-side; image bytes never persisted.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -42,8 +42,9 @@ const makeEnv = (extra = {}) => ({ DB: fakeD1(),
   AUTH_ALLOW_HEADER_ACTORS: "1", ADMIN_TOKEN: "test-admin-token",
   ASSETS: { fetch: async () => new Response("static",
     { status: 200 }) }, ...extra });
-async function call(env, method, path, { role, actor, body } = {}) {
-  const h = {};
+async function call(env, method, path,
+    { role, actor, body, headers = {} } = {}) {
+  const h = { ...headers };
   if (role) h["x-role"] = role;
   if (actor) h["x-actor"] = actor;
   if (body !== undefined) h["content-type"] = "application/json";
@@ -207,6 +208,43 @@ test("no key / vision error: honest ocr_required needs_review",
       assert.ok(r2.body.guardrails.review_flags
         .includes("ocr_required"));
     } finally { globalThis.fetch = realFetch; }
+  });
+
+test("agent image intake: intake:create scope, dealer-owner only",
+  async () => {
+    const env = makeEnv();
+    const mkAgent = async (who, scopes) => {
+      const res = await call(env, "POST", "/api/agents",
+        { ...who, body: { name: "img", surface: "api", scopes } });
+      assert.equal(res.status, 201, res.text);
+      return { "x-agent-uid": res.body.agent.agent_uid,
+        "x-agent-token": res.body.agent_token };
+    };
+    // Dealer-owned agent with intake:create: image intake works
+    // (no vision key here, so honest ocr_required needs_review).
+    const dealerAgent = await mkAgent(dealer, ["read", "intake:create"]);
+    const ok = await call(env, "POST", "/api/intake/image",
+      { headers: dealerAgent,
+        body: { filename: "q.png", content_base64: pngB64() } });
+    assert.equal(ok.status, 201, ok.text);
+    assert.equal(ok.body.source_type, "image");
+    assert.equal(ok.body.status, "needs_review");
+    // Dealer-owned agent without the scope: scope_denied.
+    const noScope = await mkAgent(dealer, ["read"]);
+    const denied = await call(env, "POST", "/api/intake/image",
+      { headers: noScope,
+        body: { filename: "q.png", content_base64: pngB64() } });
+    assert.equal(denied.status, 403, denied.text);
+    assert.equal(denied.body.code, "scope_denied");
+    assert.equal(denied.body.required_scope, "intake:create");
+    // Buyer-owned agent, even with intake:create: dealer_only,
+    // because the owning participant's role decides.
+    const buyerAgent = await mkAgent(buyer, ["read", "intake:create"]);
+    const buyerDenied = await call(env, "POST", "/api/intake/image",
+      { headers: buyerAgent,
+        body: { filename: "q.png", content_base64: pngB64() } });
+    assert.equal(buyerDenied.status, 403, buyerDenied.text);
+    assert.equal(buyerDenied.body.code, "dealer_only");
   });
 
 test("role feature visibility: nav + dealer-only image UI", () => {

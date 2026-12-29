@@ -520,3 +520,59 @@ test("directory private; newly approved participant is invitable; " +
     assert.ok(html.includes("Buyer1-Sample-2026!"));
     assert.ok(html.includes("DealerE-Sample-2026!"));
   });
+
+test("four-eyes pre-request: designate, approve, award; denied paths",
+  async () => {
+    const env = makeEnv(
+      { FOUR_EYES_AWARD_THRESHOLD_CENTS: "15000000" });
+    const id = await makeRfq(env);
+    const q = await quote(env, id, dealerB, 21000000);
+    assert.equal(q.status, 201, JSON.stringify(q.body));
+    const quoteId = q.body.quote.id;
+    // Only the creator may pre-request: a bidder and another
+    // buyer are denied before any approval row exists.
+    for (const who of [dealerB, buyer2]) {
+      const r = await call(env, "POST",
+        `/api/rfqs/${id}/award-approvals`,
+        { ...who, body: { quote_id: quoteId,
+          approver_id: "buyer-2" } });
+      assert.ok([403, 404].includes(r.status),
+        JSON.stringify(r.body));
+    }
+    // Ineligible approvers get the one generic error (creator,
+    // invited bidder, unknown id) — no unmasking oracle.
+    for (const bad of ["buyer-1", "dealer-a", "nobody"]) {
+      const r = await call(env, "POST",
+        `/api/rfqs/${id}/award-approvals`,
+        { ...buyer, body: { quote_id: quoteId, approver_id: bad } });
+      assert.equal(r.status, 422, bad);
+      assert.equal(r.body.code, "invalid_approver");
+    }
+    // Creator designates buyer-2 before awarding.
+    const req = await call(env, "POST",
+      `/api/rfqs/${id}/award-approvals`,
+      { ...buyer, body: { quote_id: quoteId,
+        approver_id: "buyer-2" } });
+    assert.equal(req.status, 201, JSON.stringify(req.body));
+    assert.equal(req.body.approval.status, "pending");
+    assert.equal(req.body.approval.approver_kind, "participant");
+    assert.equal(req.body.approval.total_cents, undefined);
+    assert.ok(req.body.approval.expires_at);
+    // Re-requesting the same terms reuses the pending approval.
+    const again = await call(env, "POST",
+      `/api/rfqs/${id}/award-approvals`,
+      { ...buyer, body: { quote_id: quoteId,
+        approver_id: "buyer-2" } });
+    assert.equal(again.status, 201, JSON.stringify(again.body));
+    assert.equal(again.body.approval.id, req.body.approval.id);
+    // Award still blocked while pending; approver approves;
+    // then the award binds exactly once.
+    assert.equal((await award(env, id, quoteId)).status, 409);
+    const ok = await call(env, "POST",
+      `/api/award-approvals/${req.body.approval.id}/approve`,
+      { ...buyer2, body: {} });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    const done = await award(env, id, quoteId);
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    assert.equal(done.body.four_eyes.approval.status, "consumed");
+  });
