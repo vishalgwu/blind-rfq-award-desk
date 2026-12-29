@@ -37,7 +37,7 @@ import {
 import { json, jsonCached, fail } from "./http.js";
 import { rateLimit } from "./ratelimit.js";
 import {
-  siteOf, clearSessionCookie, hasSessionCookie, withDeadCookieCleared,
+  siteOf, siteConfigFail, clearSessionCookie, hasSessionCookie, withDeadCookieCleared,
   sessionAuth, authenticate, handleLogin, handleLogout, handleMe,
   handleChangePassword,
 } from "./auth.js";
@@ -49,7 +49,8 @@ import {
 import { PDF_MAX_BYTES, bytesToLatin1, latin1ToBytes, extractPdfText } from "./pdf.js";
 import {
   thresholds, evaluatePolicies, loadActivePolicies, policyVersions,
-  policyRule, thresholdFromPolicies, policyDecisionStmt, detectDestination,
+  policyRule, thresholdFromPolicies, policyDecisionStmt,
+  policyDecisionStmtGated, detectDestination,
   handleListPolicies, handleCreatePolicy,
 } from "./policy.js";
 
@@ -65,7 +66,7 @@ function riskConfig(env) {
   };
   const cents = (v, d) => {
     const n = Number(v);
-    return Number.isSafeInteger(n) && n > 0 ? n : d;
+    return Number.isSafeInteger(n) && n > 0 && n <= d * 100 ? n : d;
   };
   return {
     collar_high_multiplier: mult(env && env.PRICE_COLLAR_HIGH_MULTIPLIER,
@@ -260,18 +261,45 @@ async function loadAliasSecret(db) {
         .bind("quote_alias"),
     ]);
     const row = out && out[2] && out[2].results && out[2].results[0];
-    _aliasSecret = row && row.value ? row.value : fresh;
+    if (row && typeof row.value === "string" &&
+        row.value.length >= 32) {
+      _aliasSecret = row.value;
+      _aliasSecretByDb.set(db, _aliasSecret);
+      return _aliasSecret;
+    }
+    // Stored value missing/short (manual edit, partial restore):
+    // repair it in place so every isolate converges on one secret.
+    const repaired = await db.prepare(
+      "UPDATE system_secrets SET value = ? WHERE key = ? AND " +
+      "(value IS NULL OR length(value) < 32)")
+      .bind(fresh, "quote_alias").run();
+    if (repaired.meta && repaired.meta.changes === 1) {
+      _aliasSecret = fresh;
+      _aliasSecretByDb.set(db, _aliasSecret);
+      return _aliasSecret;
+    }
+    const reread = await db.prepare(
+      "SELECT value FROM system_secrets WHERE key = ?")
+      .bind("quote_alias").first();
+    if (reread && typeof reread.value === "string" &&
+        reread.value.length >= 32) {
+      _aliasSecret = reread.value;
+      _aliasSecretByDb.set(db, _aliasSecret);
+      return _aliasSecret;
+    }
+    _aliasSecret = fresh;
+    return _aliasSecret;
   } catch (err) {
     // Never 503 the API over the alias key: fall back to a
-    // per-isolate secret (aliases still resolve within the isolate;
-    // the next cold start retries persisting).
+    // per-isolate secret for THIS request only. It is deliberately
+    // not cached, so the next request retries persisting instead of
+    // this isolate issuing aliases no other isolate can resolve.
     console.error(JSON.stringify({ level: "error",
       message: "alias secret load failed, using ephemeral: " +
         String(err && err.message || err) }));
     _aliasSecret = fresh;
+    return _aliasSecret;
   }
-  _aliasSecretByDb.set(db, _aliasSecret);
-  return _aliasSecret;
 }
 function anonQuoteId(rfqId, quoteId) {
   const s = String(_aliasSecret || "") + "\0" +
@@ -426,6 +454,20 @@ async function buildReceipt({ tradeId, kind = "settlement", supersedes = null,
   const payloadJson = canonical(payload);
   return { ...payload, payload_json: payloadJson,
     content_hash: await sha256Hex(payloadJson) };
+}
+function receiptInsertStmtGated(db, r, gateSql, gateBinds = []) {
+  return db.prepare(
+    "INSERT INTO receipts (id, trade_id, receipt_kind, " +
+    "supersedes_receipt_id, correction_reason, gpu, asset_type, " +
+    "condition, configuration, unit_cents, quantity, total_cents, " +
+    "unit, is_sample, settled_at, issued_at, payload_json, " +
+    "content_hash) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE " +
+    gateSql)
+    .bind(r.receipt_id, r.trade_id, r.receipt_kind,
+      r.supersedes_receipt_id, r.correction_reason, r.gpu, r.asset_type,
+      r.condition, r.configuration, r.unit_cents, r.quantity,
+      r.total_cents, r.unit, r.is_sample, r.settled_at, r.issued_at,
+      r.payload_json, r.content_hash, ...gateBinds);
 }
 function receiptInsertStmt(db, r, orIgnore = false) {
   return db.prepare(
@@ -660,7 +702,7 @@ const ITEM7_TABLES_SQL = [
 // Core-schema migration version. Bump whenever ensureCoreSchema gains
 // a step; the marker row in system_secrets lets steady-state cold
 // starts skip the whole migration after one probe query.
-const CORE_SCHEMA_VERSION = "2026-12-29-batch-v11";
+const CORE_SCHEMA_VERSION = "2026-12-29-batch-v12";
 // P2 repairs (2026-12-28 audit), all idempotent and Sample-scoped
 // where they rewrite history: a Sample quote cannot predate its
 // request or expire before it was placed; Sample companies get a
@@ -766,7 +808,11 @@ async function ensureCoreSchema(db) {
     console.error(JSON.stringify({ level: "error",
       message: "core schema ensure failed (degraded): " +
         String(err && err.message || err) }));
-    _coreSchemaReady.add(db);
+    // Not marked ready: the next request retries the migration
+    // instead of this isolate serving degraded schema until
+    // recycle. Still load the alias secret so aliases are never
+    // an unkeyed hash of a guessable quote id.
+    try { await loadAliasSecret(db); } catch { /* ephemeral set */ }
   }
 }
 async function ensureCoreSchemaInner(db) {
@@ -805,12 +851,14 @@ async function ensureCoreSchemaInner(db) {
     // Cache an existing alias secret even when the marker is stale:
     // finish() then skips its loadAliasSecret D1 batch entirely.
     const alias = rows.find((r) => r.key === "quote_alias");
-    if (alias && alias.value) {
+    if (alias && typeof alias.value === "string" &&
+        alias.value.length >= 32) {
       _aliasSecret = alias.value;
       _aliasSecretByDb.set(db, alias.value);
     }
     if (marker && marker.value === CORE_SCHEMA_VERSION) {
-      if (!alias || !alias.value) await loadAliasSecret(db);
+      if (!alias || !alias.value || alias.value.length < 32)
+        await loadAliasSecret(db);
       // Sample board must never look expired, but the roll-forward
       // in the gated migration only runs on a version bump: ~48h
       // later open samples sit past deadline. Roll once per
@@ -872,6 +920,9 @@ async function ensureCoreSchemaInner(db) {
       collar_status: "TEXT", collar_reference_cents: "INTEGER",
       collar_ratio: "REAL",
       collar_confirmed: "INTEGER NOT NULL DEFAULT 0" },
+    participant_applications: { decision_token: "TEXT" },
+    intake_submissions: { confirm_claimed_at: "TEXT",
+      confirm_claim_token: "TEXT" },
     notifications: {
       channel: "TEXT NOT NULL DEFAULT 'in_app'",
       status: "TEXT NOT NULL DEFAULT 'pending'",
@@ -890,17 +941,22 @@ async function ensureCoreSchemaInner(db) {
       "SELECT name FROM pragma_table_info('market_observations')"),
     db.prepare("SELECT name FROM pragma_table_info('notifications')"),
     db.prepare(
+      "SELECT name FROM pragma_table_info('participant_applications')"),
+    db.prepare(
+      "SELECT name FROM pragma_table_info('intake_submissions')"),
+    db.prepare(
       "SELECT name, sql FROM sqlite_master WHERE type = 'table' " +
       "AND name IN ('quotes','notifications','trade_inspections'," +
       "'participant_applications','system_secrets')"),
   ]);
   const probe = [];
   ["participants", "rfqs", "quotes", "trades",
-    "market_observations", "notifications"]
+    "market_observations", "notifications",
+    "participant_applications", "intake_submissions"]
     .forEach((t, i) => {
       for (const r of probeBatch[i].results) probe.push({ t, name: r.name });
     });
-  for (const r of probeBatch[6].results) {
+  for (const r of probeBatch[8].results) {
     probe.push({ t: "table", name: r.name });
     if (r.name === "quotes")
       probe.push({ t: "quotes_sql", name: r.sql });
@@ -914,7 +970,10 @@ async function ensureCoreSchemaInner(db) {
       "INSERT INTO system_secrets (key, value) VALUES " +
       "('core_schema_version', ?) ON CONFLICT(key) DO UPDATE SET " +
       "value = excluded.value").bind(CORE_SCHEMA_VERSION).run());
-    _coreSchemaReady.add(db);
+    // Only a fully migrated isolate is marked ready: a degraded one
+    // retries on the next request instead of serving broken schema
+    // until recycle.
+    if (allOk) _coreSchemaReady.add(db);
   };
   if (![...have].some((k) => k.startsWith("rfqs."))) {
     // Empty database: create schema + seed automatically, no manual
@@ -1665,6 +1724,8 @@ function invitedList(rfq) {
   // JSON array, a scalar participant id, a double-encoded array,
   // or an array with a trailing comma. Otherwise such a row could
   // appear in list SQL but 404 in detail.
+  if (Array.isArray(rfq.invited_dealers))
+    return rfq.invited_dealers.filter((x) => typeof x === "string");
   let raw = rfq.invited_dealers || "[]";
   for (let depth = 0; depth < 3; depth++) {
     try {
@@ -2025,6 +2086,35 @@ async function getRfq(db, id) {
 async function getTradeForRfq(db, rfqId) {
   return db.prepare(TRADE_SELECT + " WHERE t.rfq_id = ?").bind(rfqId).first();
 }
+// Lazy expiry: a non-Sample open RFQ past its quote deadline becomes
+// expired (quotes expire, pending approvals lapse) on read paths.
+// Sample deadlines roll forward instead and are never expired here.
+// The creator can revive an expired RFQ by extending the deadline.
+async function expirePastDeadlineRfqs(db) {
+  const when = nowIso();
+  const any = await db.prepare(
+    "SELECT 1 AS x FROM rfqs WHERE status = 'open' AND is_sample = 0 " +
+    "AND quote_deadline_at IS NOT NULL AND quote_deadline_at <= ? " +
+    "LIMIT 1").bind(when).first();
+  if (!any) return;
+  await db.batch([
+    db.prepare(
+      "UPDATE quotes SET status = 'expired' WHERE status = 'submitted' " +
+      "AND rfq_id IN (SELECT id FROM rfqs WHERE status = 'open' " +
+      "AND is_sample = 0 AND quote_deadline_at IS NOT NULL " +
+      "AND quote_deadline_at <= ?)").bind(when),
+    db.prepare(
+      "UPDATE award_approvals SET status = 'expired' " +
+      "WHERE status IN ('pending','approved') AND rfq_id IN " +
+      "(SELECT id FROM rfqs WHERE status = 'open' AND is_sample = 0 " +
+      "AND quote_deadline_at IS NOT NULL AND quote_deadline_at <= ?)")
+      .bind(when),
+    db.prepare(
+      "UPDATE rfqs SET status = 'expired' WHERE status = 'open' " +
+      "AND is_sample = 0 AND quote_deadline_at IS NOT NULL " +
+      "AND quote_deadline_at <= ?").bind(when),
+  ]);
+}
 
 // Full role-filtered detail for one RFQ. Caller has checked visibility.
 // One db.batch = one D1 round trip for quotes + trade + audit.
@@ -2059,17 +2149,29 @@ async function rfqDetails(db, rfqs, auth) {
     auth.role === "market"
       ? db.prepare("SELECT * FROM audit_events WHERE 1 = 0")
       : db.prepare(
-          "SELECT * FROM audit_events WHERE rfq_id IN (" + ph + ") " +
-          "ORDER BY created_at, id")
+          // Latest 50 audit rows per RFQ, never an unbounded load.
+          "SELECT * FROM (SELECT *, ROW_NUMBER() OVER " +
+          "(PARTITION BY rfq_id ORDER BY created_at DESC, id DESC) " +
+          "AS _rn FROM audit_events WHERE rfq_id IN (" + ph + ")) " +
+          "WHERE _rn <= 50 ORDER BY created_at, id")
           .bind(...ids),
     db.prepare(
+      // Only participants referenced by this page (creator, quoters,
+      // invitees, audit actors, caller) — not the whole roster.
       "SELECT p.id, p.name, p.role, " +
       "COALESCE(a.contact_email, u.email) AS contact_email " +
       "FROM participants p " +
       "LEFT JOIN participant_applications a " +
       " ON a.participant_id = p.id " +
       "LEFT JOIN users u ON u.participant_id = p.id " +
-      "WHERE p.kyb_status = 'verified'"),
+      "WHERE p.kyb_status = 'verified' AND (p.id = ? OR p.id IN " +
+      "(SELECT buyer_id FROM rfqs WHERE id IN (" + ph + ") " +
+      "UNION SELECT dealer_id FROM quotes WHERE rfq_id IN (" + ph + ") " +
+      "UNION SELECT actor_id FROM audit_events " +
+      "WHERE rfq_id IN (" + ph + ") " +
+      "UNION SELECT je.value FROM rfqs r2, " +
+      "json_each(r2.invited_dealers) je WHERE r2.id IN (" + ph + ")))")
+      .bind(auth.actor || "", ...ids, ...ids, ...ids, ...ids),
   ]);
   const actorNames = Object.fromEntries(
     partRes.results.map((p) => [p.id, p.name]));
@@ -2396,6 +2498,34 @@ function auditStmt(db, rfqId, entityType, entityId, actorId, event, detail, when
     "event, detail_json, created_at) VALUES (?,?,?,?,?,?,?)")
     .bind(rfqId, entityType, entityId, actorId, event,
       JSON.stringify(detail || {}), when);
+}
+
+// Same audit insert, but only fires when gateSql (an EXISTS/NOT EXISTS
+// predicate over current DB state) holds at batch execution time.
+// Conditional-write batches use this so a concurrency loser whose
+// UPDATE/INSERT matched 0 rows writes no audit/idempotency rows.
+function auditStmtGated(db, rfqId, entityType, entityId, actorId, event,
+    detail, when, gateSql, gateBinds = []) {
+  return db.prepare(
+    "INSERT INTO audit_events (rfq_id, entity_type, entity_id, actor_id, " +
+    "event, detail_json, created_at) SELECT ?,?,?,?,?,?,? WHERE " + gateSql)
+    .bind(rfqId, entityType, entityId, actorId, event,
+      JSON.stringify(detail || {}), when, ...gateBinds);
+}
+function journalStmtsGated(db, tradeId, memo, lines, when, gateSql,
+    gateBinds = []) {
+  const debits = lines.reduce((s, l) => s + l[1], 0);
+  const credits = lines.reduce((s, l) => s + l[2], 0);
+  if (debits !== credits || debits <= 0)
+    throw new Error("unbalanced journal " + memo);
+  const journalId = uid("jrnl");
+  return lines.map(([account, debit, credit]) =>
+    db.prepare(
+      "INSERT INTO ledger_entries (journal_id, trade_id, account, " +
+      "debit_cents, credit_cents, memo, created_at) " +
+      "SELECT ?,?,?,?,?,?,? WHERE " + gateSql)
+      .bind(journalId, tradeId, account, debit, credit, memo, when,
+        ...gateBinds));
 }
 
 // Notifications outbox: events recorded for recipients to pull via
@@ -2989,6 +3119,9 @@ async function handleCreateApiKey(db, auth, body) {
       return fail(422, "expires_at must be a future ISO timestamp",
         "invalid_expires_at");
     expiresAt = new Date(body.expires_at).toISOString();
+    if (expiresAt <= nowIso())
+      return fail(422, "expires_at must be in the future",
+        "invalid_expires_at");
   }
   const secret = "ak_" + crypto.randomUUID().replace(/-/g, "") +
     crypto.randomUUID().replace(/-/g, "");
@@ -3427,6 +3560,17 @@ function idemStoreStmt(db, actor, key, endpoint, bodyText, status, payload) {
     .bind(actor, key, endpoint, hashOf(bodyText), status, JSON.stringify(payload));
 }
 
+function idemStoreStmtGated(db, actor, key, endpoint, bodyText, status,
+    payload, gateSql, gateBinds = []) {
+  if (!key) return null;
+  return db.prepare(
+    "INSERT OR IGNORE INTO idempotency_keys " +
+    "(actor_id, key, endpoint, request_hash, status_code, response_json) " +
+    "SELECT ?,?,?,?,?,? WHERE " + gateSql)
+    .bind(actor, key, endpoint, hashOf(bodyText), status,
+      JSON.stringify(payload), ...gateBinds);
+}
+
 // Handlers
 async function handleHealth(db, auth) {
   // Health is not an activity oracle: no global table counts for
@@ -3507,24 +3651,31 @@ async function handleParticipants(db, auth) {
 }
 
 async function handleBootstrap(db, auth, url) {
-  // Optional ?limit=N caps RFQ details (most recent page via SQL
-  // pagination); default keeps the full visible set for compatibility.
-  // Front ends should pass limit=50 and page /api/rfqs for the rest.
-  const limit = url ? pageParam(url, "limit", undefined, 1, 100) : undefined;
+  // Default page is 50 RFQ details; callers page the rest via
+  // offset here or /api/rfqs. has_more/next_offset drive that.
+  const limit = url ? pageParam(url, "limit", 50, 1, 100) : 50;
   if (limit === null)
     return fail(422, "limit must be an integer 1-100", "invalid_limit");
+  const offset = url ? pageParam(url, "offset", 0, 0, 100000) : 0;
+  if (offset === null)
+    return fail(422, "offset must be an integer 0-100000",
+      "invalid_offset");
   // No participant roster here: bootstrap is served to the public
   // Market view too, and bundling the id->name directory into every
   // page load leaked it. Logged-in participants fetch the directory
   // explicitly from GET /api/participants (invite picker / People).
   // `participants: []` stays for shape compatibility.
   const [rfqs, market] = await Promise.all([
-    listRfqs(db, auth, limit ? { limit, offset: 0 } : {}),
+    listRfqs(db, auth, { limit, offset }),
     marketData(db),
   ]);
   const details = await rfqDetails(db, rfqs, auth);
+  const total = rfqs.length ? (rfqs[0]._total ?? rfqs.length)
+    : (rfqs._total ?? 0);
+  const hasMore = offset + details.length < total;
   return json({ participants: [], rfqs: details, market,
-    rfqs_total: rfqs.length ? (rfqs[0]._total ?? rfqs.length) : 0 });
+    rfqs_total: total, limit, offset, has_more: hasMore,
+    next_offset: hasMore ? offset + details.length : null });
 }
 
 // "My quotes" (quoted=1): RFQs where the actor has a quote that was
@@ -3536,6 +3687,7 @@ const QUOTED_STATUSES = ["submitted", "accepted", "rejected", "expired"];
 async function listRfqs(db, auth,
     { status, side, gpu, limit, offset, quoted } = {}) {
   if (!auth.actor) return []; // market: no RFQ data at all
+  await expirePastDeadlineRfqs(db);
   // Own RFQs (either side), RFQs the actor is INVITED to bid on, and
   // any RFQ the actor already quoted/bid on. Uninvited requests never
   // appear. Filters + pagination in SQL; total via COUNT(*) OVER()
@@ -3586,8 +3738,8 @@ async function handleListRfqs(db, auth, url) {
       "invalid_status");
   if (side && !["buy", "sell"].includes(side))
     return fail(422, "side must be buy|sell", "invalid_side");
-  if (gpu && !GPU_CATALOG.includes(gpu.toUpperCase()))
-    return fail(422, "gpu must be one of " + GPU_CATALOG.join(", "),
+  if (gpu && !ALL_GPUS.includes(gpu.toUpperCase()))
+    return fail(422, "gpu must be one of " + ALL_GPUS.join(", "),
       "invalid_gpu");
   const limit = pageParam(url, "limit", 50, 1, 100);
   const offset = pageParam(url, "offset", 0, 0, 100000);
@@ -3601,6 +3753,9 @@ async function handleListRfqs(db, auth, url) {
   const total = page.length ? page[0]._total : (page._total ?? 0);
   const details = await rfqDetails(db, page, auth);
   return json({ rfqs: details, total, limit, offset, quoted,
+    has_more: offset + details.length < total,
+    next_offset: offset + details.length < total
+      ? offset + details.length : null,
     ...(quoted ? { quoted_statuses: QUOTED_STATUSES } : {}) });
 }
 
@@ -3647,7 +3802,7 @@ async function resolveInvited(db, auth, side, body) {
   return { invited };
 }
 
-async function handleCreateRfq(db, auth, body, env) {
+async function handleCreateRfq(db, auth, body, env, opts = {}) {
   if (!body || typeof body !== "object")
     return fail(400, "JSON body required", "invalid_body");
   const side = String(body.side || "buy").toLowerCase();
@@ -3659,6 +3814,13 @@ async function handleCreateRfq(db, auth, body, env) {
     return fail(403, "only a buyer can create a buy RFQ", "forbidden");
   if (auth.role === "market")
     return fail(403, "market role cannot create RFQs", "forbidden");
+  const replay = await idemLookup(db, auth.actor, opts.idemKey,
+    "POST /api/rfqs", opts.bodyText);
+  if (replay) return replay;
+  if (opts.entityId) {
+    const existing = await getRfq(db, opts.entityId);
+    if (existing) return json({ rfq: rfqView(existing, auth) }, 201);
+  }
   const halted = await haltFail(db);
   if (halted) return halted;
   // Catalog wiring: catalog_sku (src/catalog.json slug) pins the exact
@@ -3791,7 +3953,7 @@ async function handleCreateRfq(db, auth, body, env) {
   const inviteRes = await resolveInvited(db, auth, side, body);
   if (inviteRes.error) return inviteRes.error;
   const rfq = {
-    id: uid("rfq"), buyer_id: auth.actor, side, gpu,
+    id: opts.entityId || uid("rfq"), buyer_id: auth.actor, side, gpu,
     invited_dealers: inviteRes.invited,
     quantity: body.quantity,
     grade_minimum: CONDITION_TO_LEGACY_GRADE[conditionMinimum],
@@ -3809,7 +3971,15 @@ async function handleCreateRfq(db, auth, body, env) {
   };
   rfq.quote_deadline_at = quoteDeadlineAt || new Date(
     Date.parse(rfq.created_at) + QUOTE_DEADLINE_HOURS * 3600e3).toISOString();
-  await db.batch([
+  const creator = await db.prepare(
+    "SELECT name FROM participants WHERE id = ?")
+    .bind(auth.actor).first();
+  rfq.buyer_name = creator ? creator.name : null;
+  const payload = { rfq: rfqView(rfq, auth) };
+  // RFQ + audit + invite notifications + idempotent replay in ONE
+  // batch: a commit-then-500 retry replays instead of duplicating
+  // the RFQ or its notifications.
+  const createStmts = [
     db.prepare(
       "INSERT INTO rfqs (id, buyer_id, side, invited_dealers, gpu, " +
       "quantity, grade_minimum, condition_minimum, " +
@@ -3831,34 +4001,47 @@ async function handleCreateRfq(db, auth, body, env) {
         catalog_sku: catalogSku, delivery_country: rfq.delivery_country,
         quote_deadline_at: rfq.quote_deadline_at },
       rfq.created_at),
-  ]);
+  ];
   // Only invited bidders are notified — uninvited dealers learn
   // nothing about the request, not even that it exists.
   const recipients = rfq.invited_dealers.map((id) => ({ id }));
-  if (recipients.length) await db.batch(recipients.flatMap((p) => [
+  for (const p of recipients) createStmts.push(
     notifyStmt(db, p.id, "rfq_published", rfq.id,
       { side, gpu, quantity: rfq.quantity,
         quote_deadline_at: rfq.quote_deadline_at }, rfq.created_at),
     notifyStmt(db, p.id, "quote_deadline", rfq.id,
-      { side, gpu, due_at: rfq.quote_deadline_at }, rfq.created_at),
-  ]));
+      { side, gpu, due_at: rfq.quote_deadline_at }, rfq.created_at));
+  const idem = idemStoreStmtGated(db, auth.actor, opts.idemKey,
+    "POST /api/rfqs", opts.bodyText, 201, payload,
+    "EXISTS (SELECT 1 FROM rfqs WHERE id = ?)", [rfq.id]);
+  if (idem) createStmts.push(idem);
+  try {
+    await db.batch(createStmts);
+  } catch (err) {
+    if (opts.entityId &&
+        String(err && err.message).includes("UNIQUE")) {
+      const existing = await getRfq(db, opts.entityId);
+      if (existing) return json({ rfq: rfqView(existing, auth) }, 201);
+    }
+    throw err;
+  }
   for (const p of recipients)
     await enqueueWebhooks(db, p.id, "rfq_published", rfq.id,
       { side, gpu, quantity: rfq.quantity,
         quote_deadline_at: rfq.quote_deadline_at }, rfq.created_at);
   await generateRfqWatchlistAlerts(db, rfq);
-  const saved = await getRfq(db, rfq.id);
   await logAgentAction(db, auth, { action: "rfq:create",
-    entity_type: "rfq", entity_id: saved.id,
-    payload: { side: saved.side, gpu: saved.gpu,
-      quantity: saved.quantity },
+    entity_type: "rfq", entity_id: rfq.id,
+    payload: { side: rfq.side, gpu: rfq.gpu,
+      quantity: rfq.quantity },
     confidence: 1, threshold_decision: "auto", outcome: "created" });
-  return json({ rfq: rfqView(saved, auth) }, 201);
+  return json(payload, 201);
 }
 
 async function handleGetRfq(db, auth, rfqId) {
   if (auth.role === "market")
     return fail(403, "market role cannot view RFQs", "forbidden");
+  await expirePastDeadlineRfqs(db);
   const rfq = await getRfq(db, rfqId);
   // Uninvited = indistinguishable from nonexistent (404, no oracle).
   if (!rfq || !(await canSeeRfq(db, rfq, auth)))
@@ -3894,7 +4077,7 @@ async function handleMyResult(db, auth, rfqId) {
   return json({ my_result: result });
 }
 
-async function handleSubmitQuote(db, auth, rfqId, body, idemKey, bodyText, env) {
+async function handleSubmitQuote(db, auth, rfqId, body, idemKey, bodyText, env, opts = {}) {
   if (auth.role === "market")
     return fail(403, "market role cannot submit quotes", "forbidden");
   const endpoint = "POST /api/rfqs/" + rfqId + "/quotes";
@@ -3953,6 +4136,20 @@ async function handleSubmitQuote(db, auth, rfqId, body, idemKey, bodyText, env) 
       return fail(422, "expires_at must be an ISO timestamp",
         "invalid_expires_at");
     expiresAt = new Date(body.expires_at).toISOString();
+    if (expiresAt <= nowIso())
+      return fail(422, "expires_at must be in the future",
+        "invalid_expires_at");
+  }
+  if (opts.entityId) {
+    const prior = await db.prepare(
+      "SELECT * FROM quotes WHERE id = ?").bind(opts.entityId).first();
+    if (prior && prior.rfq_id === rfqId &&
+        prior.dealer_id === auth.actor && prior.status === "submitted")
+      return json({ quote: quoteView(rfq,
+        { ...prior, dealer_name: auth.participant.name },
+        { label: "Your quote", isOwn: true, revealIdentity: true }),
+        price_collar: { status: prior.collar_status || "no_reference",
+          flagged: false } }, 201);
   }
   // One row per bidder per RFQ. A withdrawn quote may be resubmitted:
   // same row reactivates with version+1 (terms/type may change). A live
@@ -3974,7 +4171,7 @@ async function handleSubmitQuote(db, auth, rfqId, body, idemKey, bodyText, env) 
   if (collar.flagged && body.price_collar_ack !== true)
     return collarFail(collar, "quote price");
   const quote = {
-    id: existing ? existing.id : uid("quote"), rfq_id: rfqId,
+    id: existing ? existing.id : (opts.entityId || uid("quote")), rfq_id: rfqId,
     dealer_id: auth.actor,
     dealer_name: auth.participant.name, unit_cents: body.unit_cents,
     shipping_cents: shipping,
@@ -4003,45 +4200,87 @@ async function handleSubmitQuote(db, auth, rfqId, body, idemKey, bodyText, env) 
           "collar_status = ?, collar_reference_cents = ?, " +
           "collar_ratio = ?, collar_confirmed = ?, " +
           "created_at = ?, expires_at = ? " +
-          "WHERE id = ? AND status = 'withdrawn'")
+          "WHERE id = ? AND status = 'withdrawn' " +
+          "AND EXISTS (SELECT 1 FROM rfqs WHERE id = ? " +
+          "AND status = 'open' AND (quote_deadline_at IS NULL " +
+          "OR quote_deadline_at > ?)) " +
+          "AND NOT EXISTS (SELECT 1 FROM risk_controls " +
+          "WHERE id = 'global' AND trading_halted = 1)")
           .bind(quote.unit_cents, quote.shipping_cents, quote.grade,
             quote.condition, quote.lead_days, quote.warranty_months,
             quote.quote_type, quote.version, quote.collar_status,
             quote.collar_reference_cents, quote.collar_ratio,
             quote.collar_confirmed, quote.created_at,
-            quote.expires_at, quote.id)
+            quote.expires_at, quote.id, rfqId, quote.created_at)
       : db.prepare(
           "INSERT INTO quotes (id, rfq_id, dealer_id, unit_cents, " +
           "shipping_cents, grade, condition, lead_days, " +
           "warranty_months, status, is_sample, created_at, " +
           "expires_at, quote_type, version, collar_status, " +
           "collar_reference_cents, collar_ratio, collar_confirmed) " +
-          "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+          "SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS " +
+          "(SELECT 1 FROM rfqs WHERE id = ? AND status = 'open' " +
+          "AND (quote_deadline_at IS NULL OR quote_deadline_at > ?)) " +
+          "AND NOT EXISTS (SELECT 1 FROM risk_controls " +
+          "WHERE id = 'global' AND trading_halted = 1)")
           .bind(quote.id, quote.rfq_id, quote.dealer_id, quote.unit_cents,
             quote.shipping_cents, quote.grade, quote.condition,
             quote.lead_days, quote.warranty_months, quote.status, 0,
             quote.created_at, quote.expires_at, quote.quote_type,
             quote.version, quote.collar_status,
             quote.collar_reference_cents, quote.collar_ratio,
-            quote.collar_confirmed),
+            quote.collar_confirmed, rfqId, quote.created_at),
     // Audit detail carries no price: rivals must never learn it.
-    auditStmt(db, rfqId, "quote", quote.id, auth.actor,
+    // Gated on our row landing at this version/timestamp with no
+    // prior audit for that version, so a resubmit-race loser writes
+    // no duplicate audit row.
+    auditStmtGated(db, rfqId, "quote", quote.id, auth.actor,
       existing ? "quote_resubmitted" : "quote_submitted",
       { quote_type: quote.quote_type, version: quote.version,
         ...(collar.flagged ? { collar_status: collar.status,
           collar_confirmed: true } : {}) },
-      quote.created_at),
+      quote.created_at,
+      "EXISTS (SELECT 1 FROM quotes WHERE id = ? AND version = ? " +
+      "AND created_at = ? AND status = 'submitted') AND NOT EXISTS " +
+      "(SELECT 1 FROM audit_events WHERE entity_type = 'quote' " +
+      "AND entity_id = ? AND event IN " +
+      "('quote_submitted','quote_resubmitted') " +
+      "AND json_extract(detail_json, '$.version') = ?)",
+      [quote.id, quote.version, quote.created_at, quote.id,
+        quote.version]),
   ];
-  const idem = idemStoreStmt(db, auth.actor, idemKey, endpoint, bodyText,
-    201, payload);
+  const idem = idemStoreStmtGated(db, auth.actor, idemKey, endpoint,
+    bodyText, 201, payload,
+    "EXISTS (SELECT 1 FROM quotes WHERE id = ? AND version = ? " +
+    "AND created_at = ? AND status = 'submitted')",
+    [quote.id, quote.version, quote.created_at]);
   if (idem) stmts.push(idem);
+  let batchOut;
   try {
-    await db.batch(stmts);
+    batchOut = await db.batch(stmts);
   } catch (err) {
     if (String(err && err.message).includes("UNIQUE"))
       return fail(409, "one live quote per bidder per RFQ; withdraw " +
         "your current quote before resubmitting", "duplicate_quote");
     throw err;
+  }
+  if (!batchOut[0].meta || batchOut[0].meta.changes !== 1) {
+    // Conditional write matched nothing: RFQ closed/awarded, deadline
+    // passed, trading halted, or a concurrent resubmit won. Never a
+    // false 201 carrying this request's price.
+    const fresh = await getRfq(db, rfqId);
+    if (fresh && fresh.status !== "open")
+      return fail(409, "RFQ is " + fresh.status +
+        "; quotes are closed", "rfq_closed");
+    const haltedNow = await haltFail(db);
+    if (haltedNow) return haltedNow;
+    if (fresh && fresh.quote_deadline_at &&
+        fresh.quote_deadline_at <= nowIso())
+      return fail(409, "quote deadline " + fresh.quote_deadline_at +
+        " has passed; quoting is closed", "quote_deadline_passed",
+        { quote_deadline_at: fresh.quote_deadline_at });
+    return fail(409, "quote state changed concurrently; reload and " +
+      "retry", "state_conflict");
   }
   await generateQuotePriceAlerts(db, rfq, quote);
   await logAgentAction(db, auth, { action: "quote:create",
@@ -4134,6 +4373,9 @@ async function handleConvertQuote(db, auth, rfqId, quoteId, idemKey,
   const { rfq, quote } = found;
   if (quote.quote_type !== "indicative")
     return fail(409, "quote is already firm", "already_firm");
+  if (quote.expires_at && quote.expires_at <= nowIso())
+    return fail(409, "quote has expired and cannot convert to firm",
+      "quote_expired");
   // Converting creates a firm quote, so the firm-quote deadline applies.
   if (rfq.quote_deadline_at && rfq.quote_deadline_at <= nowIso())
     return fail(409, "quote deadline " + rfq.quote_deadline_at +
@@ -4153,8 +4395,10 @@ async function handleConvertQuote(db, auth, rfqId, quoteId, idemKey,
     "collar_confirmed = ? " +
     "WHERE id = ? AND dealer_id = ? AND status = 'submitted' " +
     "AND quote_type = 'indicative' " +
-    "AND EXISTS (SELECT 1 FROM rfqs WHERE id = ? AND status = 'open')")
-    .bind(version, collar.status, collar.reference_cents, collar.ratio, ack ? 1 : 0, quoteId, auth.actor, rfqId).run();
+    "AND (expires_at IS NULL OR expires_at > ?) " +
+    "AND EXISTS (SELECT 1 FROM rfqs WHERE id = ? AND status = 'open' " +
+    "AND (quote_deadline_at IS NULL OR quote_deadline_at > ?))")
+    .bind(version, collar.status, collar.reference_cents, collar.ratio, ack ? 1 : 0, quoteId, auth.actor, when, rfqId, when).run();
   if (!updated.meta || updated.meta.changes !== 1)
     return fail(409, "quote state changed concurrently; reload and " +
       "retry", "state_conflict");
@@ -4193,6 +4437,12 @@ async function handleAward(db, env, auth, rfqId, body, idemKey, bodyText) {
       "RFQ is already " + rfq.status +
       ". Exactly one award is possible — a second award is blocked.",
       "already_awarded");
+  if (rfq.quote_deadline_at && rfq.quote_deadline_at <= nowIso())
+    return fail(409, "quote deadline " + rfq.quote_deadline_at +
+      " has passed; this request can no longer be awarded. " +
+      "Extend the deadline or cancel the request.",
+      "quote_deadline_passed",
+      { quote_deadline_at: rfq.quote_deadline_at });
   const halted = await haltFail(db);
   if (halted) return halted;
   // Creator awards by the opaque alias from the anonymised view
@@ -4272,14 +4522,17 @@ async function handleAward(db, env, auth, rfqId, body, idemKey, bodyText) {
       "unit_cents, quantity, total_cents, status, created_at, " +
       "platform_fee_bps, platform_fee_cents) " +
       "SELECT ?,?,?,?,?,?,?,?,'confirmed',?,?,? WHERE EXISTS " +
-      "(SELECT 1 FROM rfqs WHERE id = ? AND status = 'open') " +
+      "(SELECT 1 FROM rfqs WHERE id = ? AND status = 'open' " +
+      "AND (quote_deadline_at IS NULL OR quote_deadline_at > ?)) " +
       // Re-checked inside the atomic insert: a quote withdrawn (or
       // never converted from indicative) after the read above cannot
       // slip into a binding trade; kill switch, exposure and
       // four-eyes likewise, so a concurrent halt/award/approval-
       // consumption cannot slip past the pre-checks above.
       "AND EXISTS (SELECT 1 FROM quotes WHERE id = ? " +
-      "AND status = 'submitted' AND quote_type = 'firm') " +
+      "AND status = 'submitted' AND quote_type = 'firm' " +
+      "AND version = ? " +
+      "AND (expires_at IS NULL OR expires_at > ?)) " +
       "AND NOT EXISTS (SELECT 1 FROM risk_controls " +
       " WHERE id = 'global' AND trading_halted = 1) " +
       "AND (SELECT COALESCE(SUM(total_cents),0) FROM trades " +
@@ -4294,7 +4547,7 @@ async function handleAward(db, env, auth, rfqId, body, idemKey, bodyText) {
         : ""))
       .bind(tradeId, rfqId, quote.id, payerId, payeeId,
         view.landed_unit_cents, rfq.quantity, total, when, feeBps,
-        feeCents, rfqId, quote.id,
+        feeCents, rfqId, when, quote.id, quote.version || 1, when,
         payerId, payerId, total, exposureChecks[0].limit_cents,
         payeeId, payeeId, total, exposureChecks[1].limit_cents,
         ...(approval ? [approval.id, when] : [])),
@@ -4366,7 +4619,7 @@ async function handleAward(db, env, auth, rfqId, body, idemKey, bodyText) {
     TRADE_SELECT + " WHERE t.id = ?").bind(tradeId).first();
   if (!trade) {
     const nowQuote = await db.prepare(
-      "SELECT status, quote_type FROM quotes WHERE id = ?")
+      "SELECT status, quote_type, expires_at FROM quotes WHERE id = ?")
       .bind(quote.id).first();
     if (nowQuote && nowQuote.status !== "submitted")
       return fail(409, "quote is " + nowQuote.status +
@@ -4374,6 +4627,10 @@ async function handleAward(db, env, auth, rfqId, body, idemKey, bodyText) {
     if (nowQuote && nowQuote.quote_type === "indicative")
       return fail(422, "indicative quotes cannot be awarded",
         "indicative_not_awardable");
+    if (nowQuote && nowQuote.expires_at &&
+        nowQuote.expires_at <= nowIso())
+      return fail(409, "quote has expired and cannot be awarded",
+        "quote_expired");
     const nowHalted = await haltFail(db);
     if (nowHalted) return nowHalted;
     const fresh = await getRfq(db, rfqId);
@@ -4413,17 +4670,9 @@ async function handleAward(db, env, auth, rfqId, body, idemKey, bodyText) {
   const losers = allQuotes.filter((q) =>
     q.id !== quote.id && (q.status === "rejected" ||
       (q.status === "submitted" && q.quote_type === "indicative")));
-  await db.batch([
-    notifyStmt(db, quote.dealer_id, "award", rfqId,
-      { outcome: "won", trade_id: tradeId,
-        ...rankFields(quote.dealer_id) }, when),
-    notifyStmt(db, rfq.buyer_id, "award", rfqId,
-      { outcome: "awarded", trade_id: tradeId }, when),
-    // Losers learn their own rank only — never who won or at what price.
-    ...losers.map((l) => notifyStmt(db, l.dealer_id, "award", rfqId,
-      { outcome: "awarded", result: "lost",
-        ...rankFields(l.dealer_id) }, when)),
-  ]);
+  // Store the idempotent replay BEFORE notifications: if notify
+  // fails after the award committed, a retry replays this payload
+  // instead of hitting already_awarded.
   const payload = { trade: tradeView(trade, auth), price_collar: collar,
     exposure: exposureChecks.map((c) => exposureView(c, auth.actor)),
     four_eyes: approval ? { required: true,
@@ -4435,10 +4684,21 @@ async function handleAward(db, env, auth, rfqId, body, idemKey, bodyText) {
   const idem = idemStoreStmt(db, auth.actor, idemKey, endpoint, bodyText,
     200, payload);
   if (idem) await idem.run();
+  await db.batch([
+    notifyStmt(db, quote.dealer_id, "award", rfqId,
+      { outcome: "won", trade_id: tradeId,
+        ...rankFields(quote.dealer_id) }, when),
+    notifyStmt(db, rfq.buyer_id, "award", rfqId,
+      { outcome: "awarded", trade_id: tradeId }, when),
+    // Losers learn their own rank only — never who won or at what price.
+    ...losers.map((l) => notifyStmt(db, l.dealer_id, "award", rfqId,
+      { outcome: "awarded", result: "lost",
+        ...rankFields(l.dealer_id) }, when)),
+  ]);
   return json(payload, 200);
 }
 
-async function handleTransition(db, auth, tradeId, body) {
+async function handleTransition(db, auth, tradeId, body, idemKey, bodyText) {
   if (auth.role === "market")
     return fail(403, "market role cannot advance settlement", "forbidden");
   const trade = await db.prepare(
@@ -4446,6 +4706,10 @@ async function handleTransition(db, auth, tradeId, body) {
   if (!trade) return fail(404, "trade not found", "not_found");
   if (auth.actor !== trade.buyer_id && auth.actor !== trade.dealer_id)
     return fail(404, "trade not found", "not_found");
+  const endpoint = "/api/trades/" + tradeId + "/transition";
+  const replay = await idemLookup(db, auth.actor, idemKey, endpoint,
+    bodyText);
+  if (replay) return replay;
   if (trade.dispute_frozen)
     return fail(409, "trade is dispute-frozen: settlement transitions " +
       "are blocked until an operator/owner resolves the dispute",
@@ -4514,6 +4778,17 @@ async function handleTransition(db, auth, tradeId, body) {
     }
     paymentEvidence = { reference, document_id: documentId };
   }
+  if (to === "settled") {
+    const latest = await db.prepare(
+      "SELECT result FROM trade_inspections WHERE trade_id = ? " +
+      "AND inspector_id = ? " +
+      "ORDER BY created_at DESC, id DESC LIMIT 1")
+      .bind(tradeId, trade.buyer_id).first();
+    if (latest && latest.result !== "pass")
+      return fail(422, "latest inspection result is fail; settlement " +
+        "is blocked until a later pass inspection is recorded",
+        "inspection_not_passed");
+  }
   // Inspection evidence gate: inspection_passed requires a recorded
   // pass inspection (serial manifest + checklist) — inline in this
   // request (body.inspection) or posted earlier to
@@ -4527,10 +4802,11 @@ async function handleTransition(db, auth, tradeId, body) {
           "inspection_not_passed");
     } else {
       const latest = await db.prepare(
-        "SELECT result, inspector_id FROM trade_inspections WHERE trade_id = ? " +
-        "ORDER BY created_at DESC, id DESC LIMIT 1").bind(tradeId).first();
-      if (!latest || latest.result !== "pass" ||
-          latest.inspector_id !== trade.buyer_id)
+        "SELECT result FROM trade_inspections WHERE trade_id = ? " +
+        "AND inspector_id = ? " +
+        "ORDER BY created_at DESC, id DESC LIMIT 1")
+        .bind(tradeId, trade.buyer_id).first();
+      if (!latest || latest.result !== "pass")
         return fail(422, "inspection_passed requires inspection evidence " +
           "(serials + checklist) via POST /api/trades/:id/inspection",
           "inspection_evidence_required");
@@ -4550,67 +4826,87 @@ async function handleTransition(db, auth, tradeId, body) {
     logisticsFields = v;
   }
   const when = nowIso();
-  // Conditional update: only the request that still sees the old status
-  // (and no dispute freeze) wins.
-  const updated = await db.prepare(
-    "UPDATE trades SET status = ?, settled_at = ? WHERE id = ? " +
-    "AND status = ? AND COALESCE(dispute_frozen, 0) = 0")
-    .bind(to, to === "settled" ? when : trade.settled_at, tradeId,
-      trade.status).run();
-  if (!updated.meta || updated.meta.changes !== 1)
-    return fail(409, "trade state changed concurrently; reload and retry",
-      "state_conflict");
-
   const total = trade.total_cents;
   let issuedReceipt = null;
-  const stmts = [auditStmt(db, trade.rfq_id, "trade", tradeId, auth.actor,
-    "settlement_transition", { from: trade.status, to }, when)];
+  // Atomic transition: ONE batch. Conditional status UPDATE first;
+  // the settlement_transition audit insert is gated on the new status
+  // with no prior audit for this target (the chain never revisits a
+  // status) and carries a unique transition_id; every later insert
+  // is gated on that audit row, so a concurrency loser writes
+  // nothing and a mid-batch failure rolls the status flip back with
+  // the ledger/receipt — no separate rollback that can be swallowed.
+  const transitionId = uid("txn");
+  const transitionDetail = JSON.stringify(
+    { from: trade.status, to, transition_id: transitionId });
+  const gate = "EXISTS (SELECT 1 FROM audit_events WHERE " +
+    "entity_type = 'trade' AND entity_id = ? AND " +
+    "event = 'settlement_transition' AND detail_json = ?)";
+  const gateBinds = [tradeId, transitionDetail];
+  const stmts = [
+    db.prepare(
+      "UPDATE trades SET status = ?, settled_at = ? WHERE id = ? " +
+      "AND status = ? AND COALESCE(dispute_frozen, 0) = 0")
+      .bind(to, to === "settled" ? when : trade.settled_at, tradeId,
+        trade.status),
+    db.prepare(
+      "INSERT INTO audit_events (rfq_id, entity_type, entity_id, " +
+      "actor_id, event, detail_json, created_at) " +
+      "SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM trades " +
+      "WHERE id = ? AND status = ?) AND NOT EXISTS " +
+      "(SELECT 1 FROM audit_events WHERE entity_type = 'trade' " +
+      "AND entity_id = ? AND event = 'settlement_transition' " +
+      "AND json_extract(detail_json, '$.to') = ?)")
+      .bind(trade.rfq_id, "trade", tradeId, auth.actor,
+        "settlement_transition", transitionDetail, when,
+        tradeId, to, tradeId, to),
+  ];
   if (logisticsFields)
-    stmts.push(logisticsUpdateStmt(db, tradeId, logisticsFields,
-      auth.actor, when),
-      auditStmt(db, trade.rfq_id, "trade", tradeId, auth.actor,
+    stmts.push(logisticsUpdateStmtGated(db, tradeId, logisticsFields,
+      auth.actor, when, gate, gateBinds),
+      auditStmtGated(db, trade.rfq_id, "trade", tradeId, auth.actor,
         "logistics_updated",
         { carrier: logisticsFields.carrier,
           tracking_number: logisticsFields.tracking_number,
-          eta_at: logisticsFields.eta_at }, when));
+          eta_at: logisticsFields.eta_at }, when, gate, gateBinds));
   if (to === "payment_secured") {
     if (paymentEvidence) {
       stmts.push(db.prepare(
         "UPDATE trades SET payment_reference = ?, " +
         "payment_evidence_document_id = ?, payment_evidence_at = ?, " +
-        "payment_evidence_by = ? WHERE id = ?")
+        "payment_evidence_by = ? WHERE id = ? AND " + gate)
         .bind(paymentEvidence.reference, paymentEvidence.document_id,
-          when, auth.actor, tradeId));
-      stmts.push(auditStmt(db, trade.rfq_id, "trade", tradeId,
+          when, auth.actor, tradeId, ...gateBinds));
+      stmts.push(auditStmtGated(db, trade.rfq_id, "trade", tradeId,
         auth.actor, "payment_evidence_recorded",
         { has_reference: true,
-          document_id: paymentEvidence.document_id }, when));
+          document_id: paymentEvidence.document_id }, when,
+        gate, gateBinds));
     }
-    stmts.push(...journalStmts(db, tradeId, "payment_secured", [
+    stmts.push(...journalStmtsGated(db, tradeId, "payment_secured", [
       ["escrow_cash", total, 0],
       ["buyer_receivable:" + trade.buyer_id, 0, total],
-    ], when));
+    ], when, gate, gateBinds));
   } else if (to === "settled") {
     if (ESCROW_STATUSES.includes(trade.status)) {
-      stmts.push(...journalStmts(db, tradeId, "settlement_release", [
+      stmts.push(...journalStmtsGated(db, tradeId, "settlement_release", [
         ["dealer_payable:" + trade.dealer_id, total, 0],
         ["escrow_cash", 0, total],
-      ], when));
+      ], when, gate, gateBinds));
     } else {
       // Settled from 'disputed' after a pre-payment dispute path cannot
       // occur in the legal chain (disputed is only reachable post-payment),
       // but keep the books balanced if the chain ever changes.
-      stmts.push(...journalStmts(db, tradeId, "settlement_direct", [
+      stmts.push(...journalStmtsGated(db, tradeId, "settlement_direct", [
         ["dealer_payable:" + trade.dealer_id, total, 0],
         ["buyer_receivable:" + trade.buyer_id, 0, total],
-      ], when));
+      ], when, gate, gateBinds));
     }
     if ((trade.platform_fee_cents || 0) > 0)
-      stmts.push(...journalStmts(db, tradeId, "platform_fee_collection", [
+      stmts.push(...journalStmtsGated(db, tradeId, "platform_fee_collection", [
         ["platform_fee_cash", trade.platform_fee_cents, 0],
         ["platform_fee_receivable:" + trade.buyer_id, 0,
           trade.platform_fee_cents],
-      ], when));
+      ], when, gate, gateBinds));
     // One anonymised price observation: no counterparty is recorded.
     // Source carries a one-way trade hash so two settled trades with the
     // same GPU/condition/day never collide on the observations UNIQUE
@@ -4630,7 +4926,7 @@ async function handleTransition(db, auth, tradeId, body) {
       configuration: (rfq && rfq.catalog_sku) || laneConfiguration(rfq),
       unitCents: trade.unit_cents, quantity: trade.quantity, totalCents: trade.total_cents,
       isSample, settledAt: when, issuedAt: when });
-    stmts.push(receiptInsertStmt(db, issuedReceipt));
+    stmts.push(receiptInsertStmtGated(db, issuedReceipt, gate, gateBinds));
     const obsSource = "Settled trade (anonymised" +
       (isSample ? ", Sample scenario" : "") + ") #" +
       (await sha256Hex(tradeId)).slice(0, 16);
@@ -4639,8 +4935,8 @@ async function handleTransition(db, auth, tradeId, body) {
       "gpu, configuration, condition, value_cents, value_low_cents, " +
       "value_high_cents, unit, observed_date, accessed_date, note, " +
       "is_sample, asset_type) " +
-      "VALUES ('settled', ?, '', 'settled_trade', ?, ?, ?, ?, NULL, NULL, " +
-      "?, ?, ?, ?, ?, ?)")
+      "SELECT 'settled', ?, '', 'settled_trade', ?, ?, ?, ?, NULL, NULL, " +
+      "?, ?, ?, ?, ?, ? WHERE " + gate)
       .bind(obsSource,
         rfq ? rfq.gpu : "H100",
         (rfq && rfq.catalog_sku) || laneConfiguration(rfq),
@@ -4650,44 +4946,57 @@ async function handleTransition(db, auth, tradeId, body) {
         when.slice(0, 10), when.slice(0, 10),
         "Landed unit price of a settled " +
           (isSample ? "Sample " : "") + "trade; counterparty withheld",
-        isSample, rfq && rfq.asset_type ? rfq.asset_type : "node"));
+        isSample, rfq && rfq.asset_type ? rfq.asset_type : "node",
+        ...gateBinds));
   } else if (to === "cancelled") {
     if ((trade.platform_fee_cents || 0) > 0)
-      stmts.push(...journalStmts(db, tradeId, "platform_fee_reversal", [
+      stmts.push(...journalStmtsGated(db, tradeId, "platform_fee_reversal", [
         ["platform_fee_revenue", trade.platform_fee_cents, 0],
         ["platform_fee_receivable:" + trade.buyer_id, 0,
           trade.platform_fee_cents],
-      ], when));
+      ], when, gate, gateBinds));
     if (ESCROW_STATUSES.includes(trade.status)) {
       // Escrow was funded: cancel the payable, refund the buyer.
-      stmts.push(...journalStmts(db, tradeId, "cancellation_obligation", [
+      stmts.push(...journalStmtsGated(db, tradeId, "cancellation_obligation", [
         ["dealer_payable:" + trade.dealer_id, total, 0],
         ["buyer_refund_payable:" + trade.buyer_id, 0, total],
-      ], when));
-      stmts.push(...journalStmts(db, tradeId, "cancellation_refund", [
+      ], when, gate, gateBinds));
+      stmts.push(...journalStmtsGated(db, tradeId, "cancellation_refund", [
         ["buyer_refund_payable:" + trade.buyer_id, total, 0],
         ["escrow_cash", 0, total],
-      ], when));
+      ], when, gate, gateBinds));
     } else {
       // Cancelled before payment: unwind the award obligation.
-      stmts.push(...journalStmts(db, tradeId, "cancellation_unwind", [
+      stmts.push(...journalStmtsGated(db, tradeId, "cancellation_unwind", [
         ["dealer_payable:" + trade.dealer_id, total, 0],
         ["buyer_receivable:" + trade.buyer_id, 0, total],
-      ], when));
+      ], when, gate, gateBinds));
     }
   }
-  try { await db.batch(stmts); } catch (e) {
-    // Roll the status flip back so the transition can be retried;
-    // a settled trade without its ledger/receipt must never persist.
-    try { await db.prepare(
-      "UPDATE trades SET status = ?, settled_at = ? WHERE id = ? AND status = ?")
-      .bind(trade.status, trade.settled_at, tradeId, to).run(); } catch {}
-    throw e;
-  }
-  const saved = await db.prepare(
-    TRADE_SELECT + " WHERE t.id = ?").bind(tradeId).first();
-  return json({ trade: tradeView(saved),
-    receipt: receiptView(issuedReceipt) });
+  // Predicted payload for the idempotent replay, stored in the same
+  // batch gated on the transition audit: commit-then-fail retries
+  // replay instead of hitting illegal_transition.
+  const predicted = { ...trade, status: to,
+    settled_at: to === "settled" ? when : trade.settled_at,
+    ...(logisticsFields ? { carrier: logisticsFields.carrier,
+      tracking_number: logisticsFields.tracking_number,
+      eta_at: logisticsFields.eta_at, logistics_updated_at: when,
+      logistics_updated_by: auth.actor } : {}),
+    ...(paymentEvidence ? {
+      payment_reference: paymentEvidence.reference,
+      payment_evidence_document_id: paymentEvidence.document_id,
+      payment_evidence_at: when, payment_evidence_by: auth.actor }
+      : {}) };
+  const payload = { trade: tradeView(predicted),
+    receipt: receiptView(issuedReceipt) };
+  const idem = idemStoreStmtGated(db, auth.actor, idemKey, endpoint,
+    bodyText, 200, payload, gate, gateBinds);
+  if (idem) stmts.push(idem);
+  const batchOut = await db.batch(stmts);
+  if (!batchOut[0].meta || batchOut[0].meta.changes !== 1)
+    return fail(409, "trade state changed concurrently; reload and retry",
+      "state_conflict");
+  return json(payload);
 }
 
 // Core market gaps
@@ -4732,6 +5041,43 @@ async function handleDealerInbox(db, auth, url) {
 
 // Creator-only deadline extension, audited. Extension only: the new
 // deadline must be later than the current one and in the future.
+async function handleCancelRfq(db, auth, rfqId) {
+  if (auth.role === "market")
+    return fail(403, "market role cannot cancel RFQs", "forbidden");
+  const rfq = await getRfq(db, rfqId);
+  if (!rfq || !(await canSeeRfq(db, rfq, auth)))
+    return fail(404, "RFQ not found", "not_found");
+  if (rfq.buyer_id !== auth.actor)
+    return fail(403, "only the RFQ creator can cancel the request",
+      "forbidden");
+  if (!["open", "expired"].includes(rfq.status))
+    return fail(409, "RFQ is " + rfq.status +
+      "; only an open request can be cancelled", "rfq_closed");
+  const when = nowIso();
+  const gate = "EXISTS (SELECT 1 FROM rfqs WHERE id = ? " +
+    "AND status = 'cancelled')";
+  const stmts = [
+    db.prepare(
+      "UPDATE rfqs SET status = 'cancelled' WHERE id = ? " +
+      "AND status IN ('open','expired')").bind(rfqId),
+    db.prepare(
+      "UPDATE quotes SET status = 'expired' WHERE rfq_id = ? " +
+      "AND status = 'submitted' AND " + gate).bind(rfqId, rfqId),
+    db.prepare(
+      "UPDATE award_approvals SET status = 'expired' WHERE rfq_id = ? " +
+      "AND status IN ('pending','approved') AND " + gate)
+      .bind(rfqId, rfqId),
+    auditStmtGated(db, rfqId, "rfq", rfqId, auth.actor, "rfq_cancelled",
+      { side: rfq.side || "buy", gpu: rfq.gpu }, when, gate, [rfqId]),
+  ];
+  const out = await db.batch(stmts);
+  if (!out[0].meta || out[0].meta.changes !== 1)
+    return fail(409, "RFQ state changed concurrently; reload and retry",
+      "state_conflict");
+  const saved = await getRfq(db, rfqId);
+  return json({ rfq: rfqView(saved, auth) });
+}
+
 async function handleExtendDeadline(db, auth, rfqId, body) {
   if (auth.role === "market")
     return fail(403, "market role cannot extend deadlines", "forbidden");
@@ -4741,7 +5087,7 @@ async function handleExtendDeadline(db, auth, rfqId, body) {
   if (rfq.buyer_id !== auth.actor)
     return fail(403, "only the RFQ creator can extend the quote deadline",
       "forbidden");
-  if (rfq.status !== "open")
+  if (!["open", "expired"].includes(rfq.status))
     return fail(409, "RFQ is " + rfq.status + "; deadline is closed",
       "rfq_closed");
   const raw = body && body.quote_deadline_at;
@@ -4757,7 +5103,8 @@ async function handleExtendDeadline(db, auth, rfqId, body) {
       rfq.quote_deadline_at, "deadline_not_extended");
   const when = nowIso();
   const updated = await db.prepare(
-    "UPDATE rfqs SET quote_deadline_at = ? WHERE id = ? AND status = 'open'")
+    "UPDATE rfqs SET quote_deadline_at = ?, status = 'open' " +
+    "WHERE id = ? AND status IN ('open','expired')")
     .bind(next, rfqId).run();
   if (!updated.meta || updated.meta.changes !== 1)
     return fail(409, "RFQ state changed concurrently; reload and retry",
@@ -4786,6 +5133,21 @@ function inspectionView(row) {
     checklist: JSON.parse(row.checklist_json || "{}"),
     result: row.result, notes: row.notes_redacted,
     created_at: row.created_at };
+}
+// Batch guard: inserts a NOT NULL-violating audit row (rolling the
+// whole batch back) unless every named serial is active on this
+// trade at execution time. A released serial reactivated by a
+// concurrent trade makes its conditional UPDATE match 0 rows; this
+// turns that silent false success into an atomic failure.
+function serialGuardStmt(db, tradeId, normalized) {
+  const ph = normalized.map(() => "?").join(",");
+  return db.prepare(
+    "INSERT INTO audit_events (rfq_id, entity_type, entity_id, " +
+    "actor_id, event, detail_json, created_at) " +
+    "SELECT NULL, 'trade', ?, NULL, 'serial_guard', '{}', ? WHERE " +
+    "(SELECT COUNT(*) FROM serial_registry WHERE trade_id = ? " +
+    "AND status = 'active' AND serial_normalized IN (" + ph + ")) <> ?")
+    .bind(tradeId, nowIso(), tradeId, ...normalized, normalized.length);
 }
 async function recordInspection(db, auth, trade, body) {
   if (!body || typeof body !== "object")
@@ -4889,7 +5251,13 @@ async function recordInspection(db, auth, trade, body) {
         "AND status = 'active'")
         .bind(row.id, row.created_at, normalized[i], trade.id));
   });
-  await db.batch(stmts);
+  stmts.push(serialGuardStmt(db, trade.id, normalized));
+  try { await db.batch(stmts); } catch (err) {
+    if (String(err && err.message).includes("NOT NULL"))
+      return fail(409, "a serial was registered to another trade " +
+        "concurrently; reload and retry", "duplicate_serial_global");
+    throw err;
+  }
   return inspectionView(row);
 }
 async function tradePartyOrFail(db, auth, tradeId) {
@@ -5075,27 +5443,46 @@ async function handleSignDocument(db, auth, tradeId, docId, body) {
     signer_id: auth.actor, signer_role: signerRole, intent_ack: 1,
     audit_hash: auditHash, stub_notice: ESIGN_STUB_NOTICE,
     signed_at: signedAt };
-  const signerIds = new Set([...existing.map((s) => s.signer_id),
-    auth.actor]);
-  const esignStatus = signerIds.has(trade.buyer_id) &&
-      signerIds.has(trade.dealer_id)
-    ? "fully_signed_stub" : "partially_signed_stub";
-  await db.batch([
+  // Status is computed in SQL from the signatures table after the
+  // insert: two parties signing concurrently each read an empty
+  // existing list, and a JS-computed status would leave the document
+  // wedged at partially_signed_stub with both signatures recorded.
+  const signOut = await db.batch([
     db.prepare(
       "INSERT INTO trade_document_signatures (id, document_id, " +
       "trade_id, signer_id, signer_role, intent_ack, audit_hash, " +
-      "stub_notice, signed_at) VALUES (?,?,?,?,?,?,?,?,?)")
+      "stub_notice, signed_at) SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS " +
+      "(SELECT 1 FROM trade_document_signatures " +
+      "WHERE document_id = ? AND signer_id = ?)")
       .bind(sig.id, sig.document_id, sig.trade_id, sig.signer_id,
         sig.signer_role, sig.intent_ack, sig.audit_hash,
-        sig.stub_notice, sig.signed_at),
-    db.prepare("UPDATE trade_documents SET esign_status = ? WHERE id = ?")
-      .bind(esignStatus, doc.id),
-    auditStmt(db, trade.rfq_id, "trade", tradeId, auth.actor,
+        sig.stub_notice, sig.signed_at, doc.id, auth.actor),
+    db.prepare(
+      "UPDATE trade_documents SET esign_status = CASE WHEN " +
+      "EXISTS (SELECT 1 FROM trade_document_signatures " +
+      "WHERE document_id = ? AND signer_id = ?) AND " +
+      "EXISTS (SELECT 1 FROM trade_document_signatures " +
+      "WHERE document_id = ? AND signer_id = ?) " +
+      "THEN 'fully_signed_stub' ELSE 'partially_signed_stub' END " +
+      "WHERE id = ? AND EXISTS (SELECT 1 FROM " +
+      "trade_document_signatures WHERE id = ?)")
+      .bind(doc.id, trade.buyer_id, doc.id, trade.dealer_id, doc.id,
+        sig.id),
+    auditStmtGated(db, trade.rfq_id, "trade", tradeId, auth.actor,
       "document_esign_stub", { document_id: doc.id,
-        audit_hash: auditHash, esign_status: esignStatus }, signedAt),
+        audit_hash: auditHash }, signedAt,
+      "EXISTS (SELECT 1 FROM trade_document_signatures WHERE id = ?)",
+      [sig.id]),
   ]);
-  return json({ document: documentView(
-      { ...doc, esign_status: esignStatus }, [...existing, sig]),
+  if (!signOut[0].meta || signOut[0].meta.changes !== 1)
+    return fail(409, "you have already recorded an e-sign stub " +
+      "acknowledgement for this document", "already_signed_stub");
+  const savedDoc = await db.prepare(
+    "SELECT * FROM trade_documents WHERE id = ?").bind(doc.id).first();
+  const savedSigs = (await db.prepare(
+    "SELECT * FROM trade_document_signatures WHERE document_id = ? " +
+    "ORDER BY signed_at, id").bind(docId).all()).results;
+  return json({ document: documentView(savedDoc, savedSigs),
     esign_stub_notice: ESIGN_STUB_NOTICE }, 201);
 }
 
@@ -5170,10 +5557,24 @@ function logisticsUpdateStmt(db, tradeId, f, actor, when) {
     "insurance_provider = ?, insurance_policy_ref = ?, " +
     "insurance_coverage_cents = ?, " +
     "insurance_evidence_document_id = ?, logistics_updated_at = ?, " +
-    "logistics_updated_by = ? WHERE id = ?")
+    "logistics_updated_by = ? WHERE id = ? " +
+    "AND status NOT IN ('settled','cancelled')")
     .bind(f.carrier, f.tracking_number, f.eta_at, f.insurance_provider,
       f.insurance_policy_ref, f.insurance_coverage_cents,
       f.insurance_evidence_document_id, when, actor, tradeId);
+}
+function logisticsUpdateStmtGated(db, tradeId, f, actor, when, gateSql,
+    gateBinds = []) {
+  return db.prepare(
+    "UPDATE trades SET carrier = ?, tracking_number = ?, eta_at = ?, " +
+    "insurance_provider = ?, insurance_policy_ref = ?, " +
+    "insurance_coverage_cents = ?, " +
+    "insurance_evidence_document_id = ?, logistics_updated_at = ?, " +
+    "logistics_updated_by = ? WHERE id = ? AND " + gateSql)
+    .bind(f.carrier, f.tracking_number, f.eta_at, f.insurance_provider,
+      f.insurance_policy_ref, f.insurance_coverage_cents,
+      f.insurance_evidence_document_id, when, actor, tradeId,
+      ...gateBinds);
 }
 async function handleGetLogistics(db, auth, tradeId) {
   const trade = await tradePartyOrFailTrust(db, auth, tradeId,
@@ -5188,21 +5589,27 @@ async function handleUpdateLogistics(db, auth, tradeId, body) {
   const trade = await tradePartyOrFailTrust(db, auth, tradeId,
     "logistics and insurance evidence");
   if (trade instanceof Response) return trade;
-  if (trade.status === "cancelled")
-    return fail(409, "logistics cannot be updated on a cancelled trade",
-      "trade_cancelled");
+  if (["settled", "cancelled"].includes(trade.status))
+    return fail(409, "logistics cannot be updated on a " +
+      trade.status + " trade", "trade_terminal");
   const fields = await validateLogistics(db, trade, body);
   if (fields instanceof Response) return fields;
   const when = nowIso();
-  await db.batch([
+  const logOut = await db.batch([
     logisticsUpdateStmt(db, tradeId, fields, auth.actor, when),
-    auditStmt(db, trade.rfq_id, "trade", tradeId, auth.actor,
+    auditStmtGated(db, trade.rfq_id, "trade", tradeId, auth.actor,
       "logistics_updated", { carrier: fields.carrier,
         tracking_number: fields.tracking_number, eta_at: fields.eta_at,
         insurance_provider: fields.insurance_provider,
         insurance_evidence_document_id:
-          fields.insurance_evidence_document_id }, when),
+          fields.insurance_evidence_document_id }, when,
+      "EXISTS (SELECT 1 FROM trades WHERE id = ? AND " +
+      "logistics_updated_at = ? AND logistics_updated_by = ?)",
+      [tradeId, when, auth.actor]),
   ]);
+  if (!logOut[0].meta || logOut[0].meta.changes !== 1)
+    return fail(409, "trade state changed concurrently; reload and retry",
+      "state_conflict");
   const saved = await db.prepare(TRADE_SELECT + " WHERE t.id = ?")
     .bind(tradeId).first();
   const view = tradeView(saved);
@@ -5220,10 +5627,18 @@ async function freezeDispute(db, trade, actor, reason) {
     "dispute_frozen_at = ?, dispute_frozen_by = ?, " +
     "dispute_resolved_at = NULL, dispute_resolved_by = NULL, " +
     "dispute_resolution_note = NULL WHERE id = ? " +
-    "AND COALESCE(dispute_frozen, 0) = 0")
+    "AND COALESCE(dispute_frozen, 0) = 0 " +
+    "AND status NOT IN ('settled','cancelled')")
     .bind(reason, when, actor, trade.id).run();
-  if (!updated.meta || updated.meta.changes !== 1)
+  if (!updated.meta || updated.meta.changes !== 1) {
+    const fresh = await db.prepare(
+      "SELECT status, dispute_frozen FROM trades WHERE id = ?")
+      .bind(trade.id).first();
+    if (fresh && ["settled", "cancelled"].includes(fresh.status))
+      return fail(409, "a " + fresh.status +
+        " trade cannot be frozen", "trade_terminal");
     return fail(409, "trade is already dispute-frozen", "dispute_frozen");
+  }
   await db.batch([auditStmt(db, trade.rfq_id, "trade", trade.id, actor,
     "dispute_frozen", { reason }, when)]);
   const saved = await db.prepare(TRADE_SELECT + " WHERE t.id = ?")
@@ -5343,7 +5758,14 @@ async function handleRegisterSerials(db, auth, tradeId, body) {
   });
   stmts.push(auditStmt(db, trade.rfq_id, "trade", tradeId, auth.actor,
     "serials_registered", { serial_count: clean.length }, when));
-  await db.batch(stmts);
+  stmts.push(serialGuardStmt(db, tradeId, normalized));
+  try { await db.batch(stmts); } catch (err) {
+    if (String(err && err.message).includes("NOT NULL") ||
+        String(err && err.message).includes("UNIQUE"))
+      return fail(409, "a serial was registered to another trade " +
+        "concurrently; reload and retry", "duplicate_serial_global");
+    throw err;
+  }
   const rows = (await db.prepare(
     "SELECT * FROM serial_registry WHERE trade_id = ? " +
     "AND serial_normalized IN (" + placeholders + ") " +
@@ -5444,11 +5866,21 @@ async function handleKybDecision(db, participantId, decision,
   // signs in normally and rotates it via POST /api/auth/change-password.
   // An existing users row (participant or email) is never overwritten.
   let login = null;
+  // Atomic claim: participant flip + decision_token in one UPDATE;
+  // every later statement is gated on that token, so an
+  // approve/reject race loser creates no login, writes no audit,
+  // and returns no temporary password.
+  const decisionToken = uid("kybdec");
+  const gate = "EXISTS (SELECT 1 FROM participant_applications " +
+    "WHERE participant_id = ? AND decision_token = ?)";
+  const gateBinds = [participantId, decisionToken];
   const stmts = [
     db.prepare("UPDATE participants SET kyb_status = ? WHERE id = ? " +
       "AND kyb_status = 'pending'").bind(next, participantId),
-    db.prepare("UPDATE participant_applications SET decided_at = ? " +
-      "WHERE participant_id = ?").bind(when, participantId),
+    db.prepare("UPDATE participant_applications SET decided_at = ?, " +
+      "decision_token = ? WHERE participant_id = ? AND EXISTS " +
+      "(SELECT 1 FROM participants WHERE id = ? AND kyb_status = ?)")
+      .bind(when, decisionToken, participantId, participantId, next),
   ];
   if (decision === "approve") {
     const app = await db.prepare(
@@ -5472,9 +5904,11 @@ async function handleKybDecision(db, participantId, decision,
       stmts.push(db.prepare(
         "INSERT INTO users (id, email, participant_id, " +
         "password_hash, password_salt, iterations, is_sample, " +
-        "created_at) VALUES (?,?,?,?,?,?,0,?)")
+        "created_at) SELECT ?,?,?,?,?,?,0,? WHERE " + gate +
+        " AND NOT EXISTS (SELECT 1 FROM users " +
+        "WHERE participant_id = ? OR email = ?)")
         .bind(uid("user"), email, participantId, hash, salt, 100000,
-          when));
+          when, ...gateBinds, participantId, email));
       login = { email, temporary_password: tempPassword,
         note: "Shown once. Hand it to the company securely; they " +
           "sign in with this email + temporary password, then " +
@@ -5489,12 +5923,21 @@ async function handleKybDecision(db, participantId, decision,
             "created." };
     }
   }
-  stmts.push(auditStmt(db, participantId, "participant",
+  stmts.push(auditStmtGated(db, participantId, "participant",
     participantId, actor,
     decision === "approve" ? "kyb_approved" : "kyb_rejected",
     { org_name: row.name, type: row.role,
-      login_created: !!(login && login.temporary_password) }, when));
-  await db.batch(stmts);
+      login_created: !!(login && login.temporary_password) }, when,
+    gate, gateBinds));
+  const batchOut = await db.batch(stmts);
+  if (!batchOut[0].meta || batchOut[0].meta.changes !== 1) {
+    const fresh = await db.prepare(
+      "SELECT kyb_status FROM participants WHERE id = ?")
+      .bind(participantId).first();
+    return fail(409, "participant is " +
+      (fresh ? fresh.kyb_status : "gone") +
+      "; only pending applications can be decided", "kyb_not_pending");
+  }
   const payload = { participant: { id: row.id, name: row.name,
     role: row.role, kyb_status: next,
     verified: next === "verified" } };
@@ -5570,8 +6013,8 @@ async function handleActivity(db, auth, url) {
 }
 async function handleMarketHistory(db, url) {
   const gpu = url.searchParams.get("gpu");
-  if (gpu && !GPU_CATALOG.includes(gpu.toUpperCase()))
-    return fail(422, "gpu must be one of " + GPU_CATALOG.join(", "),
+  if (gpu && !ALL_GPUS.includes(gpu.toUpperCase()))
+    return fail(422, "gpu must be one of " + ALL_GPUS.join(", "),
       "invalid_gpu");
   const rows = (await db.prepare(
     "SELECT kind, source, metric, gpu, configuration, condition, " +
@@ -5984,7 +6427,9 @@ async function handleIntakeCreate(db, env, auth, body, opts = {}) {
   if (typeof content !== "string" ||
       (!content.trim() && !opts.ocrRequired))
     return fail(400, "content_text is required", "invalid_content");
-  const maxChars = parseInt(env.INTAKE_MAX_CHARS || "", 10) || INTAKE_MAX_CHARS;
+  const maxCharsRaw = parseInt(env.INTAKE_MAX_CHARS || "", 10);
+  const maxChars = Number.isInteger(maxCharsRaw) && maxCharsRaw >= 1000 &&
+    maxCharsRaw <= 2000000 ? maxCharsRaw : INTAKE_MAX_CHARS;
   if (content.length > maxChars)
     return fail(413, "content_text exceeds " + maxChars + " chars",
       "content_too_large");
@@ -6154,11 +6599,15 @@ async function getOwnIntake(db, auth, id) {
   return row;
 }
 
-async function handleIntakeConfirm(db, env, auth, id, body) {
+async function handleIntakeConfirm(db, env, auth, id, body, opts = {}) {
   if (auth.role === "market")
     return fail(403, "market role cannot confirm intake", "forbidden");
   const row = await getOwnIntake(db, auth, id);
   if (!row) return fail(404, "intake not found", "not_found");
+  const endpoint = "/api/intake/" + id + "/confirm";
+  const replay = await idemLookup(db, auth.actor, opts.idemKey,
+    endpoint, opts.bodyText);
+  if (replay) return replay;
   if (row.status === "confirmed")
     return fail(409, "intake already confirmed", "already_confirmed");
   if (row.status === "rejected")
@@ -6231,15 +6680,32 @@ async function handleIntakeConfirm(db, env, auth, id, body) {
   // Atomic claim: exactly one concurrent confirm moves draft/needs_review
   // -> confirming and creates the entity; losers get 409 and create
   // nothing. A failed creation reverts the claim so correction can retry.
+  // Claim carries a token + timestamp: a crashed confirm leaves a
+  // stale claim (>10 min, or a legacy claim with no timestamp) that
+  // a retry can take over; the deterministic entity id below makes
+  // that retry return the already-created entity, never a duplicate.
+  const claimToken = uid("claim");
+  const staleBefore = new Date(Date.now() - 10 * 60e3).toISOString();
   const claim = await db.prepare(
-    "UPDATE intake_submissions SET status = 'confirming' WHERE id = ? " +
-    "AND status IN ('draft','needs_review')").bind(id).run();
+    "UPDATE intake_submissions SET status = 'confirming', " +
+    "confirm_claimed_at = ?, confirm_claim_token = ? WHERE id = ? " +
+    "AND (status IN ('draft','needs_review') OR " +
+    "(status = 'confirming' AND (confirm_claimed_at IS NULL OR " +
+    "confirm_claimed_at < ?)))")
+    .bind(when, claimToken, id, staleBefore).run();
   if (!claim.meta || claim.meta.changes !== 1)
     return fail(409, "intake already confirmed or being confirmed",
       "already_confirmed");
+  const revertStatus = row.status === "confirming"
+    ? "needs_review" : row.status;
   const revertClaim = () => db.prepare(
-    "UPDATE intake_submissions SET status = ? WHERE id = ? " +
-    "AND status = 'confirming'").bind(row.status, id).run();
+    "UPDATE intake_submissions SET status = ?, " +
+    "confirm_claimed_at = NULL, confirm_claim_token = NULL " +
+    "WHERE id = ? AND status = 'confirming' " +
+    "AND confirm_claim_token = ?")
+    .bind(revertStatus, id, claimToken).run();
+  const entityId = (kind === "quote" ? "quote-intake-" : "rfq-intake-") +
+    (await sha256Hex(id)).slice(0, 24);
 
   let result, entityType;
   try {
@@ -6251,19 +6717,25 @@ async function handleIntakeConfirm(db, env, auth, id, body) {
     const quoteBody = {
       unit_cents: fields.unit_cents,
       shipping_cents: fields.shipping_cents || 0,
-      grade: fields.grade, lead_days: fields.lead_days ??
+      grade: fields.grade,
+      condition: fields.condition || fields.grade,
+      quote_type: fields.quote_type || "firm",
+      lead_days: fields.lead_days ??
         fields.max_lead_days, warranty_months: fields.warranty_months,
       expires_at: fields.expires_at || null,
       price_collar_ack: fields.price_collar_ack === true,
     };
     result = await handleSubmitQuote(db, auth, fields.rfq_id, quoteBody,
-      "", JSON.stringify(quoteBody), env);
+      "", JSON.stringify(quoteBody), env, { entityId });
   } else if (kind === "rfq" || kind === "inventory") {
     entityType = "rfq";
     const rfqBody = {
       side: fields.side || (kind === "inventory" ? "sell" : "buy"),
       gpu: fields.gpu, quantity: fields.quantity,
-      grade_minimum: fields.grade_minimum || fields.grade,
+      grade_minimum: fields.grade_minimum || fields.condition_minimum ||
+        fields.grade || fields.condition,
+      condition_minimum: fields.condition_minimum ||
+        fields.grade_minimum || fields.condition || fields.grade,
       warranty_min_months: fields.warranty_min_months ??
         fields.warranty_months,
       max_lead_days: fields.max_lead_days,
@@ -6278,7 +6750,8 @@ async function handleIntakeConfirm(db, env, auth, id, body) {
       quote_deadline_at: fields.quote_deadline_at,
       invited_dealers: fields.invited_dealers,
     };
-    result = await handleCreateRfq(db, auth, rfqBody, env);
+    result = await handleCreateRfq(db, auth, rfqBody, env,
+      { entityId });
   } else {
     return fail(422, "cannot confirm unknown kind; set kind rfq|quote|inventory",
       "unknown_kind");
@@ -6292,29 +6765,48 @@ async function handleIntakeConfirm(db, env, auth, id, body) {
       result.status === 503 ? 503 : 422);
   }
   const entity = payload.rfq || payload.quote;
-  try { await db.batch([
+  const confirmPayload = { intake_id: id, status: "confirmed",
+    threshold, policy_versions: policyVersions(policies),
+    entity_type: entityType, entity,
+    note: "Created via human-confirmed intake. Award still requires " +
+      "the binding acknowledgement." };
+  const gate = "EXISTS (SELECT 1 FROM intake_submissions " +
+    "WHERE id = ? AND status = 'confirmed' " +
+    "AND confirmed_entity_id = ?)";
+  const gateBinds = [id, entity.id];
+  const finalizeStmts = [
     db.prepare(
       "UPDATE intake_submissions SET status = 'confirmed', " +
       "confirmed_entity_type = ?, confirmed_entity_id = ?, " +
-      "confirmed_at = ? WHERE id = ? AND status = 'confirming'")
-      .bind(entityType, entity.id, when, id),
-    auditStmt(db, entityType === "rfq" ? entity.id : fields.rfq_id,
+      "confirmed_at = ?, confirm_claimed_at = NULL, " +
+      "confirm_claim_token = NULL WHERE id = ? " +
+      "AND status = 'confirming' AND confirm_claim_token = ?")
+      .bind(entityType, entity.id, when, id, claimToken),
+    auditStmtGated(db, entityType === "rfq" ? entity.id : fields.rfq_id,
       "intake", id, auth.actor, "intake_confirmed",
-      { entity_type: entityType, entity_id: entity.id }, when),
-    policyDecisionStmt(db, "intake", id, auth, policies,
+      { entity_type: entityType, entity_id: entity.id }, when,
+      gate, gateBinds),
+    policyDecisionStmtGated(db, "intake", id, auth, policies,
       evaluatePolicies(policies, { confidence: overall,
         pii_redacted: true, actor_is_agent: !!auth.agent,
-        action: "intake:confirm" }), when),
-  ]); } catch (e) { await revertClaim(); throw e; }
+        action: "intake:confirm" }), when, gate, gateBinds),
+  ];
+  const idem = idemStoreStmtGated(db, auth.actor, opts.idemKey,
+    endpoint, opts.bodyText, 201, confirmPayload, gate, gateBinds);
+  if (idem) finalizeStmts.push(idem);
+  let finalizeOut;
+  try { finalizeOut = await db.batch(finalizeStmts); }
+  catch (e) { await revertClaim(); throw e; }
+  if (!finalizeOut[0].meta || finalizeOut[0].meta.changes !== 1) {
+    await revertClaim();
+    return fail(409, "intake confirm state changed concurrently; " +
+      "reload and retry", "state_conflict");
+  }
   await logAgentAction(db, auth, { action: "intake:confirm",
     entity_type: entityType, entity_id: entity.id,
     payload: { intake_id: id, kind }, confidence: overall,
     threshold_decision: threshold.decision, outcome: "confirmed" });
-  return json({ intake_id: id, status: "confirmed", threshold,
-    policy_versions: policyVersions(policies),
-    entity_type: entityType, entity,
-    note: "Created via human-confirmed intake. Award still requires " +
-      "the binding acknowledgement." }, 201);
+  return json(confirmPayload, 201);
 }
 
 // Feedback
@@ -7231,13 +7723,16 @@ async function handleOwnerAudit(db, url) {
     "FROM audit_events a LEFT JOIN participants p ON p.id = a.actor_id " +
     cursorWhere +
     "ORDER BY a.created_at DESC, a.id DESC LIMIT ?")
-    .bind(...cursorBinds, limit).all()).results;
+    .bind(...cursorBinds, limit + 1).all()).results;
   const total = (await db.prepare(
     "SELECT COUNT(*) AS n FROM audit_events").first()).n;
-  const last = rows[rows.length - 1];
-  return json({ total, has_more: rows.length === limit,
-    next_before: last ? last.created_at + "|" + last.id : null,
-    audit: rows.map((r) => ({
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  const last = pageRows[pageRows.length - 1];
+  return json({ total, has_more: hasMore,
+    next_before: hasMore && last
+      ? last.created_at + "|" + last.id : null,
+    audit: pageRows.map((r) => ({
     id: r.id, rfq_id: r.rfq_id, entity_type: r.entity_type,
     entity_id: r.entity_id, actor_id: r.actor_id,
     actor_name: r.actor_name || (r.actor_id === "system"
@@ -7331,12 +7826,20 @@ async function handleOwnerIntakeDecision(db, auth, id, decision) {
   guard.owner_approved = decision === "approve";
   guard.owner_decided_by = auth.actor; guard.owner_decided_at = nowIso();
   const status = decision === "approve" ? "draft" : "rejected";
-  await db.batch([
-    db.prepare("UPDATE intake_submissions SET status=?, guardrails_json=? WHERE id=?")
+  const decisionOut = await db.batch([
+    db.prepare("UPDATE intake_submissions SET status=?, " +
+      "guardrails_json=? WHERE id=? AND status NOT IN " +
+      "('confirmed','confirming')")
       .bind(status, JSON.stringify(guard), id),
-    auditStmt(db, id, "intake", id, auth.actor,
+    auditStmtGated(db, id, "intake", id, auth.actor,
       decision === "approve" ? "intake_owner_approved" : "intake_owner_rejected",
-      { submitter: row.actor_id }, guard.owner_decided_at)]);
+      { submitter: row.actor_id }, guard.owner_decided_at,
+      "EXISTS (SELECT 1 FROM intake_submissions WHERE id = ? " +
+      "AND status = ? AND guardrails_json = ?)",
+      [id, status, JSON.stringify(guard)])]);
+  if (!decisionOut[0].meta || decisionOut[0].meta.changes !== 1)
+    return fail(409, "intake already confirmed or being confirmed",
+      "already_confirmed");
   const fresh = await db.prepare(
     "SELECT * FROM intake_submissions WHERE id=?").bind(id).first();
   return json({ intake: intakeView(fresh, { full: true }) });
@@ -7352,7 +7855,7 @@ const OWNER_INTAKE_EDITABLE = new Set(["side", "gpu", "quantity",
   "max_lead_days", "lead_days", "delivery_city", "delivery_state",
   "delivery_country", "delivery_region", "delivery_street",
   "unit_cents", "shipping_cents", "rfq_id", "asset_type",
-  "catalog_sku", "currency"]);
+  "catalog_sku", "currency", "quote_type", "condition"]);
 async function handleOwnerIntakeEdit(db, auth, id, body) {
   const row = await db.prepare(
     "SELECT * FROM intake_submissions WHERE id=?").bind(id).first();
@@ -7391,13 +7894,20 @@ async function handleOwnerIntakeEdit(db, auth, id, body) {
   extraction.missing_fields = v.missing;
   extraction.questions = v.questions;
   const when = nowIso();
-  await db.batch([
+  const editOut = await db.batch([
     db.prepare("UPDATE intake_submissions SET extraction_json=? " +
-      "WHERE id=?").bind(JSON.stringify(extraction), id),
-    auditStmt(db, id, "intake", id, auth.actor,
+      "WHERE id=? AND status NOT IN ('confirmed','confirming')")
+      .bind(JSON.stringify(extraction), id),
+    auditStmtGated(db, id, "intake", id, auth.actor,
       "intake_owner_edited",
       { submitter: row.actor_id,
-        edited_fields: Object.keys(edits).sort() }, when)]);
+        edited_fields: Object.keys(edits).sort() }, when,
+      "EXISTS (SELECT 1 FROM intake_submissions WHERE id = ? " +
+      "AND extraction_json = ?)",
+      [id, JSON.stringify(extraction)])]);
+  if (!editOut[0].meta || editOut[0].meta.changes !== 1)
+    return fail(409, "intake already confirmed or being confirmed",
+      "already_confirmed");
   const fresh = await db.prepare(
     "SELECT * FROM intake_submissions WHERE id=?").bind(id).first();
   return json({ intake: intakeView(fresh, { full: true }) });
@@ -7882,8 +8392,11 @@ async function handleApi(request, env, url) {
   // exists only on the owner site; trading/workspace APIs only on
   // the main site. Shared: health, public market, risk status and
   // auth (login itself is role-gated per site in handleLogin).
-  // Unset SITE allows both (local dev/tests). Wrong-site routes are
+  // Unset SITE allows both (local dev/tests); an unknown SITE value
+  // fails closed above. Wrong-site routes are
   // a plain 404, indistinguishable from a nonexistent endpoint.
+  const siteFail = siteConfigFail(env);
+  if (siteFail) return siteFail;
   const site = siteOf(env);
   if (site) {
     const shared = path === "/api/health" ||
@@ -8300,9 +8813,10 @@ async function handleApi(request, env, url) {
     im = path.match(/^\/api\/intake\/([^/]+)\/confirm$/);
     if (im && method === "POST")
       return await handleIntakeConfirm(db, env, auth,
-        safeDecode(im[1]), body);
+        safeDecode(im[1]), body, { idemKey, bodyText });
     if (path === "/api/rfqs" && method === "POST")
-      return await handleCreateRfq(db, auth, body, env);
+      return await handleCreateRfq(db, auth, body, env,
+        { idemKey, bodyText });
     if (path === "/api/ledger/balances" && method === "GET") {
       if (auth.role === "market")
         return fail(403, "market role cannot view the ledger", "forbidden");
@@ -8370,11 +8884,14 @@ async function handleApi(request, env, url) {
         body, idemKey, bodyText);
     m = path.match(/^\/api\/trades\/([^/]+)\/transition$/);
     if (m && method === "POST")
-      return await handleTransition(db, auth, safeDecode(m[1]), body);
+      return await handleTransition(db, auth, safeDecode(m[1]), body, idemKey, bodyText);
     m = path.match(/^\/api\/rfqs\/([^/]+)\/deadline$/);
     if (m && method === "POST")
       return await handleExtendDeadline(db, auth,
         safeDecode(m[1]), body);
+    m = path.match(/^\/api\/rfqs\/([^/]+)\/cancel$/);
+    if (m && method === "POST")
+      return await handleCancelRfq(db, auth, safeDecode(m[1]));
     m = path.match(/^\/api\/trades\/([^/]+)\/inspection$/);
     if (m && method === "POST")
       return await handleCreateInspection(db, auth,
@@ -8456,6 +8973,8 @@ function ownerNotFound() {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const siteFail = siteConfigFail(env);
+    if (siteFail) return siteFail;
     if (url.pathname.startsWith("/api/")) return handleApi(request, env, url);
     if (env.ASSETS) {
       const res = await env.ASSETS.fetch(request);

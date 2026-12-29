@@ -21,10 +21,19 @@ function sessionTtlMs(env) {
 
 // Host separation: SITE=main (buyer/dealer site) or SITE=owner
 // (owner dashboard site), set in the two wrangler configs. Unset /
-// anything else = both surfaces (local dev + the test suites).
+// empty = both surfaces (local dev + the test suites). A set but
+// unknown value fails closed ("invalid"): a typo must never merge
+// the owner and marketplace surfaces.
 export function siteOf(env) {
   const s = env && env.SITE;
-  return s === "main" || s === "owner" ? s : null;
+  if (s === undefined || s === null || s === "") return null;
+  return s === "main" || s === "owner" ? s : "invalid";
+}
+export function siteConfigFail(env) {
+  return siteOf(env) === "invalid"
+    ? fail(503, "SITE is not configured correctly (must be main " +
+        "or owner)", "site_not_configured")
+    : null;
 }
 function sessionTokenFrom(request) {
   const authz = request.headers.get("authorization") || "";
@@ -154,6 +163,8 @@ export async function authenticate(request, db, env, { required = true } = {}) {
   return fail(401, "login required", "unauthorized");
 }
 export async function handleLogin(db, env, request, body) {
+  const siteFail = siteConfigFail(env);
+  if (siteFail) return siteFail;
   const email = String((body && body.email) || "").trim().toLowerCase();
   const password = String((body && body.password) || "");
   if (!email || !password || email.length > 254 || password.length > 512)
@@ -266,6 +277,8 @@ export async function handleMe(db, request) {
 // public prefilled demo logins keep working. Other sessions for
 // the account are revoked; the current session stays signed in.
 export async function handleChangePassword(db, env, request, body) {
+  const siteFail = siteConfigFail(env);
+  if (siteFail) return siteFail;
   const auth = await sessionAuth(request, db);
   if (!auth) return withDeadCookieCleared(request,
     fail(401, "login required", "unauthorized"));

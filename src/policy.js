@@ -158,6 +158,17 @@ export function policyDecisionStmt(db, entityType, entityId, auth, policies,
       JSON.stringify(policyVersions(policies)),
       JSON.stringify(decisions), when);
 }
+export function policyDecisionStmtGated(db, entityType, entityId, auth,
+    policies, decisions, when, gateSql, gateBinds = []) {
+  return db.prepare(
+    "INSERT INTO policy_decisions (entity_type, entity_id, actor_id, " +
+    "agent_uid, policy_versions_json, decision_json, created_at) " +
+    "SELECT ?,?,?,?,?,?,? WHERE " + gateSql)
+    .bind(entityType, entityId, auth ? auth.actor : null,
+      auth && auth.agent ? auth.agent.agent_uid : null,
+      JSON.stringify(policyVersions(policies)),
+      JSON.stringify(decisions), when, ...gateBinds);
+}
 export function detectDestination(body, fields, redactedText) {
   const explicit = (body && body.destination_country) ||
     (fields && fields.delivery_country) || null;

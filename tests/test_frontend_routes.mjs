@@ -88,7 +88,7 @@ test("tied rank, markOf suppression, deadline copy", () => {
   assert.ok(html.includes("Rank withheld"));
   assert.ok(html.includes("multiple lanes — see Prices"));
   assert.ok(html.includes("Quotes close 48 hours after posting"));
-  assert.ok(html.includes("Quote deadline passed — quoting is closed"));
+  assert.ok(html.includes("Quote deadline passed — quoting and award are closed"));
   assert.ok(html.includes("totalVisible"));
 });
 

@@ -18,7 +18,7 @@
   Two live websites, one database: buyers and dealers trade on the first;
   the company owner controls everything from the second.
   <br>
-  <strong>v1.2.13 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 256 Node tests</strong>
+  <strong>v1.2.14 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 267 Node tests</strong>
 </p>
 
 <p align="center">
@@ -266,7 +266,7 @@ Owner dashboard ──────┘    sessions · blindness in SQL · ledger 
   `SITE=main`, and `wrangler.owner.jsonc`, `SITE=owner`); the backend
   enforces host separation, and both share one D1 database that
   bootstraps and migrates itself — no manual SQL.
-- Version **v1.2.13**. Source of truth is GitHub `main`:
+- Version **v1.2.14**. Source of truth is GitHub `main`:
   `origin` → `https://github.com/vishalgwu/blind-rfq-award-desk.git`.
   Cloudflare deploys from `main`, so the live sites update only
   when a new version is committed and pushed — never by editing
@@ -396,7 +396,7 @@ had to be true), **Action** (what was built), and **Result** (proof).
   hop; queries-per-request is the figure that transfers to production.
 - **Verified and deployed live.** *Situation:* a marketplace selling
   correctness cannot ship untested. *Task:* prove the rules, then
-  put it in front of people at zero cost. *Action:* 256 Node tests
+  put it in front of people at zero cost. *Action:* 267 Node tests
   (backend, auth, owner, security red-team, catalog, receipts,
   quote types, trust, risk controls, workspace), 22 Python
   tests, and 54/54 evals; deployed two Cloudflare Workers sharing

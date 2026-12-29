@@ -50,7 +50,7 @@ export function rateLimit(request, env, path, method) {
     ? env.RATE_LIMIT_INTAKE_PER_MIN : login
     ? env.RATE_LIMIT_LOGIN_PER_MIN : apply
     ? env.RATE_LIMIT_APPLY_PER_MIN : env.RATE_LIMIT_WRITE_PER_MIN), 10);
-  const cap = Number.isInteger(capEnv) && capEnv > 0
+  const cap = Number.isInteger(capEnv) && capEnv > 0 && capEnv <= 100000
     ? capEnv : (expensiveGet
       ? (path === "/api/audit/verify" ? 30 : 60)
       : intake ? 120 : login ? 120 : apply ? 10 : 300);

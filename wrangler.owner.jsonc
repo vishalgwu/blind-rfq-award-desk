@@ -26,6 +26,14 @@
     "CONFIDENCE_AUTO_THRESHOLD": "0.95",
     "CONFIDENCE_REVIEW_FLOOR": "0.90",
     "SESSION_TTL_HOURS": "12",
+    "PLATFORM_FEE_BPS": "100",
+    // Rate limits (per minute per IP); values = code defaults.
+    // RATE_LIMIT_EXPENSIVE_GET_PER_MIN stays unset: its default is
+    // path-specific in code (audit-verify 30, feedback 60).
+    "RATE_LIMIT_WRITE_PER_MIN": "300",
+    "RATE_LIMIT_INTAKE_PER_MIN": "120",
+    "RATE_LIMIT_LOGIN_PER_MIN": "120",
+    "RATE_LIMIT_APPLY_PER_MIN": "10",
     // Risk controls (docs/RISK_CONTROLS.md); values = code defaults.
     "PRICE_COLLAR_HIGH_MULTIPLIER": "3",
     "PRICE_COLLAR_LOW_MULTIPLIER": "0.2",

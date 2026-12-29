@@ -1460,7 +1460,7 @@ test("latency: bootstrap/list query count bounded (no N+1)", async () => {
   prepares = 0;
   const list = await call(env, "GET", "/api/rfqs?limit=50&status=open", buyer);
   assert.equal(list.status, 200);
-  assert.ok(prepares <= 6, "list prepares=" + prepares);
+  assert.ok(prepares <= 7, "list prepares=" + prepares); // +1 expiry probe
 });
 
 test("latency: hot-path queries use indexes (EXPLAIN QUERY PLAN)", async () => {
@@ -2981,7 +2981,7 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
   assert.ok(!/fmtCents\(q\.|fmtCents\(total|fmtCents\(quote/.test(html),
     "no raw cents in buyer/dealer UI");
   assert.ok(html.includes("r.sample ? '<span class=\"badge b-sample\">Sample scenario</span>'"));
-  assert.ok(html.includes("logo.svg?v=1.2.13"));
+  assert.ok(html.includes("logo.svg?v=1.2.14"));
   assert.ok(owner.includes("detailText(r.detail)"));
   assert.ok(owner.includes("actorHtml(r.actor_name, r.actor_id, r.actor_role)"));
   assert.ok(owner.includes("invited_participants"));
@@ -2989,7 +2989,7 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
     assert.match(readFileSync(new URL(f, import.meta.url), "utf8"),
       /Cache-Control: no-store/);
   const workerSrc = readFileSync(new URL("../src/worker.js", import.meta.url), "utf8");
-  assert.ok(workerSrc.includes("batch-v11"));
+  assert.ok(workerSrc.includes("batch-v12"));
   assert.ok(workerSrc.includes("is_sample = 1 AND status = 'open'"));
 });
 
@@ -3115,7 +3115,7 @@ test("v1.2.4 residuals: blindness allowlist, intake, sell, invite, collar, reset
   // Sample passwords stay plain/prefilled by instruction.
   assert.ok(html.includes("Buyer1-Sample-2026!"));
   assert.ok(owner.includes("Owner-Sample-2026!"));
-  assert.ok(html.includes("logo.svg?v=1.2.13"));
+  assert.ok(html.includes("logo.svg?v=1.2.14"));
 });
 
 test("post-award disclosure, People emails, owner totals", async () => {

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.13">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.14">
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
@@ -698,7 +698,7 @@
 <body>
 <div class="shell">
 <aside class="side">
-  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.13" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
+  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.14" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
     <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>
@@ -1744,10 +1744,30 @@ function setView(html){
 }
 
 /* ---------- Dashboard ---------- */
+function loadBootstrap(){
+  return api("/api/bootstrap?limit=50&offset=0").then(function(boot){
+    if (!boot || !boot.has_more) return boot;
+    var pages = [];
+    var offset = boot.next_offset;
+    function next(){
+      if (offset === null || offset === undefined) return Promise.resolve();
+      return api("/api/rfqs?limit=100&offset=" + offset).then(function(page){
+        pages.push.apply(pages, page.rfqs || []);
+        offset = page.has_more ? page.next_offset : null;
+        return next();
+      });
+    }
+    return next().then(function(){
+      boot.rfqs = (boot.rfqs || []).concat(pages);
+      boot.has_more = false; boot.next_offset = null;
+      return boot;
+    });
+  });
+}
 function dashboardView(){
   setView(loadingHtml());
   return Promise.all([
-    api("/api/bootstrap").catch(function(e){ throw e; }),
+    loadBootstrap().catch(function(e){ throw e; }),
     api("/api/health").catch(function(){ return null; }),
     api("/api/market/history?gpu=H100").catch(function(){ return {series:[]}; })
   ]).then(function(results){
@@ -2210,7 +2230,7 @@ function createRfqView(){
     'Only participants you invite below will see this request at all. Invited bidders ' +
     'see the delivery state only; city and street stay private until award. ' +
     'Buy requests invite dealers only; Sell requests (highest bid wins) can invite buyers and dealers. ' +
-    'Quotes close 48 hours after posting; after that quoting is closed but you may still award a submitted firm quote.</p>' +
+    'Quotes close 48 hours after posting; after that quoting and award are closed unless the creator extends the deadline.</p>' +
     (session.role === "dealer"
       ? '<p class="muted">Dealers cannot post Buy requests — only ' +
         'buyers ask dealers to quote, so the Buy option is disabled ' +
@@ -2601,7 +2621,7 @@ function dealerQuoteCard(rfq, quotes){
     return '<div class="card"><h3 style="margin-top:0">Your quote</h3>' +
       emptyHtml(rfq.status !== "open"
         ? "This RFQ is " + rfq.status + " — quoting is closed, and you did not quote on it."
-        : "Quote deadline passed — quoting is closed. The creator may still award a submitted firm quote.") +
+        : "Quote deadline passed — quoting and award are closed unless the creator extends the deadline.") +
       blindNote + '</div>';
   }
   return '<div class="card"><h3 style="margin-top:0">' +
@@ -2941,6 +2961,11 @@ function renderRfqDetail(id, data, approvals){
           : "Buy request and see every blind quote, ranked by landed cost.")
       : session.user ? "You are invited to bid and see only your own quote — the market stays blind."
       : "Market role sees public terms only.") + '</p>' + rfqTermsCard(rfq);
+  if (rfq.is_creator && (rfq.status === "open" || rfq.status === "expired"))
+    body += '<div class="card"><button class="btn secondary" ' +
+      'type="button" id="cancelRfq">Cancel request</button> ' +
+      '<span class="muted">Cancelling closes quoting and award; ' +
+      'submitted quotes expire.</span></div>';
   if (rfq.is_creator) body += buyerQuotesCard(rfq, quotes);
   else if (session.user) body += dealerQuoteCard(rfq, quotes);
   else body += '<div class="card"><h3 style="margin-top:0">Quotes</h3>' +
@@ -2956,6 +2981,15 @@ function renderRfqDetail(id, data, approvals){
   bindApprovalButtons(id);
 }
 function bindDetailEvents(id, rfq, quotes, trade){
+  var cancelBtn = document.getElementById("cancelRfq");
+  if (cancelBtn) cancelBtn.addEventListener("click", function(){
+    if (!window.confirm("Cancel this request? Quoting and award will close.")) return;
+    cancelBtn.disabled = true;
+    api("/api/rfqs/" + encodeURIComponent(id) + "/cancel",
+        {method:"POST", body:{}})
+      .then(function(){ toast("Request cancelled."); return rfqDetailView(id); })
+      .catch(function(err){ cancelBtn.disabled = false; toast(err.message, true); });
+  });
   Array.prototype.forEach.call(document.querySelectorAll("[data-accept]"), function(btn){
     btn.addEventListener("click", function(){
       var q = quotes.filter(function(x){ return String(x.id) === btn.getAttribute("data-accept"); })[0];
@@ -5339,4 +5373,4 @@ if (typeof module !== "undefined" && module.exports){
 </body>
 </html>
 
-<!-- v1.2.13 -->
+<!-- v1.2.14 -->

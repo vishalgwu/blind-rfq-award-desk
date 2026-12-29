@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS participant_applications (
     region         TEXT NOT NULL,
     contact_email  TEXT NOT NULL,
     applied_at     TEXT NOT NULL,
-    decided_at     TEXT
+    decided_at     TEXT,
+    decision_token TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_applications_email
   ON participant_applications(contact_email);
@@ -893,7 +894,9 @@ CREATE TABLE IF NOT EXISTS intake_submissions (
     confirmed_entity_type TEXT,
     confirmed_entity_id   TEXT,
     created_at            TEXT NOT NULL,
-    confirmed_at          TEXT
+    confirmed_at          TEXT,
+    confirm_claimed_at    TEXT,
+    confirm_claim_token   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_intake_actor ON intake_submissions(actor_id);
 CREATE INDEX IF NOT EXISTS idx_intake_hash ON intake_submissions(actor_id, content_hash);

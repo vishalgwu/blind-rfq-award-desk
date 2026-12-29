@@ -923,6 +923,8 @@ export function extractDeterministic(text, sourceType, intent) {
 const CSV_HEADER_MAP = [
   [/^(gpu|model|accelerator|card|sku|hardware)$/, "gpu"],
   [/^(qty|quantity|count|units?|nodes?|servers?)$/, "quantity"],
+  [/^(unit_cents|price_cents|unit_price_cents)$/, "unit_cents_exact"],
+  [/^(shipping_cents|freight_cents)$/, "shipping_cents_exact"],
   [/^(price|unit[ _]?price([ _]?usd)?|asking|amount|cost)(\s*\(?usd\)?)?$/, "unit_cents"],
   [/^(shipping|freight)$/, "shipping_cents"],
   [/^(grade|condition|grade_minimum|condition_minimum)$/, "grade"],
@@ -979,10 +981,28 @@ function parseCsvIntake(text) {
                  field === "max_lead_days") {
         const n = parseInt(v.replace(/\D/g, ""), 10);
         if (Number.isInteger(n)) item[field] = n;
+      } else if (field === "unit_cents_exact" ||
+                 field === "shipping_cents_exact") {
+        // *_cents columns are already cents: verbatim integer, never
+        // dollars x100. Decimals are flagged, not rounded silently.
+        const target = field.replace("_exact", "");
+        const cleaned = v.replace(/,/g, "").trim();
+        if (/^\d+$/.test(cleaned)) {
+          const cents = parseInt(cleaned, 10);
+          if (item[target] !== undefined && item[target] !== cents)
+            keepUnknownField(item, headers[i].replace(/\s+/g, "_"), v);
+          else item[target] = cents;
+        } else keepUnknownField(item,
+          headers[i].replace(/\s+/g, "_"), v);
       } else if (field === "unit_cents" || field === "shipping_cents") {
         const cents = parseMoneyToCents(v) ??
           (/^\d+$/.test(v) ? parseInt(v, 10) * 100 : null);
-        if (cents) item[field] = cents;
+        if (cents !== null && cents !== undefined &&
+            (cents > 0 || field === "shipping_cents")) {
+          if (item[field] !== undefined && item[field] !== cents)
+            keepUnknownField(item, headers[i].replace(/\s+/g, "_"), v);
+          else item[field] = cents;
+        }
       } else if (field === "grade") {
         const condition = normalizeCondition(v) ||
           (/as[\s_-]is/i.test(v) ? "AS_IS"
@@ -1061,7 +1081,9 @@ const INTAKE_LLM_SCHEMA = {
 };
 export async function llmExtract(env, redactedText) {
   const controller = new AbortController();
-  const timeoutMs = parseInt(env.INTAKE_LLM_TIMEOUT_MS || "8000", 10);
+  const timeoutRaw = parseInt(env.INTAKE_LLM_TIMEOUT_MS || "8000", 10);
+  const timeoutMs = Number.isInteger(timeoutRaw) && timeoutRaw >= 1000 &&
+    timeoutRaw <= 60000 ? timeoutRaw : 8000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch("https://api.openai.com/v1/chat/completions", {
