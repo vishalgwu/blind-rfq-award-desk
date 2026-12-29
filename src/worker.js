@@ -2605,14 +2605,36 @@ async function rfqDetail(db, rfq, auth) {
   return details[0];
 }
 
-// Bulk detail for N RFQs in exactly 3 hardcoded queries (quotes, trades,
-// audit) with IN (...) + role filtering — never 3N. Pre-award the WHERE
-// clause fetches only the creator's full ladder or the actor's own quote
-// rows. On an awarded RFQ rival rows are also fetched server-side, solely
-// to compute the actor's own rank (computeMyResult); they are filtered
-// out below before serialization, so a bidder still only ever receives
-// their own quote plus their rank. Market sees none.
+// D1 caps bound parameters at 100 per query (local SQLite does not,
+// so tests must enforce it). The participants query below used to
+// bind the page ids four times, so a 25-RFQ page bound 101 values
+// and every dealer with 25+ visible RFQs got a 500 on Home while
+// buyers with fewer RFQs loaded fine. Ids now travel as a JSON
+// array bind and pages chunk at 90 RFQs (quotes binds ids+actor x2),
+// so no query exceeds the cap at any page size.
+const D1_MAX_BINDS = 100;
+function chunksOf(arr, size) {
+  const out = [];
+  for (let i = 0; i < arr.length; i += size)
+    out.push(arr.slice(i, i + size));
+  return out;
+}
 async function rfqDetails(db, rfqs, auth) {
+  const out = [];
+  for (const chunk of chunksOf(rfqs, D1_MAX_BINDS - 10))
+    out.push(...await rfqDetailsChunk(db, chunk, auth));
+  return out;
+}
+
+// Bulk detail for one chunk of RFQs in 4 hardcoded queries (quotes,
+// trades, audit, participants) with IN (...) + role filtering.
+// Pre-award the WHERE clause fetches only the creator's full ladder
+// or the actor's own quote rows. On an awarded RFQ rival rows are
+// also fetched server-side, solely to compute the actor's own rank
+// (computeMyResult); they are filtered out below before
+// serialization, so a bidder still only ever receives their own
+// quote plus their rank. Market sees none.
+async function rfqDetailsChunk(db, rfqs, auth) {
   if (!rfqs.length) return [];
   const ids = rfqs.map((r) => r.id);
   const ph = ids.map(() => "?").join(",");
@@ -2640,6 +2662,10 @@ async function rfqDetails(db, rfqs, auth) {
     db.prepare(
       // Only participants referenced by this page (creator, quoters,
       // invitees, audit actors, caller) — not the whole roster.
+      // Page ids travel as one JSON-array bind per subquery (5
+      // binds total): repeating them in four IN lists bound 101
+      // values for a 25-RFQ dealer page, over D1's 100-bind cap
+      // (the Dealer Home 500).
       "SELECT p.id, p.name, p.role, " +
       "COALESCE(a.contact_email, u.email) AS contact_email " +
       "FROM participants p " +
@@ -2647,13 +2673,18 @@ async function rfqDetails(db, rfqs, auth) {
       " ON a.participant_id = p.id " +
       "LEFT JOIN users u ON u.participant_id = p.id " +
       "WHERE p.kyb_status = 'verified' AND (p.id = ? OR p.id IN " +
-      "(SELECT buyer_id FROM rfqs WHERE id IN (" + ph + ") " +
-      "UNION SELECT dealer_id FROM quotes WHERE rfq_id IN (" + ph + ") " +
+      "(SELECT buyer_id FROM rfqs " +
+      "WHERE id IN (SELECT value FROM json_each(?)) " +
+      "UNION SELECT dealer_id FROM quotes " +
+      "WHERE rfq_id IN (SELECT value FROM json_each(?)) " +
       "UNION SELECT actor_id FROM audit_events " +
-      "WHERE rfq_id IN (" + ph + ") " +
+      "WHERE rfq_id IN (SELECT value FROM json_each(?)) " +
       "UNION SELECT je.value FROM rfqs r2, " +
-      "json_each(r2.invited_dealers) je WHERE r2.id IN (" + ph + ")))")
-      .bind(auth.actor || "", ...ids, ...ids, ...ids, ...ids),
+      "json_each(r2.invited_dealers) je " +
+      "WHERE r2.id IN (SELECT value FROM json_each(?))))")
+      .bind(auth.actor || "", JSON.stringify(ids),
+        JSON.stringify(ids), JSON.stringify(ids),
+        JSON.stringify(ids)),
   ]);
   const actorNames = Object.fromEntries(
     partRes.results.map((p) => [p.id, p.name]));
@@ -5916,15 +5947,35 @@ function inspectionView(row) {
 // trade at execution time. A released serial reactivated by a
 // concurrent trade makes its conditional UPDATE match 0 rows; this
 // turns that silent false success into an atomic failure.
-function serialGuardStmt(db, tradeId, normalized) {
-  const ph = normalized.map(() => "?").join(",");
-  return db.prepare(
-    "INSERT INTO audit_events (rfq_id, entity_type, entity_id, " +
-    "actor_id, event, detail_json, created_at) " +
-    "SELECT NULL, 'trade', ?, NULL, 'serial_guard', '{}', ? WHERE " +
-    "(SELECT COUNT(*) FROM serial_registry WHERE trade_id = ? " +
-    "AND status = 'active' AND serial_normalized IN (" + ph + ")) <> ?")
-    .bind(tradeId, nowIso(), tradeId, ...normalized, normalized.length);
+// Serial-registry rows for a serial list, chunked under the D1
+// 100-bind cap. extraWhere/extraBinds scope to one trade.
+async function serialRegistryRows(db, normalized, cols,
+    extraWhere = "", extraBinds = []) {
+  const rows = [];
+  for (const chunk of chunksOf(normalized, 50)) {
+    const ph = chunk.map(() => "?").join(",");
+    rows.push(...(await db.prepare(
+      "SELECT " + cols + " FROM serial_registry WHERE " +
+      extraWhere + "serial_normalized IN (" + ph + ")")
+      .bind(...extraBinds, ...chunk).all()).results);
+  }
+  return rows;
+}
+// One guard statement per chunk of 50 serials (D1 100-bind cap:
+// a large trade's serial list alone could exceed it). Each chunk
+// must independently have every serial active on this trade.
+function serialGuardStmts(db, tradeId, normalized) {
+  return chunksOf(normalized, 50).map((chunk) => {
+    const ph = chunk.map(() => "?").join(",");
+    return db.prepare(
+      "INSERT INTO audit_events (rfq_id, entity_type, entity_id, " +
+      "actor_id, event, detail_json, created_at) " +
+      "SELECT NULL, 'trade', ?, NULL, 'serial_guard', '{}', ? WHERE " +
+      "(SELECT COUNT(*) FROM serial_registry WHERE trade_id = ? " +
+      "AND status = 'active' AND serial_normalized IN (" + ph +
+      ")) <> ?")
+      .bind(tradeId, nowIso(), tradeId, ...chunk, chunk.length);
+  });
 }
 async function recordInspection(db, auth, trade, body) {
   if (!body || typeof body !== "object")
@@ -5954,11 +6005,8 @@ async function recordInspection(db, auth, trade, body) {
   // Global registry: a serial active on ANOTHER trade can never be
   // inspected in here (anti-duplicate / double-sale guard). The error
   // deliberately does not name the other trade or its parties.
-  const placeholders = normalized.map(() => "?").join(",");
-  const registered = (await db.prepare(
-    "SELECT serial_normalized, trade_id, status FROM serial_registry " +
-    "WHERE serial_normalized IN (" + placeholders + ")")
-    .bind(...normalized).all()).results;
+  const registered = await serialRegistryRows(db, normalized,
+    "serial_normalized, trade_id, status");
   const regBySerial = new Map(registered.map((r) =>
     [r.serial_normalized, r]));
   if (registered.some((r) => r.status === "active" &&
@@ -6028,7 +6076,7 @@ async function recordInspection(db, auth, trade, body) {
         "AND status = 'active'")
         .bind(row.id, row.created_at, normalized[i], trade.id));
   });
-  stmts.push(serialGuardStmt(db, trade.id, normalized));
+  stmts.push(...serialGuardStmts(db, trade.id, normalized));
   try { await db.batch(stmts); } catch (err) {
     if (String(err && err.message).includes("NOT NULL"))
       return fail(409, "a serial was registered to another trade " +
@@ -6502,10 +6550,7 @@ async function handleRegisterSerials(db, auth, tradeId, body) {
   if (new Set(normalized).size !== normalized.length)
     return fail(422, "serials must be unique in the request",
       "duplicate_serial");
-  const placeholders = normalized.map(() => "?").join(",");
-  const registered = (await db.prepare(
-    "SELECT * FROM serial_registry WHERE serial_normalized IN (" +
-    placeholders + ")").bind(...normalized).all()).results;
+  const registered = await serialRegistryRows(db, normalized, "*");
   const bySerial = new Map(registered.map((r) =>
     [r.serial_normalized, r]));
   if (registered.some((r) => r.status === "active" &&
@@ -6535,7 +6580,7 @@ async function handleRegisterSerials(db, auth, tradeId, body) {
   });
   stmts.push(auditStmt(db, trade.rfq_id, "trade", tradeId, auth.actor,
     "serials_registered", { serial_count: clean.length }, when));
-  stmts.push(serialGuardStmt(db, tradeId, normalized));
+  stmts.push(...serialGuardStmts(db, tradeId, normalized));
   try { await db.batch(stmts); } catch (err) {
     if (String(err && err.message).includes("NOT NULL") ||
         String(err && err.message).includes("UNIQUE"))
@@ -6543,11 +6588,10 @@ async function handleRegisterSerials(db, auth, tradeId, body) {
         "concurrently; reload and retry", "duplicate_serial_global");
     throw err;
   }
-  const rows = (await db.prepare(
-    "SELECT * FROM serial_registry WHERE trade_id = ? " +
-    "AND serial_normalized IN (" + placeholders + ") " +
-    "ORDER BY serial_normalized").bind(tradeId, ...normalized)
-    .all()).results;
+  const rows = (await serialRegistryRows(db, normalized, "*",
+    "trade_id = ? AND ", [tradeId]))
+    .sort((a, b) => a.serial_normalized
+      .localeCompare(b.serial_normalized));
   return json({ serials: rows.map(serialView) }, 201);
 }
 
@@ -6818,10 +6862,14 @@ async function handleActivity(db, auth, url) {
     .filter((r) => r._creator === auth.actor).map((r) => r.rfq_id))];
   const labelsByRfq = {};
   if (ownRfqIds.length) {
-    const ph = ownRfqIds.map(() => "?").join(",");
-    const qs = (await db.prepare(
-      "SELECT id, rfq_id FROM quotes WHERE rfq_id IN (" + ph + ") " +
-      "ORDER BY rfq_id, rowid").bind(...ownRfqIds).all()).results;
+    // Chunked under the D1 100-bind cap (page limit is 200).
+    const qs = [];
+    for (const chunk of chunksOf(ownRfqIds, 50)) {
+      const ph = chunk.map(() => "?").join(",");
+      qs.push(...(await db.prepare(
+        "SELECT id, rfq_id FROM quotes WHERE rfq_id IN (" + ph + ") " +
+        "ORDER BY rfq_id, rowid").bind(...chunk).all()).results);
+    }
     const counters = {};
     for (const q of qs) {
       counters[q.rfq_id] = (counters[q.rfq_id] || 0) + 1;
