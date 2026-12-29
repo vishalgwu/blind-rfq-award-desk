@@ -588,7 +588,7 @@ const ITEM7_TABLES_SQL = [
 // Core-schema migration version. Bump whenever ensureCoreSchema gains
 // a step; the marker row in system_secrets lets steady-state cold
 // starts skip the whole migration after one probe query.
-const CORE_SCHEMA_VERSION = "2026-12-28-batch-v4";
+const CORE_SCHEMA_VERSION = "2026-12-28-batch-v5";
 async function ensureCoreSchema(db) {
   // Never throw: a migration failure must degrade, not 503 the API.
   _ensureErrors = [];
@@ -977,6 +977,14 @@ async function ensureCoreSchemaInner(db) {
   await group("backfill-3", () => batchSqlFallback([
     SAMPLE_RFQS_TOPUP_SQL, SAMPLE_QUOTES_TOPUP_SQL,
     ...CONDITION_BACKFILL_SQL, ...SAMPLE_DISTRIBUTION_SQL,
+    // Sample board must never look expired: open Sample RFQs whose
+    // 48h deadline has passed roll forward 48h from migration time.
+    // Real (non-Sample) deadlines are never touched.
+    "UPDATE rfqs SET quote_deadline_at = " +
+    "strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours') " +
+    "WHERE is_sample = 1 AND status = 'open' AND " +
+    "(quote_deadline_at IS NULL OR quote_deadline_at <= " +
+    "strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
   ]));
   await group("receipts-backfill", () => backfillReceipts(db));
   await finish();
@@ -1587,7 +1595,10 @@ function auditView(row, auth, trade, ctx = {}) {
   const actorKept = keep.has(row.actor_id) ||
     (auth.actor && auth.actor === creatorId &&
      String(row.event || "").startsWith("award_approval_"));
-  const actorLabel = actorKept ? row.actor_id
+  const actorLabel = actorKept
+    ? (row.actor_id === "system" ? "System"
+      : (ctx.actorNames && ctx.actorNames[row.actor_id]) ||
+        row.actor_id)
     : (ctx.quoteLabels && ctx.quoteLabels[row.entity_id]) ||
       (QUOTE_LIFECYCLE_EVENTS.has(row.event) ? "Bidder"
         : "Counterparty");
@@ -1647,7 +1658,7 @@ async function rfqDetails(db, rfqs, auth) {
   if (!rfqs.length) return [];
   const ids = rfqs.map((r) => r.id);
   const ph = ids.map(() => "?").join(",");
-  const [quoteRes, tradeRes, auditRes] = await db.batch([
+  const [quoteRes, tradeRes, auditRes, partRes] = await db.batch([
     auth.actor
       ? db.prepare(
           QUOTE_SELECT + " JOIN rfqs r ON r.id = q.rfq_id " +
@@ -1664,7 +1675,13 @@ async function rfqDetails(db, rfqs, auth) {
       : db.prepare(
           "SELECT * FROM audit_events WHERE rfq_id IN (" + ph + ") ORDER BY id")
           .bind(...ids),
+    db.prepare("SELECT id, name, role FROM participants " +
+      "WHERE kyb_status = 'verified'"),
   ]);
+  const actorNames = Object.fromEntries(
+    partRes.results.map((p) => [p.id, p.name]));
+  const participantById = Object.fromEntries(
+    partRes.results.map((p) => [p.id, p]));
   const quotesByRfq = new Map(), tradeByRfq = new Map(), auditByRfq = new Map();
   for (const q of quoteRes.results) {
     if (!quotesByRfq.has(q.rfq_id)) quotesByRfq.set(q.rfq_id, []);
@@ -1698,7 +1715,11 @@ async function rfqDetails(db, rfqs, auth) {
     // Display order: awardable firm first, then compliant indicative,
     // then other non-awardable, withdrawn last; landed cost within.
     // Post-award compliance is frozen at the award instant.
-    const sortRank = (q) => q.awardable ? 0
+    // Ranked pool mirrors computeMyResult: firm compliant live or
+    // post-award accepted/rejected. Non-compliant/indicative/
+    // withdrawn are unranked and never sort as #1.
+    const sortRank = (q) => q.compliant && !q.indicative &&
+        ["submitted", "accepted", "rejected"].includes(q.status) ? 0
       : q.status === "withdrawn" ? 3
       : q.indicative && q.compliant && q.status === "submitted" ? 1 : 2;
     const quotes = visibleRows
@@ -1717,8 +1738,13 @@ async function rfqDetails(db, rfqs, auth) {
         a.landed_total_cents - b.landed_total_cents ||
         a.landed_unit_cents - b.landed_unit_cents);
     const trade = tradeRow && isParty ? tradeView(tradeRow) : null;
+    const rfqOut = rfqView(rfq, auth);
+    if (Array.isArray(rfqOut.invited_dealers))
+      rfqOut.invited_participants = rfqOut.invited_dealers.map((id) => ({
+        name: actorNames[id] || id,
+        role: (participantById[id] || {}).role || null }));
     return {
-      rfq: rfqView(rfq, auth), quotes, trade,
+      rfq: rfqOut, quotes, trade,
       // Own post-award rank feedback for bidders; null pre-award, for
       // the creator, and for invited non-bidders. Rank only.
       my_result: computeMyResult(rfq, allRows, auth.actor, tradeRow),
@@ -1730,7 +1756,7 @@ async function rfqDetails(db, rfqs, auth) {
             .filter((r) => auditRowVisible(r, auth, tradeRow,
               rfq.buyer_id))
             .map((r) => auditView(r, auth, tradeRow,
-              { creatorId: rfq.buyer_id, quoteLabels })),
+              { creatorId: rfq.buyer_id, quoteLabels, actorNames })),
     };
   });
 }
@@ -4800,10 +4826,14 @@ async function handleActivity(db, auth, url) {
   const rows = (await db.prepare(
     "SELECT a.*, t.buyer_id AS _trade_buyer, t.dealer_id AS _trade_dealer, " +
     "r.buyer_id AS _creator, wq.dealer_id AS _winner, " +
-    "t.quote_id AS _winner_quote " +
+    "t.quote_id AS _winner_quote, ap.name AS _actor_name, " +
+    "cp.name AS _creator_name, wp.name AS _winner_name " +
     "FROM audit_events a JOIN rfqs r ON r.id = a.rfq_id " +
+    "LEFT JOIN participants ap ON ap.id = a.actor_id " +
+    "LEFT JOIN participants cp ON cp.id = r.buyer_id " +
     "LEFT JOIN trades t ON t.rfq_id = a.rfq_id " +
     "LEFT JOIN quotes wq ON wq.id = t.quote_id " +
+    "LEFT JOIN participants wp ON wp.id = wq.dealer_id " +
     "WHERE (r.buyer_id = ? OR a.actor_id = ? OR EXISTS " +
     "  (SELECT 1 FROM quotes q WHERE q.rfq_id = a.rfq_id " +
     "   AND q.dealer_id = ?)) " +
@@ -4841,7 +4871,10 @@ async function handleActivity(db, auth, url) {
       dealer_id: row._trade_dealer, winner_id: row._winner,
       quote_id: row._winner_quote } : null,
     { creatorId: row._creator, winnerId: row._winner,
-      quoteLabels: labelsByRfq[row.rfq_id] || {} }));
+      quoteLabels: labelsByRfq[row.rfq_id] || {},
+      actorNames: { [row.actor_id]: row._actor_name,
+        [row._creator]: row._creator_name,
+        ...(row._winner ? { [row._winner]: row._winner_name } : {}) } }));
   return json({ activity: visible });
 }
 async function handleMarketHistory(db, url) {
@@ -4929,7 +4962,7 @@ async function handleTradeConfirmation(db, auth, tradeId) {
     const v = auditView({ ...r, detail_json: "{}" }, auth, trade,
       { creatorId: rfq ? rfq.buyer_id : null,
         winnerId: quote ? quote.dealer_id : null,
-        quoteLabels: confLabels });
+        quoteLabels: confLabels, actorNames: names });
     return { id: v.id, event: v.event, actor_id: v.actor_id,
       actor_label: v.actor_label,
       anonymised_actor: v.anonymised_actor, created_at: v.created_at };
@@ -6189,9 +6222,11 @@ async function handleOwnerOverview(db, env) {
     db.prepare("SELECT channel, status, COUNT(*) AS n " +
       "FROM notifications GROUP BY channel, status " +
       "ORDER BY channel, status"),
-    db.prepare("SELECT id, rfq_id, entity_type, entity_id, actor_id, " +
-      "event, detail_json, created_at FROM audit_events " +
-      "ORDER BY id DESC LIMIT 15"),
+    db.prepare("SELECT a.id, a.rfq_id, a.entity_type, a.entity_id, " +
+      "a.actor_id, p.name AS actor_name, a.event, a.detail_json, " +
+      "a.created_at FROM audit_events a " +
+      "LEFT JOIN participants p ON p.id = a.actor_id " +
+      "ORDER BY a.id DESC LIMIT 15"),
   ]);
   const rec = await reconciliation(db);
   return json({
@@ -6210,7 +6245,9 @@ async function handleOwnerOverview(db, env) {
         "WHERE status = 'pending'").first()).n },
     recent_activity: recent.results.map((r) => ({
       id: r.id, rfq_id: r.rfq_id, entity_type: r.entity_type,
-      entity_id: r.entity_id, actor_id: r.actor_id, event: r.event,
+      entity_id: r.entity_id, actor_id: r.actor_id,
+      actor_name: r.actor_name || (r.actor_id === "system"
+        ? "System" : r.actor_id), event: r.event,
       detail: parseJsonSafe(r.detail_json, {}),
       created_at: r.created_at })),
   });
@@ -6219,6 +6256,9 @@ async function handleOwnerRfqs(db, url) {
   const limit = ownerLimit(url);
   if (limit === null)
     return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  const partRows = (await db.prepare(
+    "SELECT id, name, role FROM participants").all()).results;
+  const partById = Object.fromEntries(partRows.map((p) => [p.id, p]));
   const rows = (await db.prepare(
     "SELECT r.*, p.name AS buyer_name, " +
     "(SELECT COUNT(*) FROM quotes q WHERE q.rfq_id = r.id) " +
@@ -6226,10 +6266,13 @@ async function handleOwnerRfqs(db, url) {
     "JOIN participants p ON p.id = r.buyer_id " +
     "ORDER BY r.created_at DESC, r.id DESC LIMIT ?")
     .bind(limit).all()).results;
-  return json({ rfqs: rows.map((r) => ({
-    // Owner sees creator view: invite list + full delivery included.
-    ...rfqView(r, { actor: r.buyer_id }), quote_count: r.quote_count,
-  })) });
+  return json({ rfqs: rows.map((r) => {
+    const view = rfqView(r, { actor: r.buyer_id });
+    view.invited_participants = (view.invited_dealers || []).map((id) => ({
+      id, name: (partById[id] || {}).name || id,
+      role: (partById[id] || {}).role || null }));
+    return { ...view, quote_count: r.quote_count };
+  }) });
 }
 async function handleOwnerQuotes(db, url) {
   const limit = ownerLimit(url, 200);
@@ -6328,12 +6371,15 @@ async function handleOwnerAudit(db, url) {
   if (limit === null)
     return fail(422, "limit must be an integer 1-500", "invalid_limit");
   const rows = (await db.prepare(
-    "SELECT id, rfq_id, entity_type, entity_id, actor_id, event, " +
-    "detail_json, created_at FROM audit_events " +
-    "ORDER BY id DESC LIMIT ?").bind(limit).all()).results;
+    "SELECT a.id, a.rfq_id, a.entity_type, a.entity_id, a.actor_id, " +
+    "p.name AS actor_name, a.event, a.detail_json, a.created_at " +
+    "FROM audit_events a LEFT JOIN participants p ON p.id = a.actor_id " +
+    "ORDER BY a.id DESC LIMIT ?").bind(limit).all()).results;
   return json({ audit: rows.map((r) => ({
     id: r.id, rfq_id: r.rfq_id, entity_type: r.entity_type,
-    entity_id: r.entity_id, actor_id: r.actor_id, event: r.event,
+    entity_id: r.entity_id, actor_id: r.actor_id,
+    actor_name: r.actor_name || (r.actor_id === "system"
+      ? "System" : r.actor_id), event: r.event,
     detail: parseJsonSafe(r.detail_json, {}),
     created_at: r.created_at })) });
 }
@@ -7187,14 +7233,18 @@ async function handleApi(request, env, url) {
       if (!rfq || !(await canSeeRfq(db, rfq, auth)))
         return fail(404, "RFQ not found", "not_found");
       const trade = await getTradeForRfq(db, rfqId);
-      const [rowsRes, labelRes] = await db.batch([
+      const [rowsRes, labelRes, partRes] = await db.batch([
         db.prepare(
           "SELECT * FROM audit_events WHERE rfq_id = ? ORDER BY id")
           .bind(rfqId),
         db.prepare(
           "SELECT id FROM quotes WHERE rfq_id = ? " +
           "ORDER BY rowid").bind(rfqId),
+        db.prepare("SELECT id, name FROM participants " +
+          "WHERE kyb_status = 'verified'"),
       ]);
+      const actorNames = Object.fromEntries(
+        partRes.results.map((p) => [p.id, p.name]));
       const quoteLabels = {};
       labelRes.results.forEach((q, i) => {
         quoteLabels[q.id] = "Quote " + (i + 1);
@@ -7202,7 +7252,7 @@ async function handleApi(request, env, url) {
       return json({ audit: rowsRes.results
         .filter((r) => auditRowVisible(r, auth, trade, rfq.buyer_id))
         .map((r) => auditView(r, auth, trade,
-          { creatorId: rfq.buyer_id, quoteLabels })) });
+          { creatorId: rfq.buyer_id, quoteLabels, actorNames })) });
     }
 
     let m = path.match(/^\/api\/rfqs\/([^/]+)$/);

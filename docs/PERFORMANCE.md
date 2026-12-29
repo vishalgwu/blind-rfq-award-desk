@@ -67,14 +67,12 @@ constant regardless of RFQ count (regression-tested).
    agent_actions owner/decision. `EXPLAIN QUERY PLAN` index usage is
    asserted in `tests/test_worker.mjs`. Run `ANALYZE` once after bulk
    loads on real D1.
-9. **HTTP caching** — public actor-independent GETs (`/api/market`,
-   `/api/market/history`, `/api/participants`) return a strong ETag
-   (SHA-256 of body) + `Cache-Control: public, max-age=60,
-   s-maxage=300, stale-while-revalidate=600`; `If-None-Match` → 304
-   empty body. Everything else: `private, no-store` +
-   Private dealer data is never
-   shared-cached. Cloudflare compresses (gzip/brotli) automatically;
-   no app-level compression needed.
+9. **HTTP caching** — HTML and every API response are
+   `Cache-Control: no-store`, so logout/new-tab always loads fresh
+   (no stale counts/deadlines). Public GETs still return a strong
+   ETag (SHA-256 of body); `If-None-Match` → 304 empty body.
+   Cloudflare compresses (gzip/brotli) automatically; no app-level
+   compression needed.
 10. **Payload trimming** — list views paginate in SQL (default 50);
     `/api/bootstrap?limit=50` caps RFQ details and returns
     `rfqs_total` (default unchanged for compatibility). At bench

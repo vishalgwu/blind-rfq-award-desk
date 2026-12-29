@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Award Desk — Owner Dashboard</title>
-<link rel="icon" type="image/svg+xml" href="logo.svg">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.2">
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
@@ -137,6 +137,23 @@ const money = (cents) => cents === null || cents === undefined ? "—" :
     {minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2});
 const num = (v) => v === null || v === undefined ? "—" :
   Number(v).toLocaleString("en-US");
+// Audit detail: money keys render as dollars, never raw cents.
+const detailText = (detail) => {
+  const fmtVal = (k, v) => {
+    if (v && typeof v === "object")
+      return Array.isArray(v)
+        ? v.map((x) => fmtVal(k, x)).join(", ")
+        : Object.entries(v).map(([kk, vv]) =>
+            kk + ": " + fmtVal(kk, vv)).join(", ");
+    if (/_cents$/.test(k) && typeof v === "number") return money(v);
+    return String(v ?? "—");
+  };
+  const entries = Object.entries(detail || {});
+  return entries.length
+    ? entries.map(([k, v]) => k.replace(/_cents$/, "") + ": " +
+        fmtVal(k, v)).join(" · ")
+    : "—";
+};
 const when = (v) => v ? String(v).replace("T", " ").slice(0, 16) : "—";
 const pill = (text, kind) =>
   `<span class="pill ${kind || ""}">● ${esc(text)}</span>`;
@@ -243,7 +260,7 @@ const ENDPOINTS = {
 function renderLogin(error) {
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.2" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     <h1>Log in as Owner</h1>
     <p class="sub">Company control room — separate from the buyer
@@ -300,7 +317,7 @@ function renderLogin(error) {
 function renderShell() {
   $("#app").innerHTML = `<div class="shell">
     <aside class="rail">
-      <div class="brand"><img src="logo.svg" alt="Award Desk logo">
+      <div class="brand"><img src="logo.svg?v=1.2.2" alt="Award Desk logo">
         <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
       <nav class="nav">${SECTIONS.map(([id, label]) =>
         `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">
@@ -597,7 +614,7 @@ const VIEWS = {
       <h2>Recent audit activity</h2>
       ${table([["When", (r) => when(r.created_at)],
         ["Event", (r) => esc(r.event)],
-        ["Actor", (r) => esc(r.actor_id || "—")],
+        ["Actor", (r) => esc(r.actor_name || r.actor_id || "—")],
         ["Request", (r) => esc(r.rfq_id)]],
         d.recent_activity)}`;
   },
@@ -610,7 +627,9 @@ const VIEWS = {
         ["Side", (r) => esc(r.side)],
         ["Creator", (r) => `${esc(r.creator_name)}<br>
           <span class="muted">${esc(r.creator_id)}</span>`],
-        ["Invited", (r) => esc((r.invited_dealers || []).join(", "))],
+        ["Invited", (r) => esc((r.invited_participants ||
+          (r.invited_dealers || []).map((id) => ({name: id})))
+          .map((p) => p.name).join(", "))],
         ["Quotes", (r) => num(r.quote_count)],
         ["Terms", (r) => `Condition ${esc(conditionLabel(r.condition_minimum || r.grade_minimum))}+ ·
           ${num(r.warranty_min_months)}mo warranty ·
@@ -876,9 +895,9 @@ const VIEWS = {
       "change, who did it, and when. Nothing here can be edited.") +
       table([["When", (r) => when(r.created_at)],
         ["Event", (r) => esc(r.event)],
-        ["Actor", (r) => esc(r.actor_id || "—")],
+        ["Actor", (r) => esc(r.actor_name || r.actor_id || "—")],
         ["Entity", (r) => `${esc(r.entity_type)} ${esc(r.entity_id)}`],
-        ["Detail", (r) => `<code>${esc(JSON.stringify(r.detail))}</code>`]],
+        ["Detail", (r) => esc(detailText(r.detail))]],
         d.audit);
   },
   notifications(d) {

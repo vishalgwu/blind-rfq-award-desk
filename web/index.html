@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="logo.svg">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.2">
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
@@ -696,7 +696,7 @@
 <body>
 <div class="shell">
 <aside class="side">
-  <a class="brand" href="#/dashboard"><img src="logo.svg" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
+  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.2" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
     <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>
@@ -1332,15 +1332,27 @@ function rfqGradeMin(r){
 }
 function rfqWarrantyMin(r){ return pick(r, ["warranty_min_months","warrantyMinMonths"], "—"); }
 function rfqMaxLead(r){ return pick(r, ["max_lead_days","maxLeadDays"], "—"); }
-function rfqDelivery(r){
+function rfqDelivery(r, opts){
+  opts = opts || {};
   var city = pick(r, ["delivery_city","deliveryCity"], null);
-  var state = pick(r, ["delivery_state","deliveryState"], null);
+  var state = pick(r, ["delivery_state","deliveryState"], null) ||
+    pick(r, ["delivery_region"], null);
   var street = pick(r, ["delivery_street","deliveryStreet"], null);
-  if (city || street) return [street, city, state].filter(Boolean).join(", ");
+  // Lists never print city/street pre-award (even the creator's own
+  // Sell row): detail view is where the creator sees full delivery.
+  if (!opts.list && (city || street))
+    return [street, city, state].filter(Boolean).join(", ");
   if (state) return state + (r.status === "open"
     ? " (city/street hidden until award)"
     : " (city/street shared only with the winning dealer)");
   return "—";
+}
+function participantName(id){
+  return ({ "buyer-1":"Northwind AI", "buyer-2":"Helios Compute",
+    "buyer-3":"Vertex Labs", "dealer-a":"Apex Silicon",
+    "dealer-b":"Meridian Hardware", "dealer-c":"Cobalt Systems",
+    "dealer-d":"Ironpeak Trading", "dealer-e":"Solstice Compute",
+    system:"System" })[id] || id;
 }
 function tradeWinner(t){ return pick(t, ["winner_name","dealer_name","dealerName","winner","winner_id","dealer_id","dealerId"], "—"); }
 function quoteLabel(q, qi){ return (q && q.label) || ("Quote " + ((qi || 0) + 1)); }
@@ -1351,7 +1363,11 @@ function quoteWho(q, qi){ var label = quoteLabel(q, qi);
 function tradeUnitCents(t){ return pick(t, ["landed_unit_cents","unit_cents","unitCents"], null); }
 function tradeTotalCents(t){ return pick(t, ["landed_total_cents","total_cents","totalCents"], null); }
 function auditWhen(a){ return pick(a, ["at","created_at","createdAt","timestamp"], ""); }
-function auditActor(a){ return pick(a, ["actor_label","actor","actor_id","actorId"], "System"); }
+function auditActor(a){
+  var label = pick(a, ["actor_label","actor"], null);
+  if (label && !/^(buyer|dealer)-/.test(label)) return label;
+  return participantName(pick(a, ["actor_id","actorId"], "system"));
+}
 function auditEvent(a){
   var ev = pick(a, ["event","message","action"], "");
   var d = a && a.detail;
@@ -1570,21 +1586,41 @@ function dashboardView(){
     details.forEach(function(d){ (d.audit || []).forEach(function(a){ tapeEvents.push({rfqId:(d.rfq||{}).id, a:a}); }); });
     tapeEvents.sort(function(x,y){ return String(auditWhen(y.a)).localeCompare(String(auditWhen(x.a))); });
     var rfqs = unwrapRfqs(boot.rfqs);
-    var open = rfqs.filter(function(r){ return r.status === "open"; }).length;
-    var quoteCount = null; // set from visible quotes below
+    var ownRfqs = rfqs.filter(function(r){
+      return (r.creator_id || r.buyer_id) === session.actor; });
+    var invitedRfqs = rfqs.filter(function(r){
+      return (r.creator_id || r.buyer_id) !== session.actor; });
+    var openOwn = ownRfqs.filter(function(r){ return r.status === "open"; });
+    var openInvited = invitedRfqs.filter(function(r){
+      return r.status === "open"; });
+    var open = session.role === "dealer" ? openInvited.length
+      : openOwn.length;
     var mark = markOf(boot.market || {});
-    var recent = rfqs.slice(0, 5);
-    var allQuotes = [];
-    details.forEach(function(d){ (d.quotes || []).forEach(function(q){ allQuotes.push(q); }); });
-    quoteCount = allQuotes.length;
+    var allQuotes = [], ownRfqQuotes = [];
+    details.forEach(function(d){
+      var isOwnRfq = d.rfq &&
+        (d.rfq.creator_id || d.rfq.buyer_id) === session.actor;
+      (d.quotes || []).forEach(function(q){
+        allQuotes.push(q); if (isOwnRfq) ownRfqQuotes.push(q); }); });
     var myQuotes = allQuotes.filter(function(q){
       return q.is_own || (q.dealer_id || q.dealerId) === session.actor; });
-    var inbox = rfqs.filter(function(r){ return r.status === "open"; });
+    // Dealer metric is OWN quotes only: counting every quote on
+    // invited RFQs would leak rival bid volume.
+    var quoteCount = session.role === "dealer" ? myQuotes.length
+      : ownRfqQuotes.length;
+    var inbox = openInvited;
+    var recentOwn = ownRfqs.slice(0, 5);
+    var recentInvitedOpen = openInvited.slice(0, 5);
+    var recentClosedInvited = invitedRfqs.filter(function(r){
+      return r.status !== "open"; }).slice(0, 5);
     var firstOpen = inbox[0];
     var rolePanel = session.role === "buyer"
       ? '<div class="card role-panel"><h3 style="margin-top:0">' + esc(actorLabel()) + ' home — quotes waiting for you</h3>' +
-        '<p class="lead">' + open + ' open request(s) visible to you · ' +
-        allQuotes.length + ' quote(s) on them that you can compare. Open a request, check landed cost and compliance, then award one winner.</p>' +
+        '<p class="lead">' + openOwn.length + ' open request(s) created by you · ' +
+        ownRfqQuotes.length + ' quote(s) on them that you can compare' +
+        (openInvited.length ? ' · ' + openInvited.length +
+          ' Sell request(s) you are invited to bid on (listed separately below)' : '') +
+        '. Open a request, check landed cost and compliance, then award one winner.</p>' +
         '<div class="row">' + (firstOpen
           ? '<a class="btn" href="#/rfqs/' + encodeURIComponent(firstOpen.id) + '">Review quotes &amp; award</a>' : "") +
         '<a class="btn secondary" href="#/rfqs/new">New request</a>' +
@@ -1616,10 +1652,13 @@ function dashboardView(){
       '<div class="metrics" aria-label="Key metrics">' +
         '<div class="metric"><span class="klabel">Open RFQs</span><b>' + open + '</b><small>' +
           (session.role === "market" ? "log in to see your requests"
-            : "visible to " + esc(actorLabel()) + " only") + '</small></div>' +
-        '<div class="metric"><span class="klabel">Blind quotes</span><b>' + (quoteCount === null ? "—" : quoteCount) + '</b><small>' +
+            : session.role === "dealer"
+              ? "invited to " + esc(actorLabel()) + " only"
+              : "created by " + esc(actorLabel()) + " only") + '</small></div>' +
+        '<div class="metric"><span class="klabel">Blind quotes</span><b>' + quoteCount + '</b><small>' +
           (session.role === "market" ? "private — log in to see yours"
-            : "visible to you on those requests") + '</small></div>' +
+            : session.role === "dealer" ? "your quotes only — rivals hidden"
+              : "on requests created by you") + '</small></div>' +
         '<div class="metric"><span class="klabel">Settled-trade mark</span><b>' + (mark.mark_cents === null ? "—" : fmt(mark.mark_cents)) + '</b>' +
           '<small>n=' + mark.n + ', ' + esc(mark.confidence) + ' confidence' +
           (mark.n > 0 && mark.n < 3 ? ' · value suppressed below n=3' : '') +
@@ -1634,24 +1673,46 @@ function dashboardView(){
         howCard(3, "Award exactly one", "Quotes ranked by landed cost, non-compliant flagged. Acceptance is binding and atomic — a second award is blocked.") +
         howCard(4, "Settle, then mark", "Payment, shipping, delivery, inspection, settlement. Only settled trades enter the price mark.") +
       '</div>') +
-      (session.role === "market" ? "" : '<div class="card"><h3 style="margin-top:0">60-second walkthrough</h3>' +
+      (session.role !== "buyer" ? "" : '<div class="card"><h3 style="margin-top:0">60-second walkthrough</h3>' +
       '<ol class="guide">' +
-      '<li><b>Buyer:</b> open the sample RFQ — the cheapest quote ($205,000) is flagged non-compliant: 90-day lead, no warranty.</li>' +
-      '<li><b>Accept Quote 2</b> ($213,000, compliant; identity hidden until award) and tick the binding acknowledgement in the confirmation. Try a second award: the server blocks it.</li>' +
+      '<li><b>Buyer:</b> open a sample RFQ — the cheapest headline quote is flagged non-compliant and unranked.</li>' +
+      '<li><b>Accept the best compliant firm quote</b> (identity hidden until award) and tick the binding acknowledgement. Try a second award: the server blocks it.</li>' +
       '<li><b>Advance settlement</b> step by step to Settled. Steps cannot be skipped.</li>' +
-      '<li><b>Market:</b> the settled-trade mark appears (n=1, low confidence), kept separate from cited real data.</li>' +
-      '<li><b>Dealer:</b> log out, log in as a dealer, and confirm no rival price or buyer street address is visible — after award, only your own rank (cover = second).</li>' +
+      '<li><b>Market:</b> the settled-trade mark appears, kept separate from cited real data.</li>' +
       '</ol>' +
       '<div class="row"><button class="btn" id="guideBtn" type="button">Start walkthrough as Buyer</button>' +
       '<a class="btn secondary" href="#/rfqs">Browse RFQs</a>' +
       (session.role === "buyer" ? '<a class="btn secondary" href="#/rfqs/new">New request</a>' : "") +
       '</div></div>') +
       '<h2>Market prices</h2>' + chartCard(mark) +
-      (session.role === "market" ? "" : '<div class="card"><div class="spread"><h3 style="margin:0">' +
-      (session.role === "dealer" ? "Requests to bid on" : "Your requests") + '</h3>' +
-      '<a href="#/rfqs">View all</a></div>' +
-      (recent.length ? rfqTable(recent) : emptyHtml("No RFQs yet. Create the first one as Buyer.")) +
-      '</div>' +
+      (session.role === "market" ? "" :
+      (session.role === "dealer"
+        ? '<div class="card"><div class="spread"><h3 style="margin:0">Requests to bid on — open, invited to you</h3>' +
+          '<a href="#/rfqs">View all</a></div>' +
+          '<p class="muted">Showing ' + recentInvitedOpen.length + ' of ' +
+          openInvited.length + ' open invited request(s). Awarded/closed requests are not biddable and are listed separately below.</p>' +
+          (recentInvitedOpen.length ? rfqTable(recentInvitedOpen)
+            : emptyHtml("No open invited requests.")) + '</div>' +
+          (recentClosedInvited.length
+            ? '<div class="card"><h3 style="margin-top:0">Awarded / closed — invited to you (not biddable)</h3>' +
+              rfqTable(recentClosedInvited) + '</div>' : "") +
+          (recentOwn.length
+            ? '<div class="card"><h3 style="margin-top:0">Your own Sell requests</h3>' +
+              '<p class="muted">Showing ' + recentOwn.length + ' of ' +
+              ownRfqs.length + ' request(s) created by you.</p>' +
+              rfqTable(recentOwn) + '</div>' : "")
+        : '<div class="card"><div class="spread"><h3 style="margin:0">Your requests — created by you</h3>' +
+          '<a href="#/rfqs">View all</a></div>' +
+          '<p class="muted">Showing ' + recentOwn.length + ' of ' +
+          ownRfqs.length + ' request(s) created by you.</p>' +
+          (recentOwn.length ? rfqTable(recentOwn)
+            : emptyHtml("No RFQs created by you yet.")) + '</div>' +
+          (invitedRfqs.length
+            ? '<div class="card"><h3 style="margin-top:0">Sell requests invited to you — not created by you</h3>' +
+              '<p class="muted">Showing ' +
+              Math.min(5, invitedRfqs.length) + ' of ' +
+              invitedRfqs.length + ' invited request(s).</p>' +
+              rfqTable(invitedRfqs.slice(0, 5)) + '</div>' : "")) +
       '<div class="desk-grid"><div>' + tradeBlotterCard(details) + '</div><div>' +
       settlementQueueCard(details) + '</div></div>' +
       '<div class="card"><h3 style="margin-top:0">Activity</h3>' +
@@ -1663,7 +1724,7 @@ function dashboardView(){
       if (session.role !== "buyer"){ location.hash = "#/login/account-0"; return; }
       var target = rfqs.filter(function(r){ return r.status === "open"; })[0] || rfqs[0];
       location.hash = target ? "#/rfqs/" + encodeURIComponent(target.id) : "#/rfqs";
-      toast("Walkthrough: compare the quotes, accept Dealer B, tick the binding acknowledgement.");
+      toast("Walkthrough: compare compliant firm quotes, accept one, tick the binding acknowledgement.");
     });
   }).catch(function(err){
     setView('<h1>Home</h1>' + errorHtml(err));
@@ -1734,7 +1795,7 @@ function rfqTable(rfqs){
       '<td class="num">' + esc(rfqQty(r)) + '</td>' +
       '<td>Condition ' + esc(rfqGradeMin(r)) + ' min · ' + esc(rfqWarrantyMin(r)) + ' mo · ≤' +
         esc(rfqMaxLead(r)) + 'd</td>' +
-      '<td>' + esc(rfqDelivery(r)) + '</td>' +
+      '<td>' + esc(rfqDelivery(r, {list:true})) + '</td>' +
       '<td><span class="countdown ' + cd.cls + '">' + esc(cd.text) + '</span></td>' +
       '<td>' + statusBadge(r.status) + myResultChip(r.my_result) + '</td></tr>';
   }).join("");
@@ -1757,7 +1818,9 @@ function tradeBlotterCard(details){
       '<td class="num"><b>' + fmt(tradeTotalCents(t)) + '</b></td>' +
       '<td>' + laneBadge(t.status === "settled" ? "settled" : "firm") + ' ' + statusBadge(t.status) + '</td></tr>';
   }).join("");
-  return '<div class="card"><h3 style="margin-top:0">Trade blotter <span class="badge b-sample">Sample</span></h3>' +
+  return '<div class="card"><h3 style="margin-top:0">Trade blotter' +
+    (trades.some(function(d){ return d.rfq && d.rfq.sample; })
+      ? ' <span class="badge b-sample">Sample</span>' : "") + '</h3>' +
     '<div style="overflow-x:auto"><table class="blotter"><thead><tr><th>Trade / time</th><th>Asset</th>' +
     '<th>Counterparty</th><th class="num">Landed / node</th><th class="num">Total</th><th>State</th></tr></thead>' +
     '<tbody>' + rows + '</tbody></table></div></div>';
@@ -1968,7 +2031,8 @@ function rfqDetailView(id){
 }
 function rfqTermsCard(r){
   return '<div class="card"><div class="row"><h3 style="margin:0">RFQ ' + esc(r.id) + '</h3>' +
-    '<span class="badge b-sample">Sample scenario</span>' + statusBadge(r.status) + '</div>' +
+    (r.sample ? '<span class="badge b-sample">Sample scenario</span>' : "") +
+    statusBadge(r.status) + '</div>' +
     '<div class="grid" style="margin-top:12px">' +
     kv("Asset", rfqQty(r) + " × " + rfqGpu(r) + " 8-GPU node") +
     kv("Condition minimum", rfqGradeMin(r) +
@@ -1976,11 +2040,15 @@ function rfqTermsCard(r){
     kv("Warranty floor", rfqWarrantyMin(r) + " months") +
     kv("Max lead time", rfqMaxLead(r) + " days") +
     kv("Delivery", rfqDelivery(r)) +
-    kv("Buyer", pick(r, ["buyer_name","buyerName","buyer_id","buyerId"], "Verified buyer")) +
-    (Array.isArray(r.invited_dealers)
-      ? kv("Invited dealers", r.invited_dealers.map(function(id){
-          return "Dealer " + String(id).slice(-1).toUpperCase();
-        }).join(", ") || "—")
+    kv(r.side === "sell" ? "Creator" : "Buyer",
+      pick(r, ["creator_name","buyer_name","buyerName"], null) ||
+      participantName(pick(r, ["creator_id","buyer_id","buyerId"], ""))) +
+    (Array.isArray(r.invited_participants)
+      ? kv("Invited", r.invited_participants.map(function(p){
+          return p.name; }).join(", ") || "—")
+      : Array.isArray(r.invited_dealers)
+      ? kv("Invited", r.invited_dealers.map(participantName)
+          .join(", ") || "—")
       : "") +
     '</div></div>';
 }
@@ -1999,15 +2067,32 @@ function quoteCompliance(q){
     (reasons ? '<div class="muted">' + esc(reasons) + '</div>' : "");
 }
 function buyerQuotesCard(rfq, quotes){
+  // Ranked pool only: firm + compliant + live/post-award. Everything
+  // else (non-compliant, indicative, withdrawn) is Unranked and can
+  // never be #1 or "best firm", even when cheapest.
+  var rankedPool = quotes.filter(function(q){
+    return q.compliant && q.quote_type !== "indicative" &&
+      ["submitted","accepted","rejected"].indexOf(q.status) !== -1;
+  }).sort(function(a,b){
+    return (a.landed_total_cents || 0) - (b.landed_total_cents || 0); });
+  var rankById = {};
+  rankedPool.forEach(function(q){
+    rankById[q.id] = 1 + rankedPool.filter(function(x){
+      return x.landed_total_cents < q.landed_total_cents; }).length; });
   var sorted = quotes.slice().sort(function(a, b){
+    var ra = rankById[a.id], rb = rankById[b.id];
+    if (ra && rb) return ra - rb ||
+      (a.landed_total_cents || 0) - (b.landed_total_cents || 0);
+    if (ra) return -1;
+    if (rb) return 1;
     return quoteRank(a) - quoteRank(b) ||
-      (a.landed_unit_cents || 0) - (b.landed_unit_cents || 0);
+      (a.landed_total_cents || 0) - (b.landed_total_cents || 0);
   });
   if (!sorted.length)
     return '<div class="card"><h3 style="margin-top:0">Blind quotes</h3>' +
       emptyHtml("No quotes yet. Dealers quote blind — switch to a Dealer role above to submit one, then come back as Buyer.") + '</div>';
   var canAward = rfq.status === "open";
-  var best = (sorted.filter(function(q){ return q.awardable; })[0] || {}).landed_unit_cents || null;
+  var best = rankedPool.length ? rankedPool[0].landed_unit_cents : null;
   var rows = sorted.map(function(q, qi){
     var status = q.status && q.status !== "submitted"
       ? ' <span class="badge b-warn">' + esc(q.status) + '</span>' : "";
@@ -2027,10 +2112,11 @@ function buyerQuotesCard(rfq, quotes){
               ? "Indicative quotes cannot be awarded — the dealer must convert to firm first"
               : "Non-compliant quotes cannot win") + "\"") + '>Accept</button>'
       : '<span class="muted">—</span>');
-    var vsBest = best && q.landed_unit_cents
+    var rank = rankById[q.id] || null;
+    var vsBest = rank && best && q.landed_unit_cents
       ? ((q.landed_unit_cents - best) / best * 100) : null;
-    var barW = best && q.landed_unit_cents ? Math.min(100, Math.round(best / q.landed_unit_cents * 100)) : 0;
-    return '<tr><td class="num">' + (qi + 1) + '</td><td><b>' + esc(quoteWho(q, qi)) + '</b>' + status +
+    var barW = rank && best && q.landed_unit_cents ? Math.min(100, Math.round(best / q.landed_unit_cents * 100)) : 0;
+    return '<tr><td class="num">' + (rank ? "#" + rank : "—<div class=\"muted\">Unranked</div>") + '</td><td><b>' + esc(quoteWho(q, qi)) + '</b>' + status +
       (q.dealer_name ? "" : '<div class="muted">' +
         (canAward ? "identity hidden until award"
           : "identity not revealed — only the winner is named") + '</div>') +
@@ -2039,14 +2125,14 @@ function buyerQuotesCard(rfq, quotes){
       '<td class="num">' + fmt(q.shipping_cents) + '</td>' +
       '<td class="num"><b>' + fmt(q.landed_unit_cents) + '</b>' +
       '<div class="ladder-bar"><div class="' + (q.compliant ? "" : "noncomp") + '" style="width:' + barW + '%"></div></div>' +
-      '<div class="muted">' + (vsBest === null ? "" : vsBest <= 0.01 ? "best firm" : "+" + vsBest.toFixed(1) + "% vs best firm") + '</div></td>' +
-      '<td class="num"><b>' + fmt(q.landed_total_cents) + '</b><div class="muted">' + fmtCents(q.landed_total_cents) + '</div></td>' +
+      '<div class="muted">' + (vsBest === null ? "unranked — not in firm compliant pool" : vsBest <= 0.01 ? "best firm" : "+" + vsBest.toFixed(1) + "% vs best firm") + '</div></td>' +
+      '<td class="num"><b>' + fmt(q.landed_total_cents) + '</b></td>' +
       '<td>Condition ' + esc(conditionLabel(q.condition || q.grade)) + ' · ' + esc(q.lead_days) + 'd lead · ' + esc(q.warranty_months) + ' mo warranty</td>' +
       '<td>' + quoteCompliance(q) + '</td>' +
       '<td>' + acceptBtn + '</td></tr>';
   }).join("");
   return '<div class="card"><h3 style="margin-top:0">Quote ladder — blind quotes ranked by landed cost ' +
-    '<span class="badge b-sample">Sample quotes</span></h3>' +
+    (rfq.sample ? '<span class="badge b-sample">Sample quotes</span>' : "") + '</h3>' +
     '<p class="muted">Firm quotes rank first and are the only ones that can be awarded. ' +
     'Indicative quotes are labelled price indications — never awardable until the dealer converts ' +
     'one to firm. Withdrawn quotes cannot win. Cheapest headline does not win if it breaks the RFQ terms. ' +
@@ -2139,12 +2225,12 @@ function tradeCard(trade){
   }).join(" ");
   var total = tradeTotalCents(trade), unit = tradeUnitCents(trade);
   return '<div class="card" id="tradeCard"><h3 style="margin-top:0">Binding trade ' +
-    '<span class="badge b-sample">Sample</span> ' + statusBadge(trade.status) + '</h3>' +
+    statusBadge(trade.status) + '</h3>' +
     '<div class="grid">' +
     kv("Winner", tradeWinner(trade)) +
     kv("Landed unit price", fmt(unit) + " / node") +
     kv("Quantity", pick(trade, ["quantity","qty"], "—") + " nodes") +
-    kv("Total", fmt(total) + "  (" + fmtCents(total) + ")") +
+    kv("Total", fmt(total)) +
     kv("Settlement status", SETTLEMENT_LABELS[trade.status] || trade.status || "—") +
     kv("Carrier / tracking", ((trade.logistics || {}).carrier || "—") +
       " · " + ((trade.logistics || {}).tracking_number || "—")) +
@@ -2188,7 +2274,7 @@ function trustCard(trade){
     field("Document title", '<input id="td-title" maxlength="200" ' +
       'placeholder="Master sale agreement">') +
     field("SHA-256 hash (64 hex)", '<input id="td-hash" maxlength="64" ' +
-      'placeholder="aabbcc…">') +
+      'placeholder="e.g. paste document hash">') +
     '</div><div class="row"><button class="btn secondary small" ' +
     'type="button" id="td-add">Add document hash</button></div>' +
     '<div class="formgrid">' +
@@ -2312,8 +2398,8 @@ function approvalsCard(id, approvals){
       a.status === "pending";
     return '<div class="row"><div class="grow"><b>' + esc(a.id) +
       '</b> · total ' + fmt(a.total_cents) + ' · requested by ' +
-      esc(a.requested_by) + ' · approver ' +
-      esc(a.approver_id || "company owner") + ' · ' +
+      esc(participantName(a.requested_by)) + ' · approver ' +
+      esc(a.approver_id ? participantName(a.approver_id) : "company owner") + ' · ' +
       '<span class="badge b-warn">' + esc(a.status) + '</span></div>' +
       (mine
         ? '<button class="btn small" type="button" data-approval-decision="approve" data-approval-id="' + esc(a.id) + '">Approve</button>' +
@@ -2483,7 +2569,7 @@ function openAwardModal(rfqId, rfq, quote){
       (quote.dealer_name ? "" : " (identity revealed after award)")) +
     kv("Asset", rfqQty(rfq) + " × " + rfqGpu(rfq) + " nodes") +
     kv("Landed / node", fmt(quote.landed_unit_cents)) +
-    kv("Landed total", fmt(quote.landed_total_cents) + " (" + fmtCents(quote.landed_total_cents) + ")") +
+    kv("Landed total", fmt(quote.landed_total_cents)) +
     kv("Terms", "Condition " + conditionLabel(quote.condition || quote.grade) + " · " + quote.lead_days + "d lead · " + quote.warranty_months + " mo warranty") +
     kv("Delivery", rfqDelivery(rfq)) +
     '</div>' +

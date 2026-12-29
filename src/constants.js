@@ -2,7 +2,7 @@
 // everywhere; condition terms are canonical NEW/REFURBISHED/USED/AS_IS
 // (legacy grades A/B/C/D are accepted on input and mapped).
 
-export const VERSION = "1.2.1";
+export const VERSION = "1.2.2";
 export const STARTED_AT = new Date().toISOString();
 export const GPU_CATALOG = ["A100", "H100", "H200", "B200", "B300"];
 // Catalog wiring (src/catalog.json slugs, embedded so the Worker stays

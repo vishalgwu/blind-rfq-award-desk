@@ -28,15 +28,14 @@ export function json(body, status = 200) {
   });
 }
 // Public, actor-independent GETs (market, history, participants):
-// strong ETag from the exact body + shared-cache freshness with
-// stale-while-revalidate. If-None-Match short-circuits to 304 with no
-// body. Never use for dealer/buyer-private data.
+// ETag retained for validation, but Cache-Control is no-store like
+// every API/HTML response so logout/new-tab always sees fresh data
+// (no stale sample deadlines/counts from a cached copy).
 export async function jsonCached(request, body) {
   const text = JSON.stringify(body);
   const etag = '"' + await sha256Hex(text) + '"';
   const headers = { "content-type": "application/json; charset=utf-8",
-    "cache-control": "public, max-age=60, s-maxage=300, " +
-      "stale-while-revalidate=600",
+    "cache-control": "no-store",
     etag, ...API_SECURITY_HEADERS };
   const inm = request.headers.get("if-none-match") || "";
   if (inm.split(",").map((t) => t.trim()).includes(etag) || inm.trim() === "*")
