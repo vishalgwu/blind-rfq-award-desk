@@ -312,6 +312,33 @@ function ocrNormalizePrice(text) {
 // Structured intake: JSON / TOML parsed deterministically against the
 // same field schema as free text. Also sniffed when source_type is
 // text but the payload plainly is JSON/TOML (agents paste payloads).
+// Unknown fields are kept verbatim (input is already PII-redacted)
+// under unknown_fields for review/audit; they are never mapped to a
+// known field, invented from, or used on confirm. Capped + sanitised
+// so a hostile payload cannot bloat storage or pollute prototypes.
+function keepUnknownField(out, key, value) {
+  if (!key || ["__proto__", "constructor", "prototype"].includes(key))
+    return;
+  out.unknown_fields = out.unknown_fields || {};
+  if (Object.keys(out.unknown_fields).length >= 20 &&
+      !(key in out.unknown_fields)) return;
+  const clean = (v, depth) => {
+    if (typeof v === "string") return v.slice(0, 1000);
+    if (typeof v === "number" || typeof v === "boolean" || v === null)
+      return v;
+    if (Array.isArray(v) && depth < 2)
+      return v.slice(0, 20).map((x) => clean(x, depth + 1));
+    if (v && typeof v === "object" && depth < 2) {
+      const o = {};
+      for (const [k, x] of Object.entries(v).slice(0, 20))
+        if (!["__proto__", "constructor", "prototype"].includes(k))
+          o[k] = clean(x, depth + 1);
+      return o;
+    }
+    return String(v).slice(0, 1000);
+  };
+  out.unknown_fields[key] = clean(value, 0);
+}
 function structuredFieldValue(key, value, out, errors) {
   const bad = () => errors.push("structured_field_invalid:" + key);
   const asInt = (v) => Number.isInteger(v) ? v
@@ -424,7 +451,7 @@ function structuredFieldValue(key, value, out, errors) {
             v, out, errors);
       } else return bad();
       break; }
-    default: break; // unknown keys ignored, never invented from
+    default: keepUnknownField(out, key, value); break;
   }
 }
 function finalizeStructured(out) {
@@ -560,7 +587,9 @@ export function extractDeterministic(text, sourceType, intent) {
   const fields = {}, confidence = {};
   const set = (k, v, c) => {
     if (v === null || v === undefined || fields[k] !== undefined) return;
-    fields[k] = v; confidence[k] = c;
+    fields[k] = v;
+    if (!["unknown_fields", "items", "row_count"].includes(k))
+      confidence[k] = c;
   };
   const lower = text.toLowerCase();
   const reviewFlags = [];
@@ -782,6 +811,24 @@ export function extractDeterministic(text, sourceType, intent) {
     text.match(/\b(rfq-[A-Za-z0-9-]+)\b/);
   if (m) set("rfq_id", m[1], 0.9);
 
+  if (!structured && !csvRows) {
+    const knownLabels = new Set(["gpu", "model", "quantity", "qty",
+      "count", "units", "nodes", "grade", "grade_minimum", "condition",
+      "condition_minimum", "warranty", "warranty_months",
+      "warranty_min_months", "max_lead_days", "lead_days", "side",
+      "price", "unit_price", "unit_cents", "shipping", "rfq_id",
+      "currency", "delivery_city", "delivery_state", "delivery_street",
+      "delivery_region", "delivery_country", "city", "state", "street",
+      "region", "country", "delivery"]);
+    for (const line of text.split(/\r?\n/)) {
+      const kv = line.match(
+        /^\s*([A-Za-z][A-Za-z0-9 _-]{1,60})\s*[:=]\s*(\S.{0,999})$/);
+      if (!kv) continue;
+      const key = kv[1].trim().toLowerCase().replace(/[\s-]+/g, "_");
+      if (!knownLabels.has(key))
+        keepUnknownField(fields, key, kv[2].trim());
+    }
+  }
   let kind = intent && intent !== "auto" ? intent : null;
   if (!kind) {
     if (structured && structured.kind_hint)
@@ -864,7 +911,11 @@ function parseCsvIntake(text) {
     const cells = splitCsvLine(line, delim);
     const item = {};
     colMap.forEach((field, i) => {
-      if (!field || cells[i] === undefined || cells[i] === "") return;
+      if (cells[i] === undefined || cells[i] === "") return;
+      if (!field) {
+        keepUnknownField(item, headers[i].replace(/\s+/g, "_"), cells[i]);
+        return;
+      }
       const v = cells[i];
       if (field === "gpu") {
         const g = GPU_ALIASES.find(([re]) => re.test(v));
@@ -1159,15 +1210,22 @@ export async function validateExtraction(db, extraction) {
     reviewFlags };
 }
 
-export function intakeView(row) {
+export function intakeView(row, opts = {}) {
   const extraction = JSON.parse(row.extraction_json || "{}");
   const guardrails = JSON.parse(row.guardrails_json || "{}");
+  const stored = row.redacted_content || "";
+  // Create/detail return the full stored redacted text so unknown
+  // fields past char 500 are never silently stripped from preview;
+  // list views keep a labelled 500-char preview.
+  const preview = opts.full ? stored : stored.slice(0, 500);
   return {
     intake_id: row.id, status: row.status, source_type: row.source_type,
     filename: row.filename, extraction, guardrails,
     threshold: guardrails.threshold || null,
     pdf: guardrails.pdf || null,
-    redacted_preview: (row.redacted_content || "").slice(0, 500),
+    redacted_preview: preview,
+    redacted_preview_truncated: preview.length < stored.length,
+    redacted_content_length: stored.length,
     confirmed_entity_type: row.confirmed_entity_type,
     confirmed_entity_id: row.confirmed_entity_id,
     created_at: row.created_at,

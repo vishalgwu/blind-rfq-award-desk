@@ -2,7 +2,7 @@
 // everywhere; condition terms are canonical NEW/REFURBISHED/USED/AS_IS
 // (legacy grades A/B/C/D are accepted on input and mapped).
 
-export const VERSION = "1.2.9";
+export const VERSION = "1.2.10";
 // Workers freeze Date at module scope (epoch); stamp lazily on
 // first request in this isolate instead.
 let _startedAt = null;

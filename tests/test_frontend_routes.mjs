@@ -91,3 +91,15 @@ test("tied rank, markOf suppression, deadline copy", () => {
   assert.ok(html.includes("Quote deadline passed — quoting is closed"));
   assert.ok(html.includes("totalVisible"));
 });
+
+test("market strip settled always resolves (global chrome + timeout)", () => {
+  // Route/identity stale guard must not drop the public strip fetch:
+  // a never-settling promise left "Settled mark loading…" forever.
+  assert.ok(html.includes('api("/api/market", {globalChrome:true})'));
+  assert.ok(html.includes('api("/api/health", {globalChrome:true})'));
+  assert.ok(html.includes("!opts.authFlow && !opts.globalChrome &&"));
+  assert.ok(html.includes("market timeout"));
+  assert.ok(html.includes("marketStripSeq"));
+  assert.ok(html.includes("unknownFieldsHtml"));
+  assert.ok(html.includes('k!=="unknown_fields"'));
+});

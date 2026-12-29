@@ -1348,7 +1348,7 @@ async function handleReviewQueue(db, auth) {
   ]);
   const intakes = intakeRes.results;
   const actions = actionRes.results;
-  return json({ review_queue: intakes.map(intakeView),
+  return json({ review_queue: intakes.map((r) => intakeView(r)),
     agent_actions_pending_review: actions });
 }
 
@@ -1667,7 +1667,9 @@ const IDENTITY_DETAIL_KEYS = new Set(["dealer_id", "dealer_name",
   "registered_by", "released_by", "updated_by", "dispute_frozen_by",
   "dispute_resolved_by", "recipient_id", "recipient_name",
   "invited_dealers", "invited_participants", "contact_email",
-  "email"]);
+  "email", "company", "company_name", "counterparty",
+  "counterparty_name", "buyer", "seller", "winner", "loser",
+  "creator", "contact", "phone", "street", "city"]);
 // Any *_id / *_name / *_by detail key is identity-bearing unless it is
 // one of the opaque entity references auditView aliases separately.
 const IDENTITY_KEY_RE = /(?:^|_)(?:id|name|by)$/;
@@ -1699,6 +1701,21 @@ function scrubIdentityDetail(value, keepIds) {
   return out;
 }
 
+// Award money under any key spelling (total, award_total_cents,
+// amount_usd, landed_price...) is parties/creator-only. A losing
+// dealer must not recover the winning total from a legacy/future
+// detail row that auditView's explicit deletes did not name.
+const MONEY_KEY_RE = /(?:total|amount|price|fee|exposure|landed|_cents$|_usd$)/i;
+function scrubMoneyDetail(value) {
+  if (Array.isArray(value)) return value.map(scrubMoneyDetail);
+  if (!value || typeof value !== "object") return value;
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (MONEY_KEY_RE.test(k)) continue;
+    out[k] = scrubMoneyDetail(v);
+  }
+  return out;
+}
 function auditView(row, auth, trade, ctx = {}) {
   let detail = {};
   try { detail = JSON.parse(row.detail_json || "{}"); } catch { detail = {}; }
@@ -1770,6 +1787,8 @@ function auditView(row, auth, trade, ctx = {}) {
     }
     delete detail.approval_id;
     delete detail.exposure_cents; delete detail.limit_cents;
+    if (!(auth.actor && auth.actor === creatorId))
+      detail = scrubMoneyDetail(detail);
   }
   // Actor: quote_submitted rows name the bidder, and settlement rows
   // can name the winner. Keep the actor only when it is the caller,
@@ -2232,6 +2251,8 @@ async function handleNotifications(db, auth, url) {
     // but that participant themselves; the winner is revealed via
     // the trade/detail payload to parties after award instead.
     detail = scrubIdentityDetail(detail, new Set([auth.actor]));
+    if (detail.outcome === "lost" || detail.outcome === "rejected")
+      detail = scrubMoneyDetail(detail);
     // Quote ids likewise: a price alert to the creator carries only
     // the opaque alias (legacy rows with a real id are aliased here).
     detail = scrubQuoteIdsDetail(detail, r.rfq_id);
@@ -5694,7 +5715,7 @@ async function handleIntakeCreate(db, env, auth, body, opts = {}) {
     threshold_decision: status === "rejected" ? "rejected"
       : threshold.decision,
     outcome: status });
-  return json(intakeView(row), 201);
+  return json(intakeView(row, { full: true }), 201);
 }
 
 async function handleIntakeList(db, auth, url) {
@@ -5771,6 +5792,7 @@ async function handleIntakeConfirm(db, env, auth, id, body) {
     ...((body && body.fields) || {}) };
   if (auth.agent) delete fields.price_collar_ack;
   delete fields.items; delete fields.row_count; delete fields.gpu_raw;
+  delete fields.unknown_fields;
   // Human correction wins over extraction, including clearing a
   // foreign-currency price by supplying the USD unit_cents.
   if (fields.unit_cents !== undefined &&
@@ -6794,7 +6816,7 @@ async function handleOwnerIntakeDecision(db, auth, id, decision) {
       { submitter: row.actor_id }, guard.owner_decided_at)]);
   const fresh = await db.prepare(
     "SELECT * FROM intake_submissions WHERE id=?").bind(id).first();
-  return json({ intake: intakeView(fresh) });
+  return json({ intake: intakeView(fresh, { full: true }) });
 }
 async function handleOwnerHealth(db, env) {
   const counts = await db.prepare(
@@ -7611,7 +7633,7 @@ async function handleApi(request, env, url) {
         return fail(403, "market role cannot view intake", "forbidden");
       const row = await getOwnIntake(db, auth, safeDecode(im[1]));
       if (!row) return fail(404, "intake not found", "not_found");
-      return json(intakeView(row));
+      return json(intakeView(row, { full: true }));
     }
     im = path.match(/^\/api\/intake\/([^/]+)\/confirm$/);
     if (im && method === "POST")

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.9">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.10">
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
@@ -696,7 +696,7 @@
 <body>
 <div class="shell">
 <aside class="side">
-  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.9" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
+  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.10" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
     <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>
@@ -1164,7 +1164,10 @@ function handleUnauthorized(){
 function apiFetch(path, opts){
   var generation = identityGeneration;
   var routeGen = routeGeneration;
-  var controller = (!opts.authFlow &&
+  /* Global chrome (market strip, health) is public and route-
+     independent: never aborted or stale-dropped by a route or
+     identity change, or its loading cell never resolves. */
+  var controller = (!opts.authFlow && !opts.globalChrome &&
       typeof AbortController !== "undefined")
     ? new AbortController() : null;
   var entry = controller
@@ -1177,7 +1180,8 @@ function apiFetch(path, opts){
     entry = null;
   };
   var stale = function(){
-    return !opts.authFlow && (generation !== identityGeneration ||
+    return !opts.authFlow && !opts.globalChrome &&
+      (generation !== identityGeneration ||
       routeGen !== routeGeneration);
   };
   var fetchFailed = function(err){
@@ -1190,7 +1194,7 @@ function apiFetch(path, opts){
   var headers = {};
   if (opts.body !== undefined) headers["content-type"] = "application/json";
   if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
-  if (!opts.authFlow && session.actor) headers["x-expected-actor"] = session.actor;
+  if (!opts.authFlow && !opts.globalChrome && session.actor) headers["x-expected-actor"] = session.actor;
   var fetchOpts = {
     method: opts.method || "GET",
     credentials: "same-origin",
@@ -1205,13 +1209,13 @@ function apiFetch(path, opts){
       var data = null;
       try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
       if (!res.ok){
-        if (res.status === 401 && !opts.authFlow){
+        if (res.status === 401 && !opts.authFlow && !opts.globalChrome){
           setApiOnline(true);
           handleUnauthorized();
           return stalePromise();
         }
         if (res.status === 403 && data &&
-            data.code === "owner_dashboard_only" && !opts.authFlow){
+            data.code === "owner_dashboard_only" && !opts.authFlow && !opts.globalChrome){
           setApiOnline(true);
           clearOwnerSession().then(function(){
             toast(OWNER_REJECT_MESSAGE, true);
@@ -1293,7 +1297,7 @@ function renderBanner(){
 }
 var tradingHalted = null;
 function checkHealth(){
-  return api("/api/health").then(function(h){
+  return api("/api/health", {globalChrome:true}).then(function(h){
     var stat = document.getElementById("apiStat");
     if (stat && h) stat.textContent = "API live" + (h.db ? " · DB connected" : "");
     tradingHalted = h && h.trading_halted
@@ -1563,6 +1567,7 @@ function laneBadge(lane){
   return badge("b-ind", "Indicative \u2014 cited reference");
 }
 var marketStripPromise = null;
+var marketStripSeq = 0;
 var marketStripAt = 0;
 function marketStripStaticCells(settledHtml){
   var cells = REAL_MARKS.map(function(m){
@@ -1587,7 +1592,14 @@ function loadMarketStrip(force){
   if (marketStripPromise) return marketStripPromise;
   if (!force && marketStripAt && Date.now() - marketStripAt < 60000)
     return Promise.resolve();
-  marketStripPromise = api("/api/market").then(function(data){
+  var seq = ++marketStripSeq;
+  var timed = Promise.race([
+    api("/api/market", {globalChrome:true}),
+    new Promise(function(_, reject){
+      setTimeout(function(){ reject(new Error("market timeout")); }, 10000);
+    })]);
+  marketStripPromise = timed.then(function(data){
+    if (seq !== marketStripSeq) return;
     var mark = markOf(data || {});
     var settled = mark.mark_cents !== null && mark.mark_cents !== undefined
       ? '<b>' + fmt(mark.mark_cents) + '</b>'
@@ -1602,6 +1614,7 @@ function loadMarketStrip(force){
     el.setAttribute("aria-busy", "false");
     marketStripAt = Date.now();
   }).catch(function(){
+    if (seq !== marketStripSeq) return;
     /* Static cited cells need no API: keep them, mark only the
        settled cell unavailable instead of blanking the strip. */
     el.innerHTML = marketStripStaticCells(
@@ -4351,6 +4364,25 @@ function guardrailPanel(g){
       rows(schema, "Fields validate against the schema.") + '</div>' +
     '</div>';
 }
+function unknownFieldsHtml(fields){
+  var u = fields && fields.unknown_fields;
+  var rows = u && typeof u === "object" ? Object.keys(u).map(function(k){
+    var v = u[k];
+    return '<tr><td class="mono">' + esc(k) + '</td><td>' +
+      esc(typeof v === "object" && v !== null ? JSON.stringify(v) : v) +
+      '</td></tr>';
+  }).join("") : "";
+  var itemRows = (fields && fields.items || []).map(function(it, i){
+    if (!it || !it.unknown_fields) return "";
+    return Object.keys(it.unknown_fields).map(function(k){
+      return '<tr><td class="mono">row ' + (i + 1) + " \u00b7 " + esc(k) +
+        '</td><td>' + esc(it.unknown_fields[k]) + '</td></tr>';
+    }).join("");
+  }).join("");
+  if (!rows && !itemRows) return "";
+  return '<h3>Extra fields kept as submitted (not used to create anything)</h3>' +
+    '<table class="tbl"><tbody>' + rows + itemRows + '</tbody></table>';
+}
 function renderIntakeReview(data){
   var host = document.getElementById("reviewBody");
   if (!host || !data) return;
@@ -4375,7 +4407,7 @@ function renderIntakeReview(data){
   }).filter(function(k){ return fields[k] === undefined; });
   var questions = asList(ex.questions);
   var required = INTAKE_REQUIRED[kind] || [];
-  var keys = Object.keys(fields).filter(function(k){return k!=="items";});
+  var keys = Object.keys(fields).filter(function(k){return k!=="items"&&k!=="unknown_fields";});
   required.forEach(function(k){ if (keys.indexOf(k) === -1) keys.push(k); });
   missing.forEach(function(k){ if (keys.indexOf(k) === -1) keys.push(k); });
   var confObj=ex.confidence||{}; var overallVal=typeof confObj==="number"?confObj:confObj.overall;
@@ -4425,8 +4457,11 @@ function renderIntakeReview(data){
         }).join("") + '</ul></div>' : "") +
     itemsHtml + '<form id="reviewForm" novalidate><div class="formgrid">' + fieldHtml + '</div>' +
     '<h3>Guardrails</h3>' + guardrailPanel(data.guardrails) +
+    unknownFieldsHtml(fields) +
     (data.redacted_preview
-      ? '<h3>Redacted preview (what is stored)</h3><pre class="preview">' +
+      ? '<h3>Redacted preview (what is stored' +
+        (data.redacted_preview_truncated ? ", first 500 characters" : "") +
+        ')</h3><pre class="preview">' +
         esc(data.redacted_preview) + '</pre>' : "") +
     '<div class="row" style="margin-top:14px">' +
     '<button class="btn" type="submit" id="confirmIntake">Confirm — create ' + esc(kind) + '</button>' +
@@ -4967,4 +5002,4 @@ if (typeof module !== "undefined" && module.exports){
 </body>
 </html>
 
-<!-- v1.2.9 -->
+<!-- v1.2.10 -->

@@ -293,3 +293,68 @@ test("iban redaction: checksum + platform ids survive", () => {
   const id = redactPii("quote for rfq-eba8f676d31b H200 grade B");
   assert.ok(id.redacted.includes("rfq-eba8f676d31b"), id.redacted);
 });
+
+test("loser activity: legacy detail money/identity variants hidden",
+  async () => {
+    const env = makeEnv();
+    await call(env, "POST", RFQ + "/award",
+      { ...buyer, body: { quote_id: "quote-sample-b",
+        binding_ack: true } });
+    // Legacy/future audit row with non-standard key spellings on an
+    // event a losing dealer can see (rfq_created).
+    const db = env.DB._sqlite;
+    db.prepare("UPDATE audit_events SET detail_json = ? WHERE " +
+      "rfq_id = 'rfq-sample-1' AND event = 'rfq_created'")
+      .run(JSON.stringify({ gpu: "H100", quantity: 4, side: "buy",
+        buyer: "Northwind AI", company: "Northwind AI",
+        counterparty: "Meridian Hardware",
+        award_total_cents: 85200000, amount_usd: 852000,
+        landed_price: 213000, nested: { total: 85200000,
+          winner: "Meridian Hardware" } }));
+    const act = await call(env, "GET", "/api/activity", dealerA);
+    const blob = JSON.stringify((act.body.activity || [])
+      .filter((e) => e.rfq_id === "rfq-sample-1"));
+    for (const leak of ["Northwind", "Meridian", "85200000",
+        "852000", "213000", "award_total_cents", "amount_usd"])
+      assert.ok(!blob.includes(leak), "legacy activity leak: " + leak);
+    const notif = await call(env, "GET", "/api/notifications?limit=50",
+      dealerA);
+    const nblob = JSON.stringify(notif.body.notifications || []);
+    assert.ok(!nblob.includes("85200000"), "loser notification total");
+  });
+
+test("intake unknown fields kept in extraction, preview and storage",
+  async () => {
+    const env = makeEnv();
+    const pad = "note ".repeat(160); // push unknown field past 500 chars
+    const payload = JSON.stringify({ side: "buy", gpu: "H100",
+      quantity: 2, grade: "USED", warranty_months: 12,
+      max_lead_days: 45, delivery_city: "Austin",
+      delivery_state: "TX", warehouse_note: pad,
+      dock_code: "DOCK-77", contact_email: "ops@example.com" });
+    const res = await call(env, "POST", "/api/intake",
+      { ...buyer, body: { source_type: "json", intent: "rfq",
+        content_text: payload } });
+    assert.equal(res.status, 201, res.text);
+    const fields = res.body.extraction.fields;
+    assert.equal(fields.unknown_fields.dock_code, "DOCK-77");
+    assert.ok(fields.unknown_fields.warehouse_note.includes("note"));
+    assert.ok(!JSON.stringify(fields).includes("ops@example.com"),
+      "PII in unknown field must stay redacted");
+    assert.ok(res.body.redacted_preview.includes("DOCK-77"),
+      "full preview must not strip unknown field past char 500");
+    assert.equal(res.body.redacted_preview_truncated, false);
+    const row = env.DB._sqlite.prepare(
+      "SELECT redacted_content, extraction_json FROM " +
+      "intake_submissions WHERE id = ?").get(res.body.intake_id);
+    assert.ok(row.redacted_content.includes("DOCK-77"), "stored");
+    assert.ok(row.extraction_json.includes("DOCK-77"), "extraction stored");
+    // CSV unknown column kept per row.
+    const csv = await call(env, "POST", "/api/intake",
+      { ...dealerA, body: { source_type: "csv", intent: "inventory",
+        content_text: "gpu,quantity,condition,unit_price_usd,location_state," +
+          "dock_code\nH100,6,USED,208000,TX,DOCK-9" } });
+    assert.equal(csv.status, 201, csv.text);
+    assert.equal(
+      csv.body.extraction.fields.unknown_fields.dock_code, "DOCK-9");
+  });

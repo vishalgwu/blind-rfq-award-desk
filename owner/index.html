@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Award Desk — Owner Dashboard</title>
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.9">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.10">
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
@@ -341,7 +341,7 @@ const ENDPOINTS = {
 function renderLogin(error) {
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.9" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.10" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     <h1>Log in as Owner</h1>
     <p class="sub">Company control room — separate from the buyer
@@ -399,7 +399,7 @@ function renderLogin(error) {
 function renderShell() {
   $("#app").innerHTML = `<div class="shell">
     <aside class="rail">
-      <div class="brand"><img src="logo.svg?v=1.2.9" alt="Award Desk logo">
+      <div class="brand"><img src="logo.svg?v=1.2.10" alt="Award Desk logo">
         <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
       <nav class="nav">${SECTIONS.map(([id, label]) =>
         `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">
