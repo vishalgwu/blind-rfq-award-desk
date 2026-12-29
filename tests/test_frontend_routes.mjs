@@ -65,7 +65,7 @@ test("market strip: static first, deduped, one row", () => {
   assert.ok(html.includes("marketStripPromise"));
   assert.ok(html.includes("Indicative \\u00b7 cited"));
   assert.ok(!html.includes("min-width:min(220px,82vw)"));
-  assert.ok(html.includes("flex-wrap:nowrap;white-space:nowrap;overflow-x:auto"));
+  assert.ok(html.includes("flex-wrap:wrap;white-space:normal;overflow:visible"));
   assert.ok(!/hashchange[\s\S]{0,200}loadMarketStrip\(\)/.test(
     html.slice(html.indexOf("hashchange"))));
 });
@@ -165,7 +165,7 @@ test("stat boxes contain their numbers (strip, metrics, kv)", () => {
   const layer = html.slice(html.indexOf("Header + stat-card fit"));
   // Market strip: no nowrap inheritance, cell wraps its content,
   // price and lane each on their own wrapping line.
-  assert.ok(layer.includes(".mstrip{white-space:normal}"));
+  assert.ok(layer.includes(".mstrip{white-space:normal;flex-wrap:wrap;"));
   assert.ok(layer.includes("min-width:min(180px,100%)"));
   assert.ok(layer.includes(".mstrip .cell b{display:block;"));
   assert.ok(layer.includes("font-size:clamp(17px,2vw,21px)"));
@@ -184,4 +184,26 @@ test("owner KPI boxes contain their numbers", () => {
   assert.ok(layer.includes(
     ".kpi .n{font-size:clamp(20px,2.6vw,26px)"));
   assert.ok(layer.includes(".kpi .l{overflow-wrap:anywhere}"));
+});
+
+test("market strip: no vertical clipping of the three lines", () => {
+  // Regression: min-height:74px + overflow-y:hidden clipped the
+  // price digits and the "Indicative \u00b7 cited" line live.
+  assert.ok(!html.includes("overflow-y:hidden;min-height:74px"));
+  const layer = html.slice(html.indexOf("Strip height is content-driven"));
+  assert.ok(layer.includes("overflow:visible;"));
+  assert.ok(layer.includes("height:auto;min-height:0;max-height:none;"));
+  assert.ok(layer.includes("flex-direction:column"));
+  for (const sel of [".mstrip .cell small", ".mstrip .cell b",
+    ".mstrip .lane"]) {
+    const i = layer.indexOf(sel + "{");
+    assert.ok(i >= 0, sel);
+    assert.ok(layer.slice(i, i + 220).includes("line-height:1.3"), sel);
+  }
+  // No fixed height / hidden overflow anywhere on strip or cells.
+  for (const m of html.matchAll(/\.mstrip[^{]*\{([^}]*)\}/g)) {
+    assert.ok(!/overflow(-y)?:hidden/.test(m[1]), m[0]);
+    assert.ok(!/(^|;)height:\d/.test(m[1]), m[0]);
+    assert.ok(!/max-height:\d/.test(m[1]), m[0]);
+  }
 });
