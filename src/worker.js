@@ -2110,11 +2110,13 @@ async function handleNotifications(db, auth, url) {
       "FROM notifications WHERE recipient_id = ? " +
       "ORDER BY created_at DESC, id DESC LIMIT ?")
       .bind(auth.actor, limit),
-    db.prepare("SELECT COUNT(*) AS n FROM notifications " +
-      "WHERE recipient_id = ? AND read_at IS NULL").bind(auth.actor),
+    db.prepare("SELECT COUNT(*) AS total, " +
+      "SUM(read_at IS NULL) AS unread FROM notifications " +
+      "WHERE recipient_id = ?").bind(auth.actor),
   ]);
   const rows = rowsRes.results;
-  return json({ unread_count: unreadRes.results[0].n,
+  return json({ unread_count: unreadRes.results[0].unread || 0,
+    total_count: unreadRes.results[0].total || 0,
     notifications: rows.map((r) => {
     let detail = {};
     try { detail = JSON.parse(r.detail_json || "{}"); } catch { detail = {}; }

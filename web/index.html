@@ -3576,16 +3576,22 @@ function workspaceView(){
         notes = (r[6].notifications || []).slice().sort(function(a, b){
           return String(b.created_at || "").localeCompare(
             String(a.created_at || "")); });
-      updateNotifBadge(r[6].unread_count !== undefined
+      var unreadTotal = r[6].unread_count !== undefined
         ? r[6].unread_count
-        : notes.filter(function(n){ return !n.read_at; }).length);
+        : notes.filter(function(n){ return !n.read_at; }).length;
+      var notesTotal = r[6].total_count !== undefined
+        ? r[6].total_count : notes.length;
+      updateNotifBadge(unreadTotal);
       document.getElementById("wsBody").innerHTML =
         '<div class="card"><h3>Notifications (newest first) ' +
-        (notes.some(function(n){ return !n.read_at; })
-          ? '<span class="badge b-warn">' +
-            notes.filter(function(n){ return !n.read_at; }).length +
+        (unreadTotal > 0
+          ? '<span class="badge b-warn">' + unreadTotal +
             ' unread</span>' : "") +
-        '</h3><button class="btn secondary small" id="wsMarkRead" type="button">Mark all read</button>' +
+        '</h3>' +
+        (notesTotal > notes.length
+          ? '<p class="muted">Showing newest ' + notes.length +
+            ' of ' + notesTotal + ' notifications.</p>' : "") +
+        '<button class="btn secondary small" id="wsMarkRead" type="button">Mark all read</button>' +
         rows(notes, function(n){
           var d = n.detail || {};
           var label = ({rfq_published:"New request you're invited to",

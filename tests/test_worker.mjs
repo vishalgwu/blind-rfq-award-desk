@@ -3067,6 +3067,14 @@ test("v1.2.4 residuals: blindness allowlist, intake, sell, invite, collar, reset
   const notes = await call(env, "GET", "/api/notifications?limit=50",
     { role: "dealer", actor: "dealer-a" });
   assert.equal(typeof notes.body.unread_count, "number");
+  assert.equal(typeof notes.body.total_count, "number");
+  assert.ok(notes.body.total_count >= notes.body.notifications.length);
+  assert.ok(notes.body.unread_count >=
+    notes.body.notifications.filter((n) => !n.read_at).length);
+  // Heading must use server totals, not the 50-row page, so it
+  // always matches the nav badge (e.g. 64 unread, newest 50 shown).
+  assert.ok(html.includes("unreadTotal"));
+  assert.ok(html.includes("Showing newest "));
   const times = notes.body.notifications.map((n) => n.created_at);
   assert.deepEqual(times, [...times].sort().reverse());
   assert.ok(html.includes('id="notifBadge"'));
