@@ -1600,7 +1600,7 @@ function rfqView(rfq, auth) {
   return view;
 }
 
-function tradeView(t) {
+function tradeView(t, auth, contacts) {
   const frozen = !!(t.dispute_frozen);
   return {
     id: t.id, rfq_id: t.rfq_id, quote_id: t.quote_id,
@@ -1609,6 +1609,19 @@ function tradeView(t) {
     // Winning bidder (quote author), revealed post-award to parties
     // only: tradeView is never served to non-parties except owner.
     winner_id: t.winner_id || null, winner_name: t.winner_name || null,
+    buyer_name: t.buyer_name || null,
+    counterparty_id: auth && auth.actor === t.buyer_id ? t.dealer_id
+      : auth && auth.actor === t.dealer_id ? t.buyer_id : null,
+    counterparty_name: auth && auth.actor === t.buyer_id
+      ? (t.dealer_name || null)
+      : auth && auth.actor === t.dealer_id
+        ? (t.buyer_name || null) : null,
+    counterparty_contact_email: (() => {
+      if (!auth || !contacts) return null;
+      const other = auth.actor === t.buyer_id ? t.dealer_id
+        : auth.actor === t.dealer_id ? t.buyer_id : null;
+      return other ? (contacts[other] || null) : null;
+    })(),
     unit_cents: t.unit_cents, quantity: t.quantity,
     total_cents: t.total_cents, status: t.status,
     platform_fee_bps: t.platform_fee_bps ?? 0,
@@ -1703,7 +1716,12 @@ function auditView(row, auth, trade, ctx = {}) {
   const creatorApprover = auth.actor && auth.actor === creatorId
     ? { approver_id: detail.approver_id, decided_by: detail.decided_by }
     : null;
-  detail = scrubIdentityDetail(detail, keep);
+  const quoteLifecycle = QUOTE_LIFECYCLE_EVENTS.has(row.event);
+  const keepDetail = quoteLifecycle
+    ? new Set([auth.actor, "system",
+        auth.actor === creatorId ? creatorId : null].filter(Boolean))
+    : keep;
+  detail = scrubIdentityDetail(detail, keepDetail);
   if (creatorApprover) {
     if (creatorApprover.approver_id !== undefined)
       detail.approver_id = creatorApprover.approver_id;
@@ -1754,7 +1772,9 @@ function auditView(row, auth, trade, ctx = {}) {
   // can name the winner. Keep the actor only when it is the caller,
   // the creator, system, or (post-award, to a party) a trade party /
   // the winner. Everyone else is "anonymous" with a quote label.
-  const actorKept = keep.has(row.actor_id) ||
+  const actorKept = (quoteLifecycle
+      ? (row.actor_id === auth.actor || row.actor_id === "system")
+      : keep.has(row.actor_id)) ||
     (auth.actor && auth.actor === creatorId &&
      String(row.event || "").startsWith("award_approval_"));
   const actorLabel = actorKept
@@ -1791,9 +1811,11 @@ const QUOTE_SELECT =
   "SELECT q.*, p.name AS dealer_name FROM quotes q " +
   "JOIN participants p ON p.id = q.dealer_id";
 const TRADE_SELECT =
-  "SELECT t.*, p.name AS dealer_name, wq.dealer_id AS winner_id, " +
+  "SELECT t.*, p.name AS dealer_name, b.name AS buyer_name, " +
+  "wq.dealer_id AS winner_id, " +
   "wp.name AS winner_name FROM trades t " +
   "JOIN participants p ON p.id = t.dealer_id " +
+  "JOIN participants b ON b.id = t.buyer_id " +
   "LEFT JOIN quotes wq ON wq.id = t.quote_id " +
   "LEFT JOIN participants wp ON wp.id = wq.dealer_id";
 
@@ -1840,8 +1862,14 @@ async function rfqDetails(db, rfqs, auth) {
           "SELECT * FROM audit_events WHERE rfq_id IN (" + ph + ") " +
           "ORDER BY created_at, id")
           .bind(...ids),
-    db.prepare("SELECT id, name, role FROM participants " +
-      "WHERE kyb_status = 'verified'"),
+    db.prepare(
+      "SELECT p.id, p.name, p.role, " +
+      "COALESCE(a.contact_email, u.email) AS contact_email " +
+      "FROM participants p " +
+      "LEFT JOIN participant_applications a " +
+      " ON a.participant_id = p.id " +
+      "LEFT JOIN users u ON u.participant_id = p.id " +
+      "WHERE p.kyb_status = 'verified'"),
   ]);
   const actorNames = Object.fromEntries(
     partRes.results.map((p) => [p.id, p.name]));
@@ -1903,8 +1931,19 @@ async function rfqDetails(db, rfqs, auth) {
         ((rfq.side || "buy") === "sell"
           ? b.landed_total_cents - a.landed_total_cents
           : a.landed_total_cents - b.landed_total_cents));
-    const trade = tradeRow && isParty ? tradeView(tradeRow) : null;
+    const contacts = Object.fromEntries(partRes.results.map(
+      (p) => [p.id, p.contact_email || null]));
+    const trade = tradeRow && isParty
+      ? tradeView(tradeRow, auth, contacts) : null;
     const rfqOut = rfqView(rfq, auth);
+    if (isParty) {
+      // Post-award, trade parties only: creator identity + full
+      // delivery/pickup address. Losers/invited non-winners: none.
+      rfqOut.creator_id = rfq.buyer_id;
+      rfqOut.creator_name = actorNames[rfq.buyer_id] || null;
+      rfqOut.delivery_city = rfq.delivery_city || null;
+      rfqOut.delivery_street = rfq.delivery_street || null;
+    }
     if (Array.isArray(rfqOut.invited_dealers))
       rfqOut.invited_participants = rfqOut.invited_dealers.map((id) => ({
         name: actorNames[id] || id,
@@ -4008,7 +4047,7 @@ async function handleAward(db, env, auth, rfqId, body, idemKey, bodyText) {
       { outcome: "awarded", result: "lost",
         ...rankFields(l.dealer_id) }, when)),
   ]);
-  const payload = { trade: tradeView(trade), price_collar: collar,
+  const payload = { trade: tradeView(trade, auth), price_collar: collar,
     exposure: exposureChecks.map((c) => exposureView(c, auth.actor)),
     four_eyes: approval ? { required: true,
       approval: { ...approvalView(approval, auth.actor),
@@ -5165,10 +5204,18 @@ async function handleTradeConfirmation(db, auth, tradeId) {
     await db.batch([
     db.prepare(RFQ_SELECT + " WHERE r.id = ?").bind(trade.rfq_id),
     db.prepare(QUOTE_SELECT + " WHERE q.id = ?").bind(trade.quote_id),
-    db.prepare("SELECT id, name FROM participants WHERE id IN (?, ?)")
+    db.prepare(
+      "SELECT p.id, p.name, " +
+      "COALESCE(a.contact_email, u.email) AS contact_email " +
+      "FROM participants p " +
+      "LEFT JOIN participant_applications a " +
+      " ON a.participant_id = p.id " +
+      "LEFT JOIN users u ON u.participant_id = p.id " +
+      "WHERE p.id IN (?, ?)")
       .bind(trade.buyer_id, trade.dealer_id),
     db.prepare(
-      "SELECT id, event, actor_id, created_at FROM audit_events " +
+      "SELECT id, rfq_id, entity_type, entity_id, event, actor_id, " +
+      "detail_json, created_at FROM audit_events " +
       "WHERE rfq_id = ? ORDER BY id").bind(trade.rfq_id),
     db.prepare(
       "SELECT * FROM receipts WHERE trade_id = ? AND " +
@@ -5211,18 +5258,22 @@ async function handleTradeConfirmation(db, auth, tradeId) {
     delivery_state: rfq && (rfq.delivery_country || "US") === "US"
       ? rfq.delivery_state : null,
   };
-  if (rfq && auth.actor === rfq.buyer_id) {
+  if (rfq) {
     terms.delivery_city = rfq.delivery_city;
     terms.delivery_street = rfq.delivery_street;
   }
+  const contactById = Object.fromEntries(nameRes.results.map(
+    (r) => [r.id, r.contact_email || null]));
   return json({
     confirmation: {
       confirmation_id: "conf-" + trade.id,
       trade_id: trade.id, rfq_id: trade.rfq_id,
       side: rfq ? (rfq.side || "buy") : "buy",
       parties: {
-        payer: { id: trade.buyer_id, name: names[trade.buyer_id] },
-        payee: { id: trade.dealer_id, name: names[trade.dealer_id] },
+        payer: { id: trade.buyer_id, name: names[trade.buyer_id],
+          contact_email: contactById[trade.buyer_id] || null },
+        payee: { id: trade.dealer_id, name: names[trade.dealer_id],
+          contact_email: contactById[trade.dealer_id] || null },
         creator_id: rfq ? rfq.buyer_id : null,
         winner_id: quote ? quote.dealer_id : null,
         winner_name: quote ? (quote.dealer_name || null) : null,
@@ -6509,7 +6560,9 @@ async function handleOwnerRfqs(db, url) {
     "JOIN participants p ON p.id = r.buyer_id " +
     "ORDER BY r.created_at DESC, r.id DESC LIMIT ?")
     .bind(limit).all()).results;
-  return json({ rfqs: rows.map((r) => {
+  const total = (await db.prepare(
+    "SELECT COUNT(*) AS n FROM rfqs").first()).n;
+  return json({ total_count: total, rfqs: rows.map((r) => {
     const view = rfqView(r, { actor: r.buyer_id });
     view.invited_participants = (view.invited_dealers || []).map((id) => ({
       id, name: (partById[id] || {}).name || id,
@@ -6532,7 +6585,9 @@ async function handleOwnerQuotes(db, url) {
     "JOIN rfqs r ON r.id = q.rfq_id " +
     "ORDER BY q.created_at DESC, q.id DESC LIMIT ?")
     .bind(limit).all()).results;
-  return json({ quotes: rows.map((q) => ({
+  const total = (await db.prepare(
+    "SELECT COUNT(*) AS n FROM quotes").first()).n;
+  return json({ total_count: total, quotes: rows.map((q) => ({
     // Owner sees all identities, pre- and post-award.
     ...quoteView({ quantity: q._quantity,
       grade_minimum: q._grade_minimum,
@@ -6559,7 +6614,9 @@ async function handleOwnerTrades(db, url) {
     "JOIN rfqs r ON r.id = t.rfq_id " +
     "ORDER BY t.created_at DESC, t.id DESC LIMIT ?")
     .bind(limit).all()).results;
-  return json({ trades: rows.map((t) => ({
+  const total = (await db.prepare(
+    "SELECT COUNT(*) AS n FROM trades").first()).n;
+  return json({ total_count: total, trades: rows.map((t) => ({
     ...tradeView(t), buyer_name: t.buyer_name, gpu: t.gpu,
     side: t.side })) });
 }

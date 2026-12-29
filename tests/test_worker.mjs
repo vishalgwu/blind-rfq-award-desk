@@ -609,11 +609,15 @@ test("trade confirmation: parties only, full terms", async () => {
   assert.equal(c.terms.delivery_city, "Austin"); // creator sees address
   assert.ok(c.audit_refs.length >= 2);
   assert.equal(c.sample, true);
-  // Winner can view; street stays creator-only.
+  // Winner can view and, post-award, gets buyer contact/city/street
+  // to ship; losers/market below still get nothing.
   const winner = await call(env, "GET",
     `/api/trades/${tradeId}/confirmation`, dealerB);
   assert.equal(winner.status, 200);
-  assert.equal(winner.body.confirmation.terms.delivery_street, undefined);
+  assert.equal(winner.body.confirmation.terms.delivery_city, "Austin");
+  assert.equal(winner.body.confirmation.terms.delivery_street,
+    "1200 Sample Industrial Pkwy");
+  assert.ok(winner.body.confirmation.parties.payer.contact_email);
   // Loser and market cannot.
   assert.equal((await call(env, "GET",
     `/api/trades/${tradeId}/confirmation`, dealerA)).status, 404);
@@ -2579,9 +2583,10 @@ test("dealer identity hidden pre-award, winner-only reveal post-award", async ()
   assert.equal(conf.body.confirmation.parties.winner_id, "dealer-b");
   const confSubmitted = conf.body.confirmation.audit_refs
     .filter((a) => a.event === "quote_submitted");
-  assert.ok(confSubmitted.some((a) => a.actor_id === "dealer-b"));
-  assert.ok(confSubmitted.filter((a) => a.actor_id !== "dealer-b")
-    .every((a) => a.actor_id === "anonymous"));
+  // Quote timeline stays Quote N even post-award; winner is named
+  // on the trade, not retroactively on quote events.
+  assert.ok(confSubmitted.every((a) => a.actor_id === "anonymous" &&
+    /^Quote \d+$/.test(a.actor_label)));
   assert.ok(!JSON.stringify(conf.body).includes("dealer-a"));
   assert.ok(!JSON.stringify(conf.body).includes("dealer-c"));
 });
@@ -2825,7 +2830,8 @@ test("anonymised quote alias: no sample id leak, award by alias", async () => {
   // Own quote and owner view keep the real id.
   const own = await call(env, "GET", RFQ, dealerB);
   assert.equal(own.body.quotes[0].id, "quote-sample-b");
-  const login = await call(env, "POST", "/api/auth/login",
+  const ownerEnv = { ...env, SITE: "owner" };
+  const login = await call(ownerEnv, "POST", "/api/auth/login",
     { body: { email: "owner@awarddesk.example",
       password: "Owner-Sample-2026!" } });
   const ownerQuotes = await call(env, "GET",
@@ -2910,7 +2916,7 @@ test("CTO polish: rank/placeholder/naming/copy/count-scope regressions", () => {
   const html = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
   const owner = readFileSync(new URL("../owner/index.html", import.meta.url), "utf8");
   assert.ok(!html.includes('" of " + r.of'), "rank must not print undefined count");
-  assert.ok(html.includes("among compliant bids"));
+  assert.ok(html.includes("among firm compliant bids"));
   assert.ok(html.includes("e.g. Dallas — type your city"));
   assert.ok(html.includes("e.g. 213000 — enter your price"));
   assert.ok(html.includes("Dealer A · Apex Silicon"));
@@ -2967,7 +2973,7 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
   assert.ok(!/fmtCents\(q\.|fmtCents\(total|fmtCents\(quote/.test(html),
     "no raw cents in buyer/dealer UI");
   assert.ok(html.includes("r.sample ? '<span class=\"badge b-sample\">Sample scenario</span>'"));
-  assert.ok(html.includes("logo.svg?v=1.2.7"));
+  assert.ok(html.includes("logo.svg?v=1.2.8"));
   assert.ok(owner.includes("detailText(r.detail)"));
   assert.ok(owner.includes("r.actor_name || r.actor_id"));
   assert.ok(owner.includes("invited_participants"));
@@ -3101,5 +3107,56 @@ test("v1.2.4 residuals: blindness allowlist, intake, sell, invite, collar, reset
   // Sample passwords stay plain/prefilled by instruction.
   assert.ok(html.includes("Buyer1-Sample-2026!"));
   assert.ok(owner.includes("Owner-Sample-2026!"));
-  assert.ok(html.includes("logo.svg?v=1.2.7"));
+  assert.ok(html.includes("logo.svg?v=1.2.8"));
+});
+
+test("post-award disclosure, People emails, owner totals", async () => {
+  const env = makeEnv();
+  const award = await call(env, "POST", RFQ + "/award",
+    { ...buyer, body: { quote_id: "quote-sample-b", binding_ack: true } });
+  assert.equal(award.status, 200);
+  assert.equal(award.body.trade.counterparty_id, "dealer-b");
+  assert.ok(award.body.trade.counterparty_name);
+  const winner = await call(env, "GET", RFQ, dealerB);
+  assert.equal(winner.body.rfq.creator_name, "Northwind AI");
+  assert.equal(winner.body.rfq.delivery_city, "Austin");
+  assert.equal(winner.body.rfq.delivery_street,
+    "1200 Sample Industrial Pkwy");
+  assert.equal(winner.body.trade.counterparty_id, "buyer-1");
+  assert.equal(winner.body.trade.counterparty_name, "Northwind AI");
+  assert.ok(winner.body.trade.counterparty_contact_email.includes("@"));
+  const creator = await call(env, "GET", RFQ, buyer);
+  assert.equal(creator.body.trade.counterparty_id, "dealer-b");
+  assert.ok(creator.body.trade.counterparty_contact_email.includes("@"));
+  for (const who of [dealerA, dealerC]) {
+    const loser = await call(env, "GET", RFQ, who);
+    const raw = JSON.stringify(loser.body);
+    assert.ok(!raw.includes("Northwind AI"), "creator leaked to loser");
+    assert.ok(!raw.includes("1200 Sample"), "street leaked to loser");
+    assert.ok(!raw.includes("Austin"), "city leaked to loser");
+    assert.ok(!raw.includes("@"), "contact leaked to loser");
+  }
+  const people = await call(env, "GET", "/api/participants", buyer);
+  assert.equal(people.status, 200);
+  assert.ok(!JSON.stringify(people.body).includes("@"),
+    "People directory must not expose emails");
+  assert.ok(people.body.participants.every((p) =>
+    !("email" in p) && !("contact_email" in p) &&
+    !("login_email" in p)));
+  const ownerEnv = { ...env, SITE: "owner" };
+  const login = await call(ownerEnv, "POST", "/api/auth/login",
+    { body: { email: "owner@awarddesk.example",
+      password: "Owner-Sample-2026!" } });
+  assert.equal(login.status, 200, login.text);
+  const owner = { headers: { authorization:
+    "Bearer " + login.body.session_token } };
+  for (const [path, key] of [["/api/owner/rfqs?limit=2", "rfqs"],
+      ["/api/owner/quotes?limit=2", "quotes"],
+      ["/api/owner/trades?limit=1", "trades"]]) {
+    const r = await call(ownerEnv, "GET", path, owner);
+    assert.equal(r.status, 200, path);
+    assert.ok(r.body[key].length >= 1);
+    assert.ok(r.body.total_count >= r.body[key].length,
+      path + " total_count");
+  }
 });

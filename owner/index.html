@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Award Desk — Owner Dashboard</title>
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.7">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.8">
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
@@ -160,7 +160,7 @@ const when = (v) => {
   const t = Date.parse(v);
   // Epoch/invalid timestamps are missing data, not 1970 events.
   if (!Number.isFinite(t) || t <= 0) return "—";
-  return String(v).replace("T", " ").slice(0, 16);
+  return String(v).replace("T", " ").slice(0, 16) + " UTC";
 };
 const pill = (text, kind) =>
   `<span class="pill ${kind || ""}">● ${esc(text)}</span>`;
@@ -341,7 +341,7 @@ const ENDPOINTS = {
 function renderLogin(error) {
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.7" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.8" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     <h1>Log in as Owner</h1>
     <p class="sub">Company control room — separate from the buyer
@@ -399,7 +399,7 @@ function renderLogin(error) {
 function renderShell() {
   $("#app").innerHTML = `<div class="shell">
     <aside class="rail">
-      <div class="brand"><img src="logo.svg?v=1.2.7" alt="Award Desk logo">
+      <div class="brand"><img src="logo.svg?v=1.2.8" alt="Award Desk logo">
         <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
       <nav class="nav">${SECTIONS.map(([id, label]) =>
         `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">
@@ -728,7 +728,8 @@ const VIEWS = {
         d.recent_activity)}`;
   },
   rfqs(d) {
-    return head("Requests", "Every buy and sell request, who was " +
+    return head("Requests", "Showing " + d.rfqs.length + " of " +
+      (d.total_count ?? d.rfqs.length) + " requests (newest first), who was " +
       "invited, and full delivery. Buyers/dealers never see this view.") +
       table([["Request", (r) => `<b>${esc(r.gpu)}</b> × ${num(r.quantity)}
           ${r.sample ? pill("Sample") : ""}<br>
@@ -770,9 +771,9 @@ const VIEWS = {
       const rank = 1 + rows.filter((r) => q.side==="sell"
         ? r.landed_total_cents > q.landed_total_cents
         : r.landed_total_cents < q.landed_total_cents).length;
-      const label = rank === 1 ? "best" : rank === 2 ? "cover (2nd)"
+      const label = rank === 1 ? "best" : rank === 2 ? "cover (second)"
         : rank === 3 ? "3rd" : rank + "th";
-      return label + " of " + rows.length;
+      return label + " of " + rows.length + " firm compliant on loaded page";
     };
     const n = (f) => d.quotes.filter(f).length;
     const summary = [
@@ -784,9 +785,10 @@ const VIEWS = {
         n((q) => q.price_collar && q.price_collar.flagged),
         "outside price collar"],
     ];
-    return head("Quotes", "All blind quotes with identity — owner " +
-      "only, to police collusion and stale pricing. Buyers see " +
-      "Quote 1 / Quote 2 until award; dealers see only their own.") +
+    return head("Quotes", "Showing " + d.quotes.length + " of " +
+      (d.total_count ?? d.quotes.length) + " blind quotes (newest first; " +
+      "summary and rank counts are for this loaded page) with identity — owner " +
+      "only. Buyers see Quote 1 / Quote 2 until award; dealers see only their own.") +
       `<div class="kpis">${summary.map(([l, v, sub]) =>
         `<div class="kpi"><div class="n">${num(v)}</div>
          <div class="l"><b>${esc(l)}</b><br>${esc(sub)}</div></div>`).join("")}
@@ -817,7 +819,8 @@ const VIEWS = {
         ["When", (r) => when(r.created_at)]], d.quotes);
   },
   trades(d) {
-    return head("Trades", "Binding awards and where each one sits in " +
+    return head("Trades", "Showing " + d.trades.length + " of " +
+      (d.total_count ?? d.trades.length) + " binding awards and where each one sits in " +
       "settlement: confirmed → payment secured → shipped → delivered → " +
       "inspected → settled.") +
       table([["Trade", (r) => `${esc(r.gpu)} × ${num(r.quantity)}<br>

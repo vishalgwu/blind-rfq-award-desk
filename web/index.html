@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.7">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.8">
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
@@ -544,8 +544,8 @@
   .account .avatar{border-radius:50%;background:rgba(255,150,80,.22);color:var(--c-burnt);border:0;width:36px;height:36px}
   header.topbar select{background:var(--c-bg);color:var(--c-ink);border:1px solid rgba(115,115,115,.35);border-radius:999px;padding:8px 14px}
   .mstrip{background:var(--c-bg);border-bottom:1px solid rgba(115,115,115,.14);color:var(--c-ink);
-    padding:16px 30px;gap:14px;flex-wrap:wrap;white-space:normal}
-  .mstrip .cell{border:1px solid rgba(115,115,115,.16);border-radius:18px;padding:12px 18px;background:var(--c-surface);min-width:170px}
+    padding:12px 30px;gap:10px;flex-wrap:nowrap;white-space:nowrap;overflow-x:auto;overflow-y:hidden;min-height:74px;scrollbar-width:thin}
+  .mstrip .cell{border:1px solid rgba(115,115,115,.16);border-radius:18px;padding:10px 14px;background:var(--c-surface);flex:0 0 auto;min-width:150px}
   .mstrip .cell small{color:var(--c-grey);font-size:11px;text-transform:none;letter-spacing:0;font-weight:600}
   .mstrip .cell b{color:var(--c-ink);font-size:21px;font-weight:700}
   .mstrip .lane{color:var(--c-burnt);text-transform:none}
@@ -687,7 +687,7 @@
     .card,.metric,.how .stepcard,.queue-item{padding:18px 16px;border-radius:20px}
     h1{font-size:25px}
     .role-banner{padding:16px}
-    .mstrip .cell{min-width:min(220px,82vw)}
+    .mstrip .cell{min-width:150px}.mstrip{padding:10px 14px}
     button.btn,a.btn{min-height:44px;display:inline-flex;align-items:center;justify-content:center}
     input,select,textarea{font-size:16px}
   }
@@ -696,7 +696,7 @@
 <body>
 <div class="shell">
 <aside class="side">
-  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.7" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
+  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.8" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
     <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>
@@ -735,7 +735,7 @@
   </div>
 </header>
 
-<div class="mstrip" id="marketStrip" aria-label="Market strip"><div class="cell"><small>Market</small><b>loading…</b></div></div>
+<div class="mstrip" id="marketStrip" aria-label="Market strip" aria-busy="true"><div class="cell"><small>Market</small><b>loading…</b></div></div>
 <div class="content">
   <div id="roleBanner" aria-live="polite"></div>
   <div id="banner"></div>
@@ -1469,14 +1469,17 @@ function unwrapRfqs(list){
 /* Own post-award rank only: never a rival price or identity. */
 function myResultText(r){
   if (!r) return "";
+  var basis = r.basis === "highest_landed_bid"
+    ? "highest landed bid" : "lowest landed cost";
   if (r.outcome === "won")
     return "You won" + (r.rank ? " — rank " + r.rank +
-      " among compliant bids (" + r.label + ")" : "");
+      " among firm compliant bids by " + basis +
+      " (" + r.label + ")" : "");
   if (r.rank === null || r.rank === undefined)
     return "Unranked" + (r.exclusion
       ? " — " + String(r.exclusion).replace(/_/g, "-") : "") +
       ((r.reasons || []).length ? ": " + r.reasons.join("; ") : "");
-  return "Rank " + r.rank + " among compliant bids (" + r.label + ")";
+  return "Rank " + r.rank + " among firm compliant bids by " + basis + " (" + r.label + ")";
 }
 function myResultChip(r){
   if (!r) return "";
@@ -1497,7 +1500,7 @@ function myResultCard(r){
     esc(r.outcome === "won" ? "Won" : "Not awarded") + '</span></h3>' +
     '<p class="lead" style="margin:0">' + esc(myResultText(r)) + '</p>' +
     '<p class="muted">Rank only, by ' +
-    (r.basis === "highest_landed_bid" ? "highest landed bid" : "landed cost") +
+    (r.basis === "highest_landed_bid" ? "highest landed bid" : "lowest landed cost") +
     ': rival prices, identities and the winning bid stay hidden.</p></div>';
 }
 function markOf(market){
@@ -1522,6 +1525,8 @@ function markOf(market){
 /* ---- trading-desk helpers ---- */
 function fmtClock(d){ return d.toISOString().slice(11,19) + " UTC"; }
 function countdownText(r){
+  if (r && r.status && r.status !== "open")
+    return {text:"quoting closed — " + r.status, cls:"closed"};
   var dl = r && r.quote_deadline_at;
   if (!dl) return {text:"—", cls:"closed"};
   var secs = Math.floor((Date.parse(dl) - Date.now()) / 1000);
@@ -1548,27 +1553,54 @@ function laneBadge(lane){
   if (lane === "settled") return badge("b-settled", "Settled");
   return badge("b-ind", "Indicative \u2014 cited reference");
 }
-function loadMarketStrip(){
+var marketStripPromise = null;
+var marketStripAt = 0;
+function marketStripStaticCells(settledHtml){
+  var cells = REAL_MARKS.map(function(m){
+    return '<div class="cell"><small>' + esc(m.sku.split(" \u2014 ")[0]) + ' ' + esc(m.condition) +
+      ' node</small><b>' + fmt(m.priceCents) + '</b> <span class="lane">Indicative \u00b7 cited</span></div>';
+  }).join("");
+  return cells + settledHtml +
+    '<div class="clock" id="deskClock">' + fmtClock(new Date()) + '</div>';
+}
+function paintMarketStripLoading(){
+  var el = document.getElementById("marketStrip");
+  if (!el || el.getAttribute("data-loaded") === "1") return;
+  el.setAttribute("aria-busy", "true");
+  el.innerHTML = marketStripStaticCells(
+    '<div class="cell"><small>Settled mark</small><b>loading\u2026</b> ' +
+    '<span class="lane">SETTLED only</span></div>');
+}
+function loadMarketStrip(force){
   var el = document.getElementById("marketStrip");
   if (!el) return Promise.resolve();
-  return api("/api/market").then(function(data){
+  paintMarketStripLoading();
+  if (marketStripPromise) return marketStripPromise;
+  if (!force && marketStripAt && Date.now() - marketStripAt < 60000)
+    return Promise.resolve();
+  marketStripPromise = api("/api/market").then(function(data){
     var mark = markOf(data || {});
-    var cells = REAL_MARKS.map(function(m){
-      return '<div class="cell"><small>' + esc(m.sku.split(" — ")[0]) + ' ' + esc(m.condition) +
-        ' node</small><b>' + fmt(m.priceCents) + '</b> <span class="lane">Indicative \u2014 cited reference, not settled</span></div>';
-    }).join("");
     var settled = mark.mark_cents !== null && mark.mark_cents !== undefined
       ? '<b>' + fmt(mark.mark_cents) + '</b>'
       : '<b>suppressed</b>';
-    cells += '<div class="cell"><small>Settled mark · n=' + mark.n + ' · ' + esc(mark.confidence) +
+    el.innerHTML = marketStripStaticCells(
+      '<div class="cell"><small>Settled mark' +
+      (mark.lane ? ' \u00b7 ' + esc(mark.lane) : '') +
+      ' \u00b7 n=' + mark.n + ' \u00b7 ' + esc(mark.confidence) +
       '</small>' + settled + ' <span class="lane">SETTLED only' +
-      (mark.n > 0 && mark.n < 3 ? " · value hidden below n=3" : "") + '</span></div>';
-    cells += '<div class="clock" id="deskClock">' + fmtClock(new Date()) + '</div>';
-    el.innerHTML = cells;
+      (mark.n > 0 && mark.n < 3 ? " \u00b7 value hidden below n=3" : "") + '</span></div>');
+    el.setAttribute("data-loaded", "1");
+    el.setAttribute("aria-busy", "false");
+    marketStripAt = Date.now();
   }).catch(function(){
-    el.innerHTML = '<div class="cell"><small>Market</small><b>API unreachable</b></div>' +
-      '<div class="clock" id="deskClock">' + fmtClock(new Date()) + '</div>';
-  });
+    /* Static cited cells need no API: keep them, mark only the
+       settled cell unavailable instead of blanking the strip. */
+    el.innerHTML = marketStripStaticCells(
+      '<div class="cell"><small>Settled mark</small><b>unavailable</b> ' +
+      '<span class="lane">API unreachable</span></div>');
+    el.setAttribute("aria-busy", "false");
+  }).then(function(){ marketStripPromise = null; });
+  return marketStripPromise;
 }
 var PALETTE_COMMANDS = [
   {code:"DESK", label:"Home", hash:"#/dashboard"},
@@ -1634,15 +1666,15 @@ function tapeTable(events){
 var viewEl = null;
 var viewSeq = 0;
 function setView(html){
-  var seq = ++viewSeq;
-  if (html === loadingHtml()){
-    /* Avoid a loading flash/linger on fast API responses. */
-    setTimeout(function(){
-      if (seq === viewSeq){ viewEl.innerHTML = html; }
-    }, 250);
-    return;
+  ++viewSeq;
+  /* Paint synchronously: delayed loading left the previous
+     route's private content visible/interactive under the new
+     hash, crumbs and nav. */
+  viewEl.innerHTML = html;
+  if (html !== loadingHtml()){
+    var mainEl=document.querySelector(".main");
+    if(mainEl) mainEl.scrollTop=0; window.scrollTo(0,0);
   }
-  viewEl.innerHTML = html; var mainEl=document.querySelector(".main"); if(mainEl) mainEl.scrollTop=0; window.scrollTo(0,0);
 }
 
 /* ---------- Dashboard ---------- */
@@ -1736,19 +1768,22 @@ function dashboardView(){
       'binding trade tracked to settlement. The price mark comes from settled trades only: a quote is ' +
       'an opinion, a settled trade is a receipt.</p>' +
       '<div class="metrics" aria-label="Key metrics">' +
-        '<div class="metric"><span class="klabel">Open RFQs</span><b>' + open + '</b><small>' +
+         '<div class="metric"><span class="klabel">' + (session.role === "dealer" ? "Open invited RFQs" : session.role === "buyer" ? "Your open RFQs" : "Open RFQs") + '</span><b>' + open + '</b><small>' +
           (session.role === "market" ? "log in to see your requests"
             : session.role === "dealer"
               ? "invited to " + esc(actorLabel()) + " only"
               : "created by " + esc(actorLabel()) + " only") + '</small></div>' +
-        '<div class="metric"><span class="klabel">Blind quotes</span><b>' + quoteCount + '</b><small>' +
+         '<div class="metric"><span class="klabel">' + (session.role === "dealer" ? "Your blind quotes" : session.role === "buyer" ? "Quotes on your RFQs" : "Blind quotes") + '</span><b>' + quoteCount + '</b><small>' +
           (session.role === "market" ? "private — log in to see yours"
             : session.role === "dealer" ? "your quotes only — rivals hidden"
               : "on requests created by you") + '</small></div>' +
         '<div class="metric"><span class="klabel">Settled-trade mark</span><b>' + (mark.mark_cents === null ? "—" : fmt(mark.mark_cents)) + '</b>' +
           '<small>n=' + mark.n + ', ' + esc(mark.confidence) + ' confidence' +
+          (mark.lane ? ' · ' + esc(mark.lane) : ' · no published lane') +
           (mark.n > 0 && mark.n < 3 ? ' · value suppressed below n=3' : '') +
-          ' <span class="badge b-sample">Sample</span></small></div>' +
+          (mark.lane && /Sample/.test(mark.lane)
+            ? ' <span class="badge b-sample">Sample</span>' : '') +
+          '</small></div>' +
         '<div class="metric"><span class="klabel">H100 reference</span><b>' + fmt(H100_REFERENCE_CENTS) + '</b>' +
           '<small>cited used-node value <span class="badge b-real">Real public data</span></small>' +
           histSpark + '</div>' +
@@ -1837,7 +1872,7 @@ function chartCard(mark){
     return {label:m.sku.split(" — ")[0] + " used", cents:m.priceCents, sample:false};
   });
   if (mark && mark.mark_cents !== null && mark.mark_cents !== undefined)
-    rowsData.push({label:"H100 settled mark (sample)", cents:mark.mark_cents, sample:true});
+    rowsData.push({label:(mark.lane || "Settled mark") + " settled mark", cents:mark.mark_cents, sample:/Sample/.test(mark.lane || "")});
   var max = Math.max.apply(null, rowsData.map(function(r){ return r.cents; }));
   var bars = rowsData.map(function(r){
     return '<div class="bar-row"><span>' + esc(r.label) + '</span>' +
@@ -1848,9 +1883,10 @@ function chartCard(mark){
   return '<div class="card"><h3 style="margin-top:0">Price index view — 8-GPU node values ' +
     '<span class="badge b-real">Real public data</span>' +
     (mark && mark.mark_cents !== null && mark.mark_cents !== undefined
-      ? ' <span class="badge b-sample">Sample settled mark</span>' : '') + '</h3>' +
-    '<p class="muted">Reference values from the cited source in the Market view. The sample ' +
-    'settled-trade mark, once a sample trade settles, is drawn separately and never mixed into real data.</p>' +
+      ? ' <span class="badge ' + (/Sample/.test(mark.lane || "") ? "b-sample" : "b-settled") + '">' + esc(mark.lane || "Settled") + ' settled mark</span>' : '') + '</h3>' +
+    '<p class="muted">Reference values from the cited source in the Market view. The ' +
+    'settled-trade mark (one lane only, suppressed below n=3) is drawn separately and never mixed into cited data. ' +
+    'Your trade blotter below is your own trades only — a settled blotter row does not by itself publish a mark.</p>' +
     bars + '</div>';
 }
 function hardwareCard(){
@@ -1900,7 +1936,7 @@ function tradeBlotterCard(details){
     return '<tr><td><a href="#/rfqs/' + encodeURIComponent(t.rfq_id) + '"><b>' + esc(t.id) + '</b></a>' +
       '<div class="muted">' + esc(String(t.created_at || "").slice(0,16).replace("T"," ")) + ' UTC</div></td>' +
       '<td><b>' + esc(rfqGpu(r)) + '</b> × ' + esc(pick(t,["quantity","qty"],"—")) + '</td>' +
-      '<td>' + esc(tradeWinner(t)) + '</td>' +
+       '<td>' + esc(t.counterparty_name || tradeWinner(t)) + '</td>' +
       '<td class="num"><b>' + fmt(tradeUnitCents(t)) + '</b></td>' +
       '<td class="num"><b>' + fmt(tradeTotalCents(t)) + '</b></td>' +
       '<td>' + laneBadge(t.status === "settled" ? "settled" : "firm") + ' ' + statusBadge(t.status) + '</td></tr>';
@@ -1910,7 +1946,10 @@ function tradeBlotterCard(details){
       ? ' <span class="badge b-sample">Sample</span>' : "") + '</h3>' +
     '<div style="overflow-x:auto"><table class="blotter"><thead><tr><th>Trade / time</th><th>Asset</th>' +
     '<th>Counterparty</th><th class="num">Landed / node</th><th class="num">Total</th><th>State</th></tr></thead>' +
-    '<tbody>' + rows + '</tbody></table></div></div>';
+    '<tbody>' + rows + '</tbody></table></div>' +
+    '<p class="muted">Your binding trades only, counterparty named post-award. ' +
+    'The public settled mark is an anonymised per-lane aggregate and stays suppressed below n=3, ' +
+    'even when a settled trade appears here.</p></div>';
 }
 var PAYER_ONLY_STEPS = ["payment_secured","delivered",
   "inspection_passed","inspection_failed","settled"];
@@ -2198,7 +2237,7 @@ function rfqTermsCard(r){
     kv("Warranty floor", rfqWarrantyMin(r) + " months") +
     kv("Max lead time", rfqMaxLead(r) + " days") +
     kv("Delivery", rfqDelivery(r)) +
-    kv("Creator", r.is_creator ? "You" : "Identity hidden until award") +
+    kv("Creator", r.is_creator ? "You" : (r.creator_name ? r.creator_name + " (revealed post-award)" : "Identity hidden until award")) +
     kv("Quote deadline", r.quote_deadline_at ? String(r.quote_deadline_at).slice(0,16).replace("T"," ")+" UTC · "+countdownText(r).text : "—") +
     (Array.isArray(r.invited_participants)
       ? kv("Invited", r.invited_participants.map(function(p){
@@ -2260,7 +2299,7 @@ function buyerQuotesCard(rfq, quotes){
   });
   if (!sorted.length)
     return '<div class="card"><h3 style="margin-top:0">Blind quotes</h3>' +
-      emptyHtml("No quotes yet. Dealers quote blind — switch to a Dealer role above to submit one, then come back as Buyer.") + '</div>';
+      emptyHtml("No quotes yet. Invited bidders quote blind; identities stay hidden until award.") + '</div>';
   var canAward = rfq.status === "open";
   var best = rankedPool.length ? rankedPool[0].landed_unit_cents : null;
   var rows = sorted.map(function(q, qi){
@@ -2388,7 +2427,7 @@ function dealerQuoteCard(rfq, quotes){
     'Indicative quotes are labelled as such and can never be awarded until you convert them to firm.</p>' +
     '</form></div>';
 }
-function tradeCard(trade){
+function tradeCard(trade, rfq){
   if (!trade) return "";
   var steps = SETTLEMENT_ORDER.map(function(s){
     var idx = SETTLEMENT_ORDER.indexOf(s), cur = SETTLEMENT_ORDER.indexOf(trade.status);
@@ -2433,6 +2472,11 @@ function tradeCard(trade){
     statusBadge(trade.status) + '</h3>' +
     '<div class="grid">' +
     kv("Winner", tradeWinner(trade)) +
+    kv("Counterparty", trade.counterparty_name || "—") +
+    (trade.counterparty_contact_email
+      ? kv("Counterparty contact", trade.counterparty_contact_email) : "") +
+    (rfq && (rfq.delivery_city || rfq.delivery_street)
+      ? kv("Delivery (shared post-award)", rfqDelivery(rfq)) : "") +
     kv("Landed unit price", fmt(unit) + " / node") +
     kv("Quantity", pick(trade, ["quantity","qty"], "—") + " nodes") +
     kv("Total", fmt(total)) +
@@ -2687,7 +2731,7 @@ function renderRfqDetail(id, data, approvals){
   else body += '<div class="card"><h3 style="margin-top:0">Quotes</h3>' +
     emptyHtml("Private while the RFQ is live. The Market view shows the settled-trade mark, never individual quotes.") + '</div>';
   body += myResultCard(data.my_result) + approvalsCard(id, approvals) +
-    tradeCard(trade) + auditCard(audit);
+    tradeCard(trade, rfq) + auditCard(audit);
   setView(body);
   bindDetailEvents(id, rfq, quotes, trade);
   bindApprovalButtons(id);
@@ -3315,7 +3359,8 @@ function participantsView(){
     }).join("");
     setView('<h1>People</h1>' +
       '<p class="lead">Verified counterparties on this desk. Only KYB-verified participants can ' +
-      'post RFQs or submit firm quotes; the API rejects everyone else.</p>' +
+      'post RFQs or submit firm quotes; the API rejects everyone else. ' +
+      'Contact emails are not listed here — a counterparty contact is shared only with the trade parties after award.</p>' +
       '<div class="card">' + (rows
         ? '<div style="overflow-x:auto"><table><thead><tr><th>Participant</th><th>Role</th>' +
           '<th>Verification</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
@@ -3328,6 +3373,7 @@ function participantsView(){
 
 /* ---------- Activity (recent events, falls back to audit) ---------- */
 function activityView(){
+  setView(loadingHtml());
   if (session.role === "market") return auditView();
   return api("/api/activity").then(function(d){
     var events = Array.isArray(d) ? d : (d && (d.activity || d.events)) || null;
@@ -3421,6 +3467,7 @@ function selectLoginAccount(idx, btn){
       if (sessionKey(session.user) !== beforeKey && session.user)
         renderRoute();
       if (!session.user){ finish(); goLogin(); return null; }
+      clearPrivateDom();
       return api("/api/auth/logout",
           {method:"POST", body:{}, authFlow:true})
         .then(function(){
@@ -3452,6 +3499,7 @@ function selectLoginAccount(idx, btn){
           toast("Log out failed \u2014 you are still logged in as " +
             actorLabel() + ", so the account was not switched. " +
             "Check your connection and try again.", true);
+          renderRoute();
           return null;
         });
     });
@@ -3552,6 +3600,7 @@ function logout(){
         return null;
       }
       if (!session.user){ finish(); goMarketHome(); return null; }
+      clearPrivateDom();
       return api("/api/auth/logout",
           {method:"POST", body:{}, authFlow:true})
         .then(function(){
@@ -3585,6 +3634,7 @@ function logout(){
           toast("Log out failed \u2014 you are still logged in as " +
             actorLabel() + ". Check your connection and try " +
             "Log out again.", true);
+          renderRoute();
           return null;
         });
     });
@@ -4694,25 +4744,68 @@ function unzipEntries(buf){
 function currentRoute(){
   var hash = location.hash.replace(/^#/, "") || "/dashboard";
   var parts = hash.split("/").filter(Boolean);
-  if (!parts.length || parts[0] === "dashboard") return {name:"dashboard"};
+  var decode = function(v){
+    try { return decodeURIComponent(v); } catch (e) { return null; }
+  };
+  if (!parts.length) return {name:"dashboard"};
+  if (parts.length === 1 && parts[0] === "dashboard")
+    return {name:"dashboard"};
   if (parts[0] === "rfqs" && parts.length === 1) return {name:"rfqs"};
-  if (parts[0] === "rfqs" && parts[1] === "new") return {name:"rfq-new"};
-  if (parts[0] === "rfqs" && parts[1]) return {name:"rfq-detail", id:decodeURIComponent(parts[1])};
-  if (parts[0] === "intake" && parts.length === 1) return {name:"intake"};
-  if (parts[0] === "intake" && parts[1]) return {name:"intake-detail", id:decodeURIComponent(parts[1])};
-  if (parts[0] === "market") return {name:"market"};
-  if (parts[0] === "research") return {name:"research"};
-  if (parts[0] === "audit" || parts[0] === "activity") return {name:"activity"};
-  if (parts[0] === "workspace") return {name:"workspace"};
-  if (parts[0] === "participants") return {name:"participants"};
-  if (parts[0] === "settings") return {name:"settings"};
-  if (parts[0] === "login") return {name:"login", mode:parts[1] || ""};
-  return {name:"dashboard"};
+  if (parts[0] === "rfqs" && parts.length === 2 && parts[1] === "new")
+    return {name:"rfq-new"};
+  /* Upload alias: #/rfqs/import is the intake/upload page, not an
+     RFQ whose id is "import". */
+  if (parts[0] === "rfqs" && parts.length === 2 &&
+      parts[1] === "import") return {name:"intake"};
+  if (parts[0] === "rfqs" && parts.length === 2 && parts[1]){
+    var rfqId = decode(parts[1]);
+    return rfqId ? {name:"rfq-detail", id:rfqId}
+      : {name:"not-found", path:hash};
+  }
+  if (parts[0] === "intake" && parts.length === 1)
+    return {name:"intake"};
+  if (parts[0] === "intake" && parts.length === 2 && parts[1]){
+    var intakeId = decode(parts[1]);
+    return intakeId ? {name:"intake-detail", id:intakeId}
+      : {name:"not-found", path:hash};
+  }
+  if (parts.length === 1 && parts[0] === "market")
+    return {name:"market"};
+  if (parts.length === 1 && parts[0] === "research")
+    return {name:"research"};
+  if (parts.length === 1 &&
+      (parts[0] === "audit" || parts[0] === "activity"))
+    return {name:"activity"};
+  if (parts.length === 1 && parts[0] === "workspace")
+    return {name:"workspace"};
+  if (parts.length === 1 && parts[0] === "participants")
+    return {name:"participants"};
+  if (parts.length === 1 && parts[0] === "settings")
+    return {name:"settings"};
+  if (parts[0] === "login" && parts.length <= 2){
+    var mode = parts[1] || "";
+    if (mode === "" || mode === "buyer" || mode === "dealer" ||
+        /^account-\d+$/.test(mode))
+      return {name:"login", mode:mode};
+  }
+  return {name:"not-found", path:hash};
+}
+function notFoundView(route){
+  setView('<h1>Page not found</h1><div class="card">' +
+    '<p><b>404 — that page does not exist.</b></p>' +
+    '<p class="muted">No route matches <code>#' +
+    esc((route && route.path) || "") + '</code>. Check the link, ' +
+    'or use one of these:</p>' +
+    '<div class="row"><a class="btn" href="#/dashboard">Home</a>' +
+    '<a class="btn secondary" href="#/rfqs">Requests</a>' +
+    '<a class="btn secondary" href="#/rfqs/import">Upload file</a>' +
+    '<a class="btn secondary" href="#/market">Prices</a></div></div>');
+  return Promise.resolve();
 }
 var CRUMBS = {dashboard:["Trading Desk"], rfqs:["Trading","RFQ Blotter"], "rfq-new":["Trading","RFQs","Create RFQ"],
   "rfq-detail":["Trading","RFQs","Detail"], market:["Intelligence","Market Board"], research:["Intelligence","Research"],
   intake:["Trading","Intake"], "intake-detail":["Trading","Intake","Review"], activity:["Intelligence","Activity Tape"], participants:["Workspace","Participants"],
-  workspace:["Workspace","Watchlists & fleet"], settings:["Workspace","Settings"], login:["Account","Log in"]};
+  workspace:["Workspace","Watchlists & fleet"], settings:["Workspace","Settings"], login:["Account","Log in"], "not-found":["404","Page not found"]};
 function renderRoute(){
   routeGeneration++;
   if (!identityReady){
@@ -4752,13 +4845,13 @@ function renderRoute(){
   if (route.name === "workspace") return workspaceView();
   if (route.name === "participants") return participantsView();
   if (route.name === "settings") return settingsView();
-  return dashboardView();
+  return notFoundView(route);
 }
 
 /* ---- Command line, status bar, function shortcuts ---- */
 var ROUTE_CODES = {dashboard:"DESK", rfqs:"RFQ", "rfq-new":"NEW", "rfq-detail":"RFQ",
   intake:"INTK", "intake-detail":"INTK", market:"MKT", research:"RSCH",
-  activity:"TAPE", workspace:"WS", participants:"KYB", settings:"SET"};
+  activity:"TAPE", workspace:"WS", participants:"KYB", settings:"SET", "not-found":"404"};
 function updateStatusBar(){
   var r = document.getElementById("sbRoute"), a = document.getElementById("sbApi"),
       ro = document.getElementById("sbRole"), c = document.getElementById("sbClock");
@@ -4799,6 +4892,8 @@ function initCommandLine(){
 }
 function init(){
   viewEl = document.getElementById("view");
+  paintMarketStripLoading();
+  loadMarketStrip();
   buildLoginMenus();
   setIdentity(null);
   updateLoginMenuState();
@@ -4820,7 +4915,7 @@ function init(){
   });
   window.addEventListener("hashchange", function(){
     if (!identityReady) return;
-    renderRoute(); loadMarketStrip();
+    renderRoute();
   });
   /* Another tab may change the shared cookie: revalidate on
      focus/visibility, bfcache restore, and identity broadcast. */
@@ -4851,7 +4946,7 @@ if (typeof module !== "undefined" && module.exports){
     intakeView:intakeView, renderIntakeReview:renderIntakeReview, detectSourceType:detectSourceType,
     countByType:countByType, INTAKE_SAMPLES:INTAKE_SAMPLES,
     REAL_MARKS:REAL_MARKS, LEGAL_NEXT:LEGAL_NEXT, researchView:researchView, RESEARCH_FACTS:RESEARCH_FACTS,
-    api:api, isParticipantUser:isParticipantUser, sessionKey:sessionKey,
+    api:api, isParticipantUser:isParticipantUser, sessionKey:sessionKey, setView:setView, loadingHtml:loadingHtml, countdownText:countdownText, loadMarketStrip:loadMarketStrip,
     setIdentity:setIdentity, refreshIdentity:refreshIdentity,
     selectLoginAccount:selectLoginAccount, logout:logout};
 }
@@ -4859,4 +4954,4 @@ if (typeof module !== "undefined" && module.exports){
 </body>
 </html>
 
-<!-- v1.2.7 -->
+<!-- v1.2.8 -->
