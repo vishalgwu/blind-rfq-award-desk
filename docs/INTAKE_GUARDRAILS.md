@@ -18,7 +18,7 @@ PDFs are also accepted **server-side as binaries** — see the
 hardcoded PDF reader below. XLSX parsing happens client-side (the
 browser extracts text and shows it to the user before sending).
 
-**Dealer screenshot/photo intake (v1.2.17):**
+**Dealer screenshot/photo intake (v1.2.18):**
 `POST /api/intake/image {filename, content_base64, intent?}` is
 **dealer-only** (buyers get 403 `dealer_only`; dealers quote, buyers
 do not). PNG/JPEG/WebP only, verified by magic bytes (not extension

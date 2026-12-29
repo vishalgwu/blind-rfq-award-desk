@@ -18,7 +18,7 @@
   Two live websites, one database: buyers and dealers trade on the first;
   the company owner controls everything from the second.
   <br>
-  <strong>v1.2.17 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 290 Node tests</strong>
+  <strong>v1.2.18 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 290 Node tests</strong>
 </p>
 
 <p align="center">
@@ -268,7 +268,7 @@ Owner dashboard ──────┘    sessions · blindness in SQL · ledger 
   `SITE=main`, and `wrangler.owner.jsonc`, `SITE=owner`); the backend
   enforces host separation, and both share one D1 database that
   bootstraps and migrates itself — no manual SQL.
-- Version **v1.2.17**. Source of truth is GitHub `main`:
+- Version **v1.2.18**. Source of truth is GitHub `main`:
   `origin` → `https://github.com/vishalgwu/blind-rfq-award-desk.git`.
   Cloudflare deploys from `main`, so the live sites update only
   when a new version is committed and pushed — never by editing

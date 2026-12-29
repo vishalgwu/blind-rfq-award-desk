@@ -1132,6 +1132,13 @@ const INTAKE_LLM_SCHEMA = {
     visible_text: { type: ["string", "null"] },
     fields: {
       type: "object", additionalProperties: false,
+      // Strict structured outputs: every property must be required
+      // (nullable types carry the "missing" case). Omitting this
+      // list makes OpenAI return HTTP 400 for every LLM call.
+      required: ["side", "gpu", "quantity", "grade",
+        "warranty_months", "max_lead_days", "unit_cents",
+        "shipping_cents", "delivery_state", "delivery_country",
+        "delivery_region"],
       properties: {
         side: { type: ["string", "null"], enum: ["buy", "sell", null] },
         gpu: { type: ["string", "null"],

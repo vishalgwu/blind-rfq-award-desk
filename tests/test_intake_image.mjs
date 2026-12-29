@@ -1,4 +1,4 @@
-// v1.2.17: dealer-only screenshot/photo intake via AI vision.
+// v1.2.18: dealer-only screenshot/photo intake via AI vision.
 // Buyer rejected server-side; image bytes never persisted.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -85,6 +85,13 @@ test("dealer screenshot: vision extraction, image never stored",
         assert.equal(sent.model, "gpt-4o");
         assert.equal(sent.temperature, 0);
         assert.equal(sent.response_format.json_schema.strict, true);
+        // Strict mode: every property required, else OpenAI 400s.
+        const schema = sent.response_format.json_schema.schema;
+        assert.deepEqual([...schema.required].sort(),
+          Object.keys(schema.properties).sort());
+        assert.deepEqual(
+          [...schema.properties.fields.required].sort(),
+          Object.keys(schema.properties.fields.properties).sort());
         const parts = sent.messages[1].content;
         assert.equal(parts[1].type, "image_url");
         assert.ok(parts[1].image_url.url
