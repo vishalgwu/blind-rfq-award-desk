@@ -4,7 +4,7 @@
 
 import { envNum } from "./util.js";
 
-export const VERSION = "1.2.19";
+export const VERSION = "1.2.20";
 // Workers freeze Date at module scope (epoch); stamp lazily on
 // first request in this isolate instead.
 let _startedAt = null;

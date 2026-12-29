@@ -1,4 +1,4 @@
-// v1.2.19: owner Agents & feedback section — agent registry,
+// v1.2.20: owner Agents & feedback section — agent registry,
 // hash-chain verify, feedback/calibration loop, owner policy
 // publishing, HITL queue directed to the owner; feedback:create
 // grantable; agent screenshot intake scope.
@@ -157,13 +157,13 @@ test("owner agents-feedback: owner-only, agents/actions/feedback/" +
   const d = await call(env, "GET", "/api/owner/agents-feedback",
     { headers: owner.headers });
   assert.equal(d.status, 200, JSON.stringify(d.body));
-  assert.equal(d.body.agents.length, 2);
+  assert.equal(d.body.agents.length, 7); // 5 Sample + 2 created
   assert.ok(d.body.agents.every((a) => a.owner_name &&
     a.token_hash === undefined));
   assert.ok(d.body.agent_actions.length >= 2);
   assert.ok(d.body.chain.count >= 2);
-  assert.equal(d.body.feedback.length, 1);
-  assert.equal(d.body.feedback_stats.total, 1);
+  assert.equal(d.body.feedback.length, 9); // 8 Sample + 1 created
+  assert.equal(d.body.feedback_stats.total, 9);
   assert.equal(d.body.feedback_stats.calibration.length, 5);
   assert.ok(Array.isArray(d.body.feedback_stats.drift));
   assert.ok(d.body.feedback_stats.threshold_recommendation);
@@ -343,7 +343,7 @@ test("participant Settings agents: create/token-once/list/revoke, " +
   assert.notEqual(row.token_hash, token);
   const list = await call(env, "GET", "/api/agents",
     { headers: buyer.headers });
-  assert.equal(list.body.agents.length, 1);
+  assert.equal(list.body.agents.length, 2); // Sample + created
   assert.ok(!JSON.stringify(list.body).includes(token));
   assert.equal(list.body.agents[0].token_hash, undefined);
   // Audit-logged creation.

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.19">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.20">
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
@@ -698,7 +698,7 @@
 <body>
 <div class="shell">
 <aside class="side">
-  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.19" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
+  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.20" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
     <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>
@@ -734,6 +734,7 @@
       <a class="btn secondary small" href="#/apply">Request access</a>
       <span class="login-menu-wrap"><button class="btn small" id="loginBuyerBtn" type="button" disabled aria-haspopup="menu" aria-expanded="false">Log in as Buyer ▾</button><span class="login-menu" id="buyerMenu" role="menu" hidden></span></span>
       <span class="login-menu-wrap"><button class="btn secondary small" id="loginDealerBtn" type="button" disabled aria-haspopup="menu" aria-expanded="false">Log in as Dealer ▾</button><span class="login-menu" id="dealerMenu" role="menu" hidden></span></span>
+      <a class="btn secondary small" href="https://blind-rfq-owner.vishalfulsundar2024.workers.dev/">Log in as Company Owner</a>
       <button class="btn secondary small" id="logoutBtn" type="button" disabled hidden>Log out</button>
     </div>
   </div>
@@ -4815,7 +4816,9 @@ function loadSettingsAgents(pendingToken){
         'border-bottom:1px solid var(--line)"><div>' +
         '<b>' + esc(a.name) + '</b> <span class="badge ' +
         (a.status === "active" ? "b-good" : "b-bad") + '">' +
-        esc(a.status) + '</span><br><span class="muted">UID ' +
+        esc(a.status) + '</span>' +
+        (a.sample ? ' <span class="badge b-sample">Sample</span>'
+          : "") + '<br><span class="muted">UID ' +
         esc(a.agent_uid) + ' · ' + esc(a.surface) + ' · scopes: ' +
         esc((a.scopes || []).join(", ")) + '<br>Created ' +
         esc(String(a.created_at || "").slice(0, 10)) +

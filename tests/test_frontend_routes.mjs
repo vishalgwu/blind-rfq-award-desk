@@ -92,6 +92,40 @@ test("tied rank, markOf suppression, deadline copy", () => {
   assert.ok(html.includes("totalVisible"));
 });
 
+test("owner login link on trading top-right, back-link on owner site", () => {
+  // Trading: one static anchor in the top-right account bar, after
+  // the Buyer/Dealer menus and before Log out. It is plain HTML
+  // (never re-rendered, so no duplication) and carries no
+  // data-roles/hidden, so the role-scoped nav hiding in
+  // updateRoleChrome() cannot hide it in market, buyer, or dealer
+  // state. It is a link only: owner auth stays on the owner host.
+  const ownerLink = '<a class="btn secondary small" ' +
+    'href="https://blind-rfq-owner.vishalfulsundar2024.workers.dev/">' +
+    'Log in as Company Owner</a>';
+  assert.equal(html.split(ownerLink).length - 1, 1);
+  assert.ok(html.indexOf('id="loginDealerBtn"') <
+    html.indexOf(ownerLink));
+  assert.ok(html.indexOf(ownerLink) < html.indexOf('id="logoutBtn"'));
+  assert.ok(html.indexOf(ownerLink) < html.indexOf("<script>"));
+  // Owner site: "Buyer/dealer site" back-link in both the login
+  // card (logged out) and the shell rail (logged in); the two
+  // templates replace #app, so only one ever renders at a time.
+  const backHref =
+    'href="https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev/">' +
+    'Buyer/dealer site</a>';
+  assert.equal(ownerHtml.split(backHref).length - 1, 2);
+  const loginTpl = ownerHtml.slice(
+    ownerHtml.indexOf("function renderLogin"),
+    ownerHtml.indexOf("function renderShell"));
+  const shellTpl = ownerHtml.slice(
+    ownerHtml.indexOf("function renderShell"),
+    ownerHtml.indexOf("async function loadSection"));
+  assert.ok(loginTpl.includes(backHref));
+  assert.ok(shellTpl.includes(backHref));
+  assert.ok(shellTpl.indexOf(backHref) <
+    shellTpl.indexOf('id="logout"'));
+});
+
 test("market strip settled always resolves (global chrome + timeout)", () => {
   // Route/identity stale guard must not drop the public strip fetch:
   // a never-settling promise left "Settled mark loading…" forever.

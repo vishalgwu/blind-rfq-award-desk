@@ -922,7 +922,8 @@ CREATE TABLE IF NOT EXISTS agents (
                          CHECK (status IN ('active','revoked')),
     created_at           TEXT NOT NULL,
     last_seen_at         TEXT,
-    revoked_at           TEXT
+    revoked_at           TEXT,
+    is_sample            INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_agents_owner ON agents(owner_participant_id);
 
@@ -1057,7 +1058,8 @@ CREATE TABLE IF NOT EXISTS feedback (
     kind                  TEXT,
     source_type           TEXT,
     policy_version        TEXT,
-    created_at            TEXT NOT NULL
+    created_at            TEXT NOT NULL,
+    is_sample             INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_feedback_actor ON feedback(actor_id, id);
 CREATE INDEX IF NOT EXISTS idx_feedback_entity

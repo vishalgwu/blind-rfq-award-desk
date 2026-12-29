@@ -931,10 +931,11 @@ test("agents: create/list/revoke, token hash only, forbidden scopes", async () =
   assert.notEqual(row.token_hash, agent.token);
 
   const list = await call(env, "GET", "/api/agents", buyer);
-  assert.equal(list.body.agents.length, 1);
+  // Seeded Sample Northwind agent + the one created above.
+  assert.equal(list.body.agents.length, 2);
   assert.equal(list.body.agents[0].token_hash, undefined);
   const other = await call(env, "GET", "/api/agents", dealerA);
-  assert.equal(other.body.agents.length, 0);
+  assert.equal(other.body.agents.length, 1); // Sample Apex only
 
   // Wrong token / revoked agent are rejected.
   const wrong = await call(env, "GET", "/api/rfqs",
@@ -1056,7 +1057,7 @@ test("reset preserves agents + immutable log; chain still verifies",
       { headers: { "x-admin-token": "test-admin-token" }, body: {} });
     assert.equal(reset.status, 200, reset.text);
     assert.equal(env.DB._sqlite.prepare(
-      "SELECT COUNT(*) AS n FROM agents").get().n, 1);
+      "SELECT COUNT(*) AS n FROM agents").get().n, 6); // 5 Sample + 1
     assert.equal(env.DB._sqlite.prepare(
       "SELECT COUNT(*) AS n FROM agent_actions").get().n, before);
     const verify = await call(env, "GET", "/api/audit/verify", buyer);
@@ -1354,9 +1355,10 @@ test("feedback: capture redacts PII, own-only list, stats + calibration", async 
     assert.equal(r.status, 201);
   }
   const list = await call(env, "GET", "/api/feedback", buyer);
-  assert.equal(list.body.feedback.length, 4);
+  // 4 created here + 2 seeded Sample entries for buyer-1.
+  assert.equal(list.body.feedback.length, 6);
   const other = await call(env, "GET", "/api/feedback", dealerA);
-  assert.equal(other.body.feedback.length, 0); // own-only
+  assert.equal(other.body.feedback.length, 2); // own Sample only
   assert.equal((await call(env, "POST", "/api/feedback",
     { ...market, body: { entity_type: "quote",
       entity_id: "quote-sample-b", verdict: "correct" } })).status, 403);
@@ -1369,12 +1371,12 @@ test("feedback: capture redacts PII, own-only list, stats + calibration", async 
 
   const stats = await call(env, "GET", "/api/feedback/stats", buyer);
   assert.equal(stats.status, 200);
-  assert.equal(stats.body.total, 4);
-  assert.equal(stats.body.by_verdict.corrected, 1);
+  assert.equal(stats.body.total, 6); // incl. 2 Sample (buyer-1)
+  assert.equal(stats.body.by_verdict.corrected, 2);
   assert.equal(
-    stats.body.correction_rate_by_field.quantity.corrected, 1);
+    stats.body.correction_rate_by_field.quantity.corrected, 2);
   assert.equal(
-    stats.body.correction_rate_by_field.quantity.correction_rate, 0.25);
+    stats.body.correction_rate_by_field.quantity.correction_rate, 0.333);
   assert.equal(stats.body.correction_rate_by_kind.quote.n, 3);
   assert.equal(
     stats.body.correction_rate_by_source_type.email.n, 3);
@@ -3039,7 +3041,7 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
   assert.ok(!/fmtCents\(q\.|fmtCents\(total|fmtCents\(quote/.test(html),
     "no raw cents in buyer/dealer UI");
   assert.ok(html.includes("r.sample ? '<span class=\"badge b-sample\">Sample scenario</span>'"));
-  assert.ok(html.includes("logo.svg?v=1.2.19"));
+  assert.ok(html.includes("logo.svg?v=1.2.20"));
   assert.ok(owner.includes("detailText(r.detail)"));
   assert.ok(owner.includes("actorHtml(r.actor_name, r.actor_id, r.actor_role)"));
   assert.ok(owner.includes("invited_participants"));
@@ -3047,7 +3049,7 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
     assert.match(readFileSync(new URL(f, import.meta.url), "utf8"),
       /Cache-Control: no-store/);
   const workerSrc = readFileSync(new URL("../src/worker.js", import.meta.url), "utf8");
-  assert.ok(workerSrc.includes("batch-v14"));
+  assert.ok(workerSrc.includes("batch-v15"));
   assert.ok(workerSrc.includes("is_sample = 1 AND status = 'open'"));
 });
 
@@ -3165,7 +3167,7 @@ test("v1.2.4 residuals: blindness allowlist, intake, sell, invite, collar, reset
   // Sample passwords stay plain/prefilled by instruction.
   assert.ok(html.includes("Buyer1-Sample-2026!"));
   assert.ok(owner.includes("Owner-Sample-2026!"));
-  assert.ok(html.includes("logo.svg?v=1.2.19"));
+  assert.ok(html.includes("logo.svg?v=1.2.20"));
 });
 
 test("post-award disclosure, People emails, owner totals", async () => {

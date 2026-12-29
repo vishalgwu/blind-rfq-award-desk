@@ -332,7 +332,7 @@ test("reset revokes owner sessions + KYB companies, keeps agents", async () => {
   assert.equal(count(env,
     "SELECT COUNT(*) AS n FROM owner_sessions"), 0);
   // Agent registry + immutable log survive an operator reseed.
-  assert.equal(count(env, "SELECT COUNT(*) AS n FROM agents"), 1);
+  assert.equal(count(env, "SELECT COUNT(*) AS n FROM agents"), 6); // 5 Sample + 1
   assert.ok(count(env,
     "SELECT COUNT(*) AS n FROM agent_actions") >= 1);
   assert.equal(count(env, "SELECT COUNT(*) AS n FROM participants " +

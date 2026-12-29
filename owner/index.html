@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Award Desk — Owner Dashboard</title>
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.19">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.20">
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
@@ -721,7 +721,8 @@ function renderOwnerFeedbackLoopSection(d) {
         idHtml(r.entity_id, "entity ID")],
       ["Verdict", (r) => pill(humanise(r.verdict),
         r.verdict === "correct" ? "good"
-        : r.verdict === "policy_violation" ? "bad" : "warn")],
+        : r.verdict === "policy_violation" ? "bad" : "warn") +
+        (r.sample ? "<br>" + pill("Sample", "warn") : "")],
       ["Confidence", (r) => pctText(r.confidence) +
         (r.kind || r.source_type
           ? `<br><span class="muted">${esc([r.kind, r.source_type]
@@ -732,7 +733,8 @@ function renderOwnerFeedbackLoopSection(d) {
           : `<span class="muted">No field correction</span>`) +
           (r.note ? `<br><span class="muted">${esc(r.note)}</span>` : "");
       }]], data.feedback,
-      "No feedback yet. Participants can use “Correct this " +
+      "No feedback yet. Labelled Sample feedback seeds with the " +
+      "demo data; participants can add more with “Correct this " +
       "extraction” on an intake result.") +
     (data.has_more
       ? `<p class="muted">Showing the latest ${num((data.feedback || []).length)} ` +
@@ -1044,7 +1046,7 @@ function renderNotFound() {
   if (state.user && el) { el.innerHTML = body; return; }
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.19" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.20" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     ${body}</div></div>`;
 }
@@ -1058,7 +1060,7 @@ window.addEventListener("hashchange", () => {
 function renderLogin(error) {
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.19" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.20" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     <h1>Log in as Owner</h1>
     <p class="sub">Company control room — separate from the buyer
@@ -1081,6 +1083,9 @@ function renderLogin(error) {
       <p style="margin:22px 0 0"><button class="btn" type="submit"
         id="login-submit">Log in as Owner</button></p>
     </form>
+    <p style="margin:18px 0 0;text-align:center"><a class="btn ghost small"
+      style="text-decoration:none;display:inline-block"
+      href="https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev/">Buyer/dealer site</a></p>
   </div></div>`;
   $("#one-click").onclick = () => {
     if (state.loginBusy) return;
@@ -1116,7 +1121,7 @@ function renderLogin(error) {
 function renderShell() {
   $("#app").innerHTML = `<div class="shell">
     <aside class="rail">
-      <div class="brand"><img src="logo.svg?v=1.2.19" alt="Award Desk logo">
+      <div class="brand"><img src="logo.svg?v=1.2.20" alt="Award Desk logo">
         <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
       <nav class="nav">${SECTIONS.map(([id, label]) =>
         `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">
@@ -1128,6 +1133,8 @@ function renderShell() {
         ${esc(state.user.email)}<br>
         ${state.user.sample_account ? "Sample account" : "Owner account"}
       </div>
+      <a class="btn ghost small" style="text-decoration:none;text-align:center"
+        href="https://blind-rfq-award-desk.vishalfulsundar2024.workers.dev/">Buyer/dealer site</a>
       <button class="btn ghost small" id="logout">Log out</button>
     </aside>
     <main><div class="card" id="content">
@@ -2544,7 +2551,8 @@ const VIEWS = {
         d.hitl_queue,
         "Nothing is waiting for a human decision.") +
       `<h2>Registered agents</h2>` +
-      table([["Agent", (r) => `<b>${esc(r.name)}</b><br>` +
+      table([["Agent", (r) => `<b>${esc(r.name)}</b>` +
+          (r.sample ? " " + pill("Sample", "warn") : "") + `<br>` +
           idHtml(r.agent_uid, "agent UID")],
         ["Owned by", (r) => actorHtml(r.owner_name,
           r.owner_participant_id, r.owner_role)],
@@ -2560,8 +2568,9 @@ const VIEWS = {
               esc(r.agent_uid)}" data-agent-name="${esc(r.name)}" ` +
             `data-agent-owner="${esc(r.owner_name || "")}">Revoke</button>`
           : `<span class="muted">—</span>`]],
-        d.agents, "No agents registered yet. A verified company " +
-        "registers one via the API; it appears here.") +
+        d.agents, "No agents registered yet. Labelled Sample " +
+        "agents seed with the demo data; a verified company can " +
+        "also register one via the API and it appears here.") +
       `<h2>Hash-chained action log</h2>
       <p><button class="btn small" id="verifyChain">Verify chain</button>
       <span id="chainVerifyResult" style="margin-left:10px"></span></p>` +
@@ -2608,7 +2617,8 @@ const VIEWS = {
           r.actor_role) + (r.agent_uid
           ? `<br><span class="muted">via agent</span>` : "")],
         ["Verdict", (r) => pill(humanise(r.verdict),
-          r.verdict === "correct" ? "good" : "warn")],
+          r.verdict === "correct" ? "good" : "warn") +
+          (r.sample ? "<br>" + pill("Sample", "warn") : "")],
         ["Entity", (r) => esc(humanise(r.entity_type)) + "<br>" +
           idHtml(r.entity_id, "entity ID")],
         ["Corrected fields", (r) => fieldsHtml(r.corrected_fields)],
@@ -2616,7 +2626,8 @@ const VIEWS = {
           ? `<span class="muted">—</span>` : esc(r.note)],
         ["Confidence", (r) => typeof r.confidence === "number"
           ? Math.round(r.confidence * 100) + "%" : "—"]],
-        d.feedback, "No feedback yet. Participants use " +
+        d.feedback, "No feedback yet. Labelled Sample feedback " +
+        "seeds with the demo data; participants add more with " +
         "\u201cCorrect this extraction\u201d on an intake result.") +
       `<h2>Policy versions</h2>
       <p><button class="btn small" id="publishPolicy">Publish new ` +

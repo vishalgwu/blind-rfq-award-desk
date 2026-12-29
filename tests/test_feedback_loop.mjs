@@ -118,9 +118,9 @@ test("owner feedback: whole-company redacted view + calibration; " +
   const r = await call(env, "GET", "/api/owner/feedback?limit=50",
     { headers: owner.headers });
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.equal(r.body.total, 3);
-  assert.equal(r.body.total_count, 3);
-  assert.equal(r.body.feedback.length, 3);
+  assert.equal(r.body.total, 11); // 8 Sample + 3 created here
+  assert.equal(r.body.total_count, 11);
+  assert.equal(r.body.feedback.length, 11);
   const corrected = r.body.feedback.find((f) => f.id ===
     fb.body.feedback.id);
   assert.equal(corrected.actor_id, "buyer-1");
@@ -142,13 +142,15 @@ test("owner feedback: whole-company redacted view + calibration; " +
   // Calibration buckets carry correction rate, not just correct rate.
   const top = r.body.calibration.at(-1);
   assert.equal(top.bucket, "0.95-1.00");
-  assert.equal(top.n, 1);
-  assert.equal(top.correct_rate, 1);
-  assert.equal(top.correction_rate, 0);
+  // Sample seed adds 0.96 correct + 0.98 corrected (top) and
+  // 0.92 correct (near) to this test's 0.97 correct / 0.92 wrong.
+  assert.equal(top.n, 3);
+  assert.equal(top.correct_rate, 0.667);
+  assert.equal(top.correction_rate, 0.333);
   const near = r.body.calibration.at(-2);
-  assert.equal(near.n, 1);
+  assert.equal(near.n, 2);
   assert.equal(near.corrected_or_wrong, 1);
-  assert.equal(near.correction_rate, 1);
+  assert.equal(near.correction_rate, 0.5);
   assert.ok(Array.isArray(r.body.drift));
   assert.ok(r.body.drift.some((d) => d.intakes >= 1 && d.feedback >= 1));
   assert.ok(r.body.threshold_recommendation.action);

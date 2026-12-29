@@ -705,7 +705,7 @@ const ITEM7_TABLES_SQL = [
 // Core-schema migration version. Bump whenever ensureCoreSchema gains
 // a step; the marker row in system_secrets lets steady-state cold
 // starts skip the whole migration after one probe query.
-const CORE_SCHEMA_VERSION = "2026-12-29-batch-v14";
+const CORE_SCHEMA_VERSION = "2026-12-29-batch-v15";
 // P2 repairs (2026-12-28 audit), all idempotent and Sample-scoped
 // where they rewrite history: a Sample quote cannot predate its
 // request or expire before it was placed; Sample companies get a
@@ -802,6 +802,311 @@ const SAMPLE_AUDIT_BACKFILL_SQL = [
   "a.event IN ('quote_submitted','quote_resubmitted'," +
   "'intake_confirmed'))",
 ];
+// Sample agents + feedback seed (labelled Sample, is_sample = 1):
+// the owner Agents & feedback section must not demo empty, so five
+// Sample agents (owned by Sample participants, grantable scopes
+// only), eight Sample feedback entries across the calibration
+// bands, and one hash-chained action per Sample agent are seeded
+// idempotently on the migration cold start (group
+// "ddl-agents-sample"), on empty-database bootstrap, and after an
+// operator reset. Token hashes below are SHA-256 of random strings
+// that were generated once and discarded: no usable Sample agent
+// credential exists anywhere, published or otherwise, so these
+// agents can never authenticate. Reset behaviour: agents and the
+// immutable chain survive a reset untouched (a revoked Sample
+// agent stays revoked; INSERT OR IGNORE never reactivates it),
+// feedback is wiped by reset and reseeded here with the same fixed
+// ids. Chain seeding appends after the existing tail (real entries
+// included) and only when no Sample-agent action exists yet, so a
+// rerun or a reset never duplicates or forks the chain; the whole
+// batch is atomic and UNIQUE(prev_hash) makes a concurrent cold
+// start fail the group, which the next cold start retries as a
+// no-op once the winner's entries are visible.
+const SAMPLE_AGENTS = [
+  { uid: "agent-sample-northwind-intake", owner: "buyer-1",
+    name: "Sample intake agent — Northwind", surface: "api",
+    scopes: ["read", "intake:create", "intake:confirm",
+      "feedback:create"],
+    tokenHash:
+      "f81ebd9b1984ef862848e884e5884276c01ba396e689b0045567355071f95026",
+    createdDaysAgo: 6, lastSeenHoursAgo: 49 },
+  { uid: "agent-sample-helios-rfq", owner: "buyer-2",
+    name: "Sample RFQ agent — Helios", surface: "mcp",
+    scopes: ["read", "rfq:create", "feedback:create"],
+    tokenHash:
+      "e269f3b1b1a25393a1007deb4e579c7a234258fa2f0e24576ca197c26215263b",
+    createdDaysAgo: 5, lastSeenHoursAgo: 38 },
+  { uid: "agent-sample-vertex-reader", owner: "buyer-3",
+    name: "Sample market reader — Vertex", surface: "cli",
+    scopes: ["read", "intake:create"],
+    tokenHash:
+      "0445933f017bea28bb3e22ffb15415039ca3e8516ae08f6d790d073ee78b235e",
+    createdDaysAgo: 4, lastSeenHoursAgo: 26 },
+  { uid: "agent-sample-apex-quote", owner: "dealer-a",
+    name: "Sample quote agent — Apex", surface: "api",
+    scopes: ["read", "intake:create", "quote:create",
+      "feedback:create"],
+    tokenHash:
+      "b01dfa34808c609e501c1116c4de002f364c04a127b39d2409bbd89274a03255",
+    createdDaysAgo: 3, lastSeenHoursAgo: 14 },
+  { uid: "agent-sample-meridian-intake", owner: "dealer-b",
+    name: "Sample intake agent — Meridian", surface: "mcp",
+    scopes: ["read", "quote:create", "feedback:create"],
+    tokenHash:
+      "80e1e058e1fd6da91b1d796e019eb05d1a6e8cf1c76674e7ca16583fa3b64239",
+    createdDaysAgo: 2, lastSeenHoursAgo: 5 },
+];
+// Fixed ids 910001-910008: INSERT OR IGNORE makes reruns no-ops.
+// Confidences span 0.58-0.98 so every calibration band above 0.50
+// populates; notes/corrections are redacted Sample text.
+const SAMPLE_FEEDBACK = [
+  { id: 910001, actor: "buyer-1",
+    agent: "agent-sample-northwind-intake", entityType: "intake",
+    entityId: "intake-sample-northwind-1", verdict: "corrected",
+    corrected: { quantity: 16 },
+    note: "Sample feedback: quantity corrected 8 to 16; " +
+      "contact details redacted.",
+    tags: ["confidence_threshold"], confidence: 0.58,
+    kind: "rfq", source: "text", hoursAgo: 49 },
+  { id: 910002, actor: "buyer-2",
+    agent: "agent-sample-helios-rfq", entityType: "rfq",
+    entityId: "rfq-sample-3", verdict: "correct", corrected: {},
+    note: "Sample feedback: extraction matched the request.",
+    tags: [], confidence: 0.67, kind: "rfq", source: "text",
+    hoursAgo: 40 },
+  { id: 910003, actor: "dealer-a",
+    agent: "agent-sample-apex-quote", entityType: "intake",
+    entityId: "intake-sample-apex-1", verdict: "corrected",
+    corrected: { lead_days: 30 },
+    note: "Sample feedback: screenshot lead time corrected " +
+      "to 30 days.",
+    tags: ["confidence_threshold"], confidence: 0.74,
+    kind: "quote", source: "image", hoursAgo: 31 },
+  { id: 910004, actor: "buyer-1",
+    agent: "agent-sample-northwind-intake", entityType: "rfq",
+    entityId: "rfq-sample-1", verdict: "correct", corrected: {},
+    note: "Sample feedback: phone-note fields confirmed.",
+    tags: [], confidence: 0.83, kind: "rfq",
+    source: "phone_note", hoursAgo: 25 },
+  { id: 910005, actor: "dealer-b",
+    agent: "agent-sample-meridian-intake", entityType: "intake",
+    entityId: "intake-sample-meridian-1", verdict: "corrected",
+    corrected: { warranty_months: 12 },
+    note: "Sample feedback: warranty corrected to 12 months.",
+    tags: ["confidence_threshold"], confidence: 0.88,
+    kind: "quote", source: "email", hoursAgo: 18 },
+  { id: 910006, actor: "buyer-3",
+    agent: "agent-sample-vertex-reader", entityType: "rfq",
+    entityId: "rfq-sample-4", verdict: "correct", corrected: {},
+    note: "Sample feedback: GPU and quantity read correctly.",
+    tags: [], confidence: 0.92, kind: "rfq", source: "text",
+    hoursAgo: 12 },
+  { id: 910007, actor: "dealer-a",
+    agent: "agent-sample-apex-quote", entityType: "rfq",
+    entityId: "rfq-sample-sell-1", verdict: "correct",
+    corrected: {},
+    note: "Sample feedback: sell-side fields confirmed.",
+    tags: [], confidence: 0.96, kind: "rfq", source: "email",
+    hoursAgo: 7 },
+  { id: 910008, actor: "buyer-2",
+    agent: "agent-sample-helios-rfq", entityType: "intake",
+    entityId: "intake-sample-helios-1", verdict: "corrected",
+    corrected: { gpu: "H200" },
+    note: "Sample feedback: GPU corrected H100 to H200 " +
+      "despite high confidence.",
+    tags: ["confidence_threshold"], confidence: 0.98,
+    kind: "rfq", source: "pdf_text", hoursAgo: 3 },
+];
+// One chained action per Sample agent, mirroring the handler log
+// semantics (intake below the review floor escalates; feedback is
+// human_review by construction). Payloads carry sample: true.
+const SAMPLE_AGENT_ACTIONS = [
+  { uid: "agent-sample-northwind-intake", owner: "buyer-1",
+    action: "intake:create", entityType: "intake",
+    entityId: "intake-sample-northwind-1",
+    payload: { sample: true, source_type: "text", kind: "rfq" },
+    confidence: 0.58, decision: "human_review",
+    outcome: "needs_review", hoursAgo: 50 },
+  { uid: "agent-sample-helios-rfq", owner: "buyer-2",
+    action: "rfq:create", entityType: "rfq",
+    entityId: "rfq-sample-3",
+    payload: { sample: true, side: "buy", gpu: "H100",
+      quantity: 2 },
+    confidence: 1, decision: "auto", outcome: "created",
+    hoursAgo: 38 },
+  { uid: "agent-sample-vertex-reader", owner: "buyer-3",
+    action: "read", entityType: "route", entityId: "/api/rfqs",
+    payload: { sample: true, method: "GET", path: "/api/rfqs",
+      status: 200 },
+    confidence: null, decision: "auto", outcome: "http_200",
+    hoursAgo: 26 },
+  { uid: "agent-sample-apex-quote", owner: "dealer-a",
+    action: "quote:create", entityType: "quote",
+    entityId: "quote-sample-a",
+    payload: { sample: true, rfq_id: "rfq-sample-1" },
+    confidence: 1, decision: "auto", outcome: "created",
+    hoursAgo: 14 },
+  { uid: "agent-sample-meridian-intake", owner: "dealer-b",
+    action: "feedback:create", entityType: "intake",
+    entityId: "intake-sample-meridian-1",
+    payload: { sample: true, verdict: "corrected" },
+    confidence: 0.88, decision: "human_review",
+    outcome: "corrected", hoursAgo: 5 },
+];
+async function seedSampleAgentsFeedback(db) {
+  const batchFallback = async (stmts) => {
+    try { await db.batch(stmts); return; } catch { /* per-stmt */ }
+    const errors = [];
+    for (const stmt of stmts) {
+      try { await stmt.run(); } catch (err) {
+        // Concurrent isolate created/added it first: not a failure.
+        if (!/duplicate column|already exists/i
+            .test(String(err && err.message || err)))
+          errors.push(String(err && err.message || err));
+      }
+    }
+    if (errors.length) throw new Error(errors.join(" | "));
+  };
+  // Additive DDL: tables for pre-agent databases (fresh ones get
+  // them from db/schema.sql), then is_sample for pre-seed tables.
+  // Only run when the probe shows a table missing, and probe +
+  // chain tail + inserts are each ONE batch: the whole seed is
+  // 2 D1 calls on a current database (3 when is_sample is new),
+  // inside the migration budget the free plan imposes.
+  const createTables = () => batchFallback([
+    db.prepare("CREATE TABLE IF NOT EXISTS agents (" +
+      "agent_uid TEXT PRIMARY KEY, owner_participant_id TEXT " +
+      "NOT NULL REFERENCES participants(id), name TEXT NOT NULL, " +
+      "surface TEXT NOT NULL CHECK (surface IN " +
+      "('web','cli','api','email','phone','mcp')), scopes_json " +
+      "TEXT NOT NULL DEFAULT '[\"read\",\"intake:create\"]', " +
+      "token_hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT " +
+      "'active' CHECK (status IN ('active','revoked')), " +
+      "created_at TEXT NOT NULL, last_seen_at TEXT, " +
+      "revoked_at TEXT, is_sample INTEGER NOT NULL DEFAULT 0)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_agents_owner " +
+      "ON agents(owner_participant_id)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS agent_actions (" +
+      "id INTEGER PRIMARY KEY AUTOINCREMENT, agent_uid TEXT " +
+      "NOT NULL REFERENCES agents(agent_uid), owner_id TEXT " +
+      "NOT NULL REFERENCES participants(id), action TEXT NOT " +
+      "NULL, entity_type TEXT, entity_id TEXT, payload_hash " +
+      "TEXT NOT NULL, confidence REAL, threshold_decision TEXT " +
+      "NOT NULL CHECK (threshold_decision IN " +
+      "('auto','human_review','rejected')), outcome TEXT NOT " +
+      "NULL DEFAULT 'ok', prev_hash TEXT NOT NULL, entry_hash " +
+      "TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS " +
+      "idx_agent_actions_agent ON agent_actions(agent_uid, id)"),
+    db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS " +
+      "idx_agent_actions_prev_hash ON agent_actions(prev_hash)"),
+    db.prepare("CREATE TRIGGER IF NOT EXISTS " +
+      "agent_actions_no_update BEFORE UPDATE ON agent_actions " +
+      "BEGIN SELECT RAISE(ABORT, " +
+      "'agent_actions is immutable'); END"),
+    db.prepare("CREATE TRIGGER IF NOT EXISTS " +
+      "agent_actions_no_delete BEFORE DELETE ON agent_actions " +
+      "BEGIN SELECT RAISE(ABORT, " +
+      "'agent_actions is immutable'); END"),
+    db.prepare("CREATE TABLE IF NOT EXISTS feedback (" +
+      "id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id TEXT NOT " +
+      "NULL REFERENCES participants(id), agent_uid TEXT, " +
+      "entity_type TEXT NOT NULL CHECK (entity_type IN " +
+      "('intake','extraction','quote','rfq','trade'," +
+      "'agent_action')), entity_id TEXT NOT NULL, verdict TEXT " +
+      "NOT NULL CHECK (verdict IN ('correct','corrected'," +
+      "'wrong','policy_violation')), corrected_fields_json " +
+      "TEXT NOT NULL DEFAULT '{}', note_redacted TEXT NOT NULL " +
+      "DEFAULT '', policy_tags_json TEXT NOT NULL DEFAULT '[]', " +
+      "confidence REAL, kind TEXT, source_type TEXT, " +
+      "policy_version TEXT, created_at TEXT NOT NULL, " +
+      "is_sample INTEGER NOT NULL DEFAULT 0)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_feedback_actor " +
+      "ON feedback(actor_id, id)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_feedback_entity " +
+      "ON feedback(entity_type, entity_id)"),
+  ]);
+  const uids = SAMPLE_AGENTS.map((a) => a.uid);
+  const probe = () => db.batch([
+    db.prepare("SELECT name FROM pragma_table_info('agents')"),
+    db.prepare("SELECT name FROM pragma_table_info('feedback')"),
+    db.prepare("SELECT name FROM pragma_table_info('agent_actions')"),
+    db.prepare("SELECT COUNT(*) AS n FROM agent_actions WHERE " +
+      "agent_uid IN (" + uids.map(() => "?").join(",") + ")")
+      .bind(...uids),
+    db.prepare("SELECT entry_hash FROM agent_actions " +
+      "ORDER BY id DESC LIMIT 1"),
+  ]);
+  let colProbe;
+  try { colProbe = await probe(); } catch {
+    await createTables(); colProbe = await probe();
+  }
+  if ([0, 1, 2].some((i) => !colProbe[i].results.length)) {
+    await createTables(); colProbe = await probe();
+  }
+  const alters = [];
+  for (const [i, table] of [[0, "agents"], [1, "feedback"]])
+    if (!colProbe[i].results.some((r) => r.name === "is_sample"))
+      alters.push(db.prepare("ALTER TABLE " + table +
+        " ADD COLUMN is_sample INTEGER NOT NULL DEFAULT 0"));
+  if (alters.length) await batchFallback(alters);
+  const now = Date.now();
+  const ago = (ms) => new Date(now - ms).toISOString();
+  const stmts = [];
+  for (const a of SAMPLE_AGENTS)
+    stmts.push(db.prepare(
+      "INSERT OR IGNORE INTO agents (agent_uid, " +
+      "owner_participant_id, name, surface, scopes_json, " +
+      "token_hash, status, created_at, last_seen_at, is_sample) " +
+      "SELECT ?,?,?,?,?,?,'active',?,?,1 WHERE EXISTS " +
+      "(SELECT 1 FROM participants WHERE id = ?)")
+      .bind(a.uid, a.owner, a.name, a.surface,
+        JSON.stringify(a.scopes), a.tokenHash,
+        ago(a.createdDaysAgo * 86400e3),
+        ago(a.lastSeenHoursAgo * 3600e3), a.owner));
+  for (const f of SAMPLE_FEEDBACK)
+    stmts.push(db.prepare(
+      "INSERT OR IGNORE INTO feedback (id, actor_id, agent_uid, " +
+      "entity_type, entity_id, verdict, corrected_fields_json, " +
+      "note_redacted, policy_tags_json, confidence, kind, " +
+      "source_type, policy_version, created_at, is_sample) " +
+      "SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,1 WHERE EXISTS " +
+      "(SELECT 1 FROM participants WHERE id = ?) AND EXISTS " +
+      "(SELECT 1 FROM agents WHERE agent_uid = ?)")
+      .bind(f.id, f.actor, f.agent, f.entityType, f.entityId,
+        f.verdict, JSON.stringify(f.corrected), f.note,
+        JSON.stringify(f.tags), f.confidence, f.kind, f.source,
+        "confidence_threshold@v1", ago(f.hoursAgo * 3600e3),
+        f.actor, f.agent));
+  // Chain: append the Sample entries after the probed tail, but
+  // only if none exist yet (see header comment), in the SAME
+  // atomic batch as the agents/feedback inserts. Entry shape and
+  // hashing mirror agentLogStmt / verifyAgentChain exactly.
+  let prevHash = colProbe[4].results.length
+    ? colProbe[4].results[0].entry_hash : "GENESIS";
+  for (const a of colProbe[3].results[0].n > 0
+      ? [] : SAMPLE_AGENT_ACTIONS) {
+    const payloadHash = await sha256Hex(canonical(a.payload));
+    const createdAt = ago(a.hoursAgo * 3600e3);
+    const entry = { agent_uid: a.uid, owner_id: a.owner,
+      action: a.action, entity_type: a.entityType,
+      entity_id: a.entityId, payload_hash: payloadHash,
+      confidence: a.confidence, threshold_decision: a.decision,
+      outcome: a.outcome, prev_hash: prevHash,
+      created_at: createdAt };
+    const entryHash = await sha256Hex(prevHash + canonical(entry));
+    stmts.push(db.prepare(
+      "INSERT INTO agent_actions (agent_uid, owner_id, action, " +
+      "entity_type, entity_id, payload_hash, confidence, " +
+      "threshold_decision, outcome, prev_hash, entry_hash, " +
+      "created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(a.uid, a.owner, a.action, a.entityType, a.entityId,
+        payloadHash, a.confidence, a.decision, a.outcome,
+        prevHash, entryHash, createdAt));
+    prevHash = entryHash;
+  }
+  await db.batch(stmts);
+}
 async function ensureCoreSchema(db) {
   // Never throw: a migration failure must degrade, not 503 the API.
   _ensureErrors = [];
@@ -987,6 +1292,8 @@ async function ensureCoreSchemaInner(db) {
       for (let i = 0; i < SCHEMA_STATEMENTS.length; i += 40)
         await batchSql(SCHEMA_STATEMENTS.slice(i, i + 40));
     });
+    await group("ddl-agents-sample",
+      () => seedSampleAgentsFeedback(db));
     await finish();
     return;
   }
@@ -1345,6 +1652,10 @@ async function ensureCoreSchemaInner(db) {
     await db.batch(stmts);
   });
   await group("receipts-backfill", () => backfillReceipts(db));
+  // Sample agents/feedback/chain seed: after backfill-3 so the
+  // Sample participants and RFQs it references already exist.
+  await group("ddl-agents-sample",
+    () => seedSampleAgentsFeedback(db));
   await finish();
 }
 
@@ -1510,7 +1821,8 @@ function agentView(row) {
   return { agent_uid: row.agent_uid,
     owner_participant_id: row.owner_participant_id, name: row.name,
     surface: row.surface, scopes: JSON.parse(row.scopes_json || "[]"),
-    status: row.status, created_at: row.created_at,
+    status: row.status, sample: !!row.is_sample,
+    created_at: row.created_at,
     last_seen_at: row.last_seen_at, revoked_at: row.revoked_at };
 }
 async function handleCreateAgent(db, auth, body) {
@@ -6943,9 +7255,14 @@ async function handleReset(db) {
   for (const stmt of SAMPLE_DISTRIBUTION_SQL)
     stmts.push(db.prepare(stmt));
   await db.batch(stmts);
+  // Sample agents + chain survived the wipe above; Sample feedback
+  // was deleted with all feedback, so reseed it (same fixed ids).
+  // A revoked Sample agent stays revoked (see seed header).
+  await seedSampleAgentsFeedback(db);
   return json({ ok: true, rfq_id: r.id, sell_rfq_id: sr.id,
     note: "Sample scenario reseeded; cited real observations, the " +
-      "agent registry and the immutable agent action log kept." });
+      "agent registry and the immutable agent action log kept; " +
+      "Sample agents/feedback reseeded." });
 }
 
 async function handleIntakePdf(db, env, auth, body) {
@@ -7526,7 +7843,7 @@ function feedbackView(row) {
     policy_tags: JSON.parse(row.policy_tags_json || "[]"),
     confidence: row.confidence, kind: row.kind,
     source_type: row.source_type, policy_version: row.policy_version,
-    created_at: row.created_at };
+    sample: !!row.is_sample, created_at: row.created_at };
 }
 async function handleCreateFeedback(db, auth, body) {
   if (auth.role === "market")
