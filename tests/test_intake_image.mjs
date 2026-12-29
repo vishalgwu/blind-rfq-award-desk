@@ -1,4 +1,4 @@
-// v1.2.22: dealer-only screenshot/photo intake via AI vision.
+// v1.2.23: dealer-only screenshot/photo intake via AI vision.
 // Buyer rejected server-side; image bytes never persisted.
 import { test } from "node:test";
 import assert from "node:assert/strict";

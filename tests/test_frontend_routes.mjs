@@ -207,3 +207,36 @@ test("market strip: no vertical clipping of the three lines", () => {
     assert.ok(!/max-height:\d/.test(m[1]), m[0]);
   }
 });
+
+test("role banner never overlaps market strip (flex flow)", () => {
+  // Regression: .main is a fixed-height flex column; the strip's
+  // min-height:0 let it shrink below its three-line cells once
+  // the loaded dashboard made .content tall, so the role banner
+  // below painted over the H100/H200/settled price+cited lines.
+  const layer = html.slice(html.indexOf("Banner/strip flow"));
+  assert.ok(layer.includes(
+    ".main>header.topbar,.main>.mstrip{flex:0 0 auto}"));
+  assert.ok(layer.includes(".main>.content{flex:1 0 auto}"));
+  assert.ok(layer.includes(".main>.mstrip{min-height:112px}"));
+  assert.ok(layer.includes("#roleBanner{position:static;"));
+  assert.ok(layer.includes(
+    ".role-banner{position:static;margin:20px 0 4px}"));
+  // DOM order: header, strip, then banner inside content.
+  assert.ok(html.indexOf('id="marketStrip"') <
+    html.indexOf('id="roleBanner"'));
+  // No absolute positioning or negative margins on banner/strip.
+  for (const m of html.matchAll(
+    /\.(?:mstrip|role-banner)[^{]*\{([^}]*)\}/g)) {
+    assert.ok(!/position:absolute/.test(m[1]), m[0]);
+    assert.ok(!/margin[^:]*:-\d/.test(m[1]), m[0]);
+  }
+  for (const m of html.matchAll(/#roleBanner[^{]*\{([^}]*)\}/g)) {
+    assert.ok(!/position:absolute/.test(m[1]), m[0]);
+    assert.ok(!/margin[^:]*:-\d/.test(m[1]), m[0]);
+  }
+  // All three role banners share the one .role-banner class, so
+  // market/buyer/dealer are covered by the same flow rules.
+  for (const cls of ["role-banner role-market",
+    "role-banner role-buyer", "role-banner role-dealer"])
+    assert.ok(html.includes(cls), cls);
+});

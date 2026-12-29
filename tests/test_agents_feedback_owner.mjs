@@ -1,4 +1,4 @@
-// v1.2.22: owner Agents & feedback section — agent registry,
+// v1.2.23: owner Agents & feedback section — agent registry,
 // hash-chain verify, feedback/calibration loop, owner policy
 // publishing, HITL queue directed to the owner; feedback:create
 // grantable; agent screenshot intake scope.

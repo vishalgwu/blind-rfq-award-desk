@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.22">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.23">
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
@@ -732,12 +732,30 @@
     .login-menu-wrap{flex:1 1 calc(50% - 8px);min-width:min(170px,100%)}
     .mstrip .cell{flex-basis:160px;min-width:min(160px,100%)}
   }
+  /* Banner/strip flow: .main is a fixed-height flex column with
+     its own scroll. Its children must never shrink below their
+     content — a shrunk strip (min-height:0 above) let the cells
+     paint past the strip box and the role banner below covered
+     the price/cited lines once the dashboard loaded tall.
+     Header, strip and content stay in normal flow, in DOM order,
+     no absolute positioning, no negative margins. Reserved
+     min-heights keep the loading -> loaded transition from
+     jumping: strip reserves its three-line height, the banner
+     slot reserves the role banner's height before it renders. */
+  .main>header.topbar,.main>.mstrip{flex:0 0 auto}
+  .main>.content{flex:1 0 auto}
+  .main>.mstrip{min-height:112px}
+  #roleBanner{position:static;min-height:113px}
+  .role-banner{position:static;margin:20px 0 4px}
+  @media(max-width:860px){
+    #roleBanner{min-height:150px}
+  }
 </style>
 </head>
 <body>
 <div class="shell">
 <aside class="side">
-  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.22" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
+  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.23" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
     <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>
