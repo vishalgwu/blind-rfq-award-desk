@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Award Desk — Owner Dashboard</title>
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.11">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.12">
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
@@ -73,8 +73,16 @@
   .login-card{background:var(--c-9);border-radius:28px;padding:34px;
     box-shadow:0 2px 18px rgba(38,38,38,.08)}
   label{display:block;font-size:13px;font-weight:700;margin:16px 0 6px}
-  input{width:100%;font:inherit;padding:12px 14px;border-radius:14px;
+  input,select{width:100%;font:inherit;padding:12px 14px;border-radius:14px;
     border:1px solid var(--c-12);background:var(--c-9);color:var(--c-11)}
+  .edit-panel{background:var(--c-10);border-radius:20px;
+    padding:18px 20px;margin:14px 0}
+  .edit-panel h2{margin:0 0 4px}
+  .edit-grid{display:grid;
+    grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));
+    gap:0 18px}
+  .edit-panel label{margin:12px 0 6px}
+  .edit-panel .err{margin:14px 0 0}
   .sample{background:var(--c-10);border-radius:16px;padding:14px 16px;
     font-size:13.5px;line-height:1.6;margin-top:20px}
   .muted{color:var(--c-12);font-size:13px}
@@ -262,6 +270,157 @@ const detailText = (detail) => {
         fmtVal(k, v)).join(" · ")
     : "—";
 };
+// Owner intake edit form. Field metadata mirrors the server's
+// OWNER_INTAKE_EDITABLE allowlist in src/worker.js — the server
+// still re-validates, redacts PII, rejects unknown/secret/object
+// fields, and audits edited field names only. Money is edited in
+// dollars and sent back as integer cents.
+const INTAKE_CONDITIONS = [["NEW", "New"],
+  ["REFURBISHED", "Refurbished"], ["USED", "Used"],
+  ["AS_IS", "As-is"]];
+const INTAKE_EDIT_FIELDS = [
+  { key: "side", label: "Side", type: "select",
+    options: [["buy", "Buy"], ["sell", "Sell"]] },
+  { key: "gpu", label: "GPU", type: "select",
+    options: ["A100", "H100", "H200", "B200", "B300"]
+      .map((g) => [g, g]) },
+  { key: "quantity", label: "Quantity", type: "number",
+    min: 1, max: 1000 },
+  { key: "grade", label: "Condition", type: "select",
+    options: INTAKE_CONDITIONS },
+  { key: "grade_minimum", label: "Minimum grade", type: "select",
+    options: INTAKE_CONDITIONS },
+  { key: "condition_minimum", label: "Minimum condition",
+    type: "select", options: INTAKE_CONDITIONS },
+  { key: "warranty_months", label: "Warranty (months)",
+    type: "number", min: 0, max: 120 },
+  { key: "max_lead_days", label: "Maximum lead time (days)",
+    type: "number", min: 0, max: 730 },
+  { key: "lead_days", label: "Lead time (days)", type: "number",
+    min: 0, max: 730 },
+  { key: "delivery_city", label: "Delivery city", type: "text" },
+  { key: "delivery_state", label: "Delivery state (USPS code)",
+    type: "text", maxlength: 2, upper: true },
+  { key: "delivery_country", label: "Delivery country (ISO code)",
+    type: "text", maxlength: 2, upper: true },
+  { key: "delivery_region", label: "Delivery region", type: "text" },
+  { key: "delivery_street", label: "Delivery street", type: "text" },
+  { key: "unit_cents", label: "Unit price (USD)", type: "money" },
+  { key: "shipping_cents", label: "Shipping (USD)", type: "money" },
+  { key: "rfq_id", label: "Request ID", type: "text" },
+  { key: "asset_type", label: "Asset type", type: "select",
+    options: [["bare", "Bare GPU"], ["node", "Node"],
+      ["rack", "Rack"]] },
+  { key: "catalog_sku", label: "Catalog SKU", type: "text" },
+  { key: "currency", label: "Currency", type: "text",
+    maxlength: 3, upper: true },
+];
+// Editable fields for one row: extracted known scalars plus any
+// missing fields the owner can fill in. Unknown/secret fields and
+// nested objects are never offered.
+function intakeEditFieldsFor(row) {
+  const ex = (row && row.extraction) || {};
+  const fields = ex.fields || {};
+  const missing = ex.missing_fields || [];
+  const shown = INTAKE_EDIT_FIELDS.filter((m) =>
+    (m.key in fields && fields[m.key] !== null &&
+      typeof fields[m.key] !== "object") ||
+    missing.includes(m.key));
+  return shown.length ? shown : INTAKE_EDIT_FIELDS.filter((m) =>
+    ["side", "gpu", "quantity", "delivery_city", "delivery_state",
+      "delivery_country"].includes(m.key));
+}
+function intakeEditFormHtml(row) {
+  const ex = (row && row.extraction) || {};
+  const fields = ex.fields || {};
+  const missing = ex.missing_fields || [];
+  const idPart = String((row && (row.intake_id || row.id)) || "intake")
+    .replace(/[^a-zA-Z0-9_-]/g, "-");
+  const control = (m) => {
+    const raw = fields[m.key];
+    const fid = "intake-edit-" + idPart + "-" + m.key;
+    const label = `<label for="${fid}">${esc(m.label)}` +
+      (missing.includes(m.key) ? " (missing)" : "") + "</label>";
+    if (m.type === "select") {
+      const cur = isBlank(raw) ? "" : String(raw);
+      const opts = [...m.options];
+      if (cur && !opts.some(([v]) => v === cur))
+        opts.push([cur, humanise(cur)]);
+      return label + `<select id="${fid}" name="${m.key}" ` +
+        `data-intake-field="${m.key}">` +
+        `<option value=""${cur ? "" : " selected"}>— Not set —</option>` +
+        opts.map(([v, l]) => `<option value="${esc(v)}"` +
+          (v === cur ? " selected" : "") + `>${esc(l)}</option>`)
+          .join("") + "</select>";
+    }
+    const value = isBlank(raw) ? ""
+      : m.type === "money" && Number.isFinite(Number(raw))
+        ? (Number(raw) / 100).toFixed(2) : String(raw);
+    const attrs = m.type === "money"
+      ? `type="number" min="0" step="0.01" inputmode="decimal"`
+      : m.type === "number"
+        ? `type="number" step="1" inputmode="numeric"` +
+          (m.min !== undefined ? ` min="${m.min}"` : "") +
+          (m.max !== undefined ? ` max="${m.max}"` : "")
+        : `type="text"` +
+          (m.maxlength ? ` maxlength="${m.maxlength}"` : "");
+    return label + `<input id="${fid}" name="${m.key}" ` +
+      `data-intake-field="${m.key}" ${attrs} ` +
+      `value="${esc(value)}">`;
+  };
+  return `<form class="edit-panel" id="intakeEditForm" novalidate>
+    <h2>Edit extracted fields</h2>
+    <p class="sub">Correct the fields below, then save. Only fields
+      you change are sent; the edit is re-validated and audited by
+      field name. Clear a field to remove it.</p>
+    <div class="edit-grid">${intakeEditFieldsFor(row).map((m) =>
+      `<div>${control(m)}</div>`).join("")}</div>
+    <div class="err" data-intake-edit-error role="alert" hidden></div>
+    <p class="row" style="margin:16px 0 0">
+      <button class="btn small" type="submit"
+        data-intake-edit-save>Save changes</button>
+      <button class="btn ghost small" type="button"
+        data-intake-edit-cancel>Cancel</button></p>
+  </form>`;
+}
+// Diff form values (raw strings by field key) against the extracted
+// fields. Returns { edits } with changed fields only, or
+// { error } for a client-side validation problem to show inline.
+function collectIntakeEdits(row, values) {
+  const fields = ((row && row.extraction) || {}).fields || {};
+  const edits = {};
+  for (const m of intakeEditFieldsFor(row)) {
+    if (!(m.key in (values || {}))) continue;
+    const raw = String(values[m.key] ?? "").trim();
+    const orig = fields[m.key];
+    const hasOrig = m.key in fields && !isBlank(orig);
+    if (raw === "") {
+      if (hasOrig) edits[m.key] = "";
+      continue;
+    }
+    if (m.type === "money") {
+      const n = Number(raw);
+      if (!Number.isFinite(n) || n < 0)
+        return { error: m.label + " must be a dollar amount " +
+          "of 0 or more." };
+      const cents = Math.round(n * 100);
+      if (!hasOrig || Number(orig) !== cents) edits[m.key] = cents;
+    } else if (m.type === "number") {
+      const n = Number(raw);
+      if (!Number.isInteger(n) ||
+          (m.min !== undefined && n < m.min) ||
+          (m.max !== undefined && n > m.max))
+        return { error: m.label + " must be a whole number" +
+          (m.min !== undefined
+            ? " between " + m.min + " and " + m.max : "") + "." };
+      if (!hasOrig || Number(orig) !== n) edits[m.key] = n;
+    } else {
+      const v = m.upper ? raw.toUpperCase() : raw;
+      if (!hasOrig || String(orig) !== v) edits[m.key] = v;
+    }
+  }
+  return { edits };
+}
 const when = (v) => {
   if (!v) return "—";
   const t = Date.parse(v);
@@ -360,7 +519,8 @@ function table(cols, rows, emptyText) {
 const state = { user: null, section: "overview", cache: {}, error: "",
   gen: 0, loginBusy: false, logoutBusy: false,
   revalidating: false, lastRevalidate: 0,
-  notifFailed: null, sectionSeq: {} };
+  notifFailed: null, sectionSeq: {},
+  intakeRows: {}, intakeNotice: "" };
 function invalidateSession(message) {
   state.gen++; state.user = null; state.cache = {};
   state.notifFailed = null; state.sectionSeq = {};
@@ -510,7 +670,7 @@ function renderNotFound() {
   if (state.user && el) { el.innerHTML = body; return; }
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.11" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.12" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     ${body}</div></div>`;
 }
@@ -524,7 +684,7 @@ window.addEventListener("hashchange", () => {
 function renderLogin(error) {
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.11" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.12" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     <h1>Log in as Owner</h1>
     <p class="sub">Company control room — separate from the buyer
@@ -582,7 +742,7 @@ function renderLogin(error) {
 function renderShell() {
   $("#app").innerHTML = `<div class="shell">
     <aside class="rail">
-      <div class="brand"><img src="logo.svg?v=1.2.11" alt="Award Desk logo">
+      <div class="brand"><img src="logo.svg?v=1.2.12" alt="Award Desk logo">
         <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
       <nav class="nav">${SECTIONS.map(([id, label]) =>
         `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">
@@ -800,25 +960,73 @@ function wire() {
       } catch (e) { if (gen === state.gen) alert(e.message); b.disabled = false; }
     };
   });
-  document.querySelectorAll("[data-intake-edit]").forEach((b)=>{
-    b.onclick=async()=>{
-      const raw=window.prompt(
-        "Correct extracted fields as JSON, e.g. {\"quantity\":4,\"delivery_city\":\"Austin\"}. " +
-        "Only the fields you list change; the edit is re-validated and audited.");
-      if(!raw) return;
-      let fields; try{ fields=JSON.parse(raw); }
-      catch(e){ alert("Not valid JSON: "+e.message); return; }
-      b.disabled=true;
-      try{
-        await api(`/api/owner/intake/${encodeURIComponent(b.dataset.intakeEdit)}/edit`,
-          {method:"POST",body:{fields}});
-        delete state.cache.intake; loadSection("intake",true);
-      }catch(e){ alert(e.message); b.disabled=false; }
+  document.querySelectorAll("[data-intake-edit]").forEach((b) => {
+    b.onclick = () => {
+      const row = state.intakeRows[b.dataset.intakeEdit];
+      const host = $("#intakeEditHost");
+      if (!row || !host) return;
+      host.innerHTML = intakeEditFormHtml(row);
+      const form = $("#intakeEditForm", host);
+      const errEl = $("[data-intake-edit-error]", form);
+      const showError = (msg) => {
+        errEl.textContent = msg; errEl.hidden = false;
+      };
+      const cancel = $("[data-intake-edit-cancel]", form);
+      cancel.onclick = () => { host.innerHTML = ""; b.focus(); };
+      form.onsubmit = async (ev) => {
+        ev.preventDefault();
+        const values = {};
+        form.querySelectorAll("[data-intake-field]")
+          .forEach((el) => { values[el.dataset.intakeField] =
+            el.value; });
+        const { edits, error } = collectIntakeEdits(row, values);
+        if (error) { showError(error); return; }
+        if (!Object.keys(edits).length) {
+          showError("No changes to save — edit a field first, " +
+            "or Cancel."); return;
+        }
+        const save = $("[data-intake-edit-save]", form);
+        save.disabled = true; cancel.disabled = true;
+        errEl.hidden = true;
+        try {
+          await api(`/api/owner/intake/${
+            encodeURIComponent(b.dataset.intakeEdit)}/edit`,
+            { method: "POST", body: { fields: edits } });
+          if (gen !== state.gen) return;
+          state.intakeNotice = "Intake fields saved: " +
+            Object.keys(edits).map(fieldLabel).join(", ") + ".";
+          delete state.cache.intake;
+          loadSection("intake", true);
+        } catch (e) {
+          if (gen !== state.gen) return;
+          showError(e.message);
+          save.disabled = false; cancel.disabled = false;
+        }
+      };
+      form.scrollIntoView({ behavior: "smooth", block: "start" });
+      const first = form.querySelector("[data-intake-field]");
+      if (first) first.focus();
     };
   });
-  document.querySelectorAll("[data-intake-approve],[data-intake-reject]").forEach((b)=>{
-    b.onclick=async()=>{b.disabled=true;try{await api(`/api/owner/intake/${encodeURIComponent(b.dataset.intakeApprove||b.dataset.intakeReject)}/${b.dataset.intakeApprove?"approve":"reject"}`,{method:"POST",body:{}});delete state.cache.intake;delete state.cache.overview;loadSection("intake",true);}catch(e){alert(e.message);b.disabled=false;}};
-  });
+  document.querySelectorAll("[data-intake-approve],[data-intake-reject]")
+    .forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          await api(`/api/owner/intake/${encodeURIComponent(
+            b.dataset.intakeApprove || b.dataset.intakeReject)}/${
+            b.dataset.intakeApprove ? "approve" : "reject"}`,
+            { method: "POST", body: {} });
+          delete state.cache.intake; delete state.cache.overview;
+          loadSection("intake", true);
+        } catch (e) {
+          const host = $("#intakeEditHost");
+          if (host) host.innerHTML =
+            `<div class="err" role="alert">${esc(e.message)}</div>`;
+          b.disabled = false;
+        }
+      };
+    });
   const auditOlder = document.querySelector("#auditOlder");
   if (auditOlder) auditOlder.onclick = async () => {
     const cursor = auditOlder.dataset.nextBefore;
@@ -1599,10 +1807,17 @@ const VIEWS = {
         deliveries, "No deliveries queued.")}` : ""}`;
   },
   intake(d) {
+    state.intakeRows = Object.fromEntries((d.intake || [])
+      .map((r) => [r.intake_id || r.id, r]));
+    const notice = state.intakeNotice;
+    state.intakeNotice = "";
     return head("Intake review", "Messy-file submissions (Excel, PDF, " +
       "email, phone notes) after PII redaction and guardrails. " +
       "Below 95% confidence a human must review; intake never awards. " +
       "Money fields below are shown in dollars.") +
+      (notice ? `<div class="err ok" role="status">${esc(notice)}</div>`
+        : "") +
+      `<div id="intakeEditHost"></div>` +
       table([["When", (r) => when(r.created_at) +
           `<br>${idHtml(r.intake_id || r.id, "intake ID")}`],
         ["From", (r) => actorHtml(r.actor_name, r.actor_id,
