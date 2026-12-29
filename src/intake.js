@@ -76,7 +76,7 @@ export function redactPii(text) {
   sub(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "api_key");
   sub(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "private_key");
   sub(/\b(?:password|passwd|pwd|secret|token|api[_-]?key|admin[_-]?token)\s*[:=]\s*\S+/gi, "credential");
-  sub(/\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,4})?\b/g, "iban");
+  sub(/\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,4})?\b/gi, "iban");
   sub(/\b\d{9}\b/g, "ssn", (m) => !/^0{9}$/.test(m));
   sub(/\b(?:\+\d{1,3}[\s.-]?)?(?:\d[\s.-]?){9,14}\d\b/g, "phone",
     (m) => m.trim().startsWith("+"));
@@ -87,6 +87,10 @@ export function redactPii(text) {
   sub(/(?:\+?1[\s.-]?)?(?:\(\d{3}\)\s?|\b\d{3}[\s.-])\d{3}[\s.-]\d{4}\b/g, "phone");
   sub(/\b\d{1,6}\s+(?:[A-Za-z0-9.'-]+\s+){1,4}(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Parkway|Pkwy|Court|Ct|Way|Highway|Hwy)\b\.?/gi,
     "street_address");
+  sub(/\b(?:call|phone|tel|mobile|whatsapp)\s*[:=]?\s*(?:\+?\d[\d\s.-]{8,}\d)/gi, "phone");
+  sub(/\b(?:dob|date of birth|born)\s*[:=]?\s*\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b/gi, "dob");
+  sub(/\b(?:passport|account|acct)\s*(?:no\.?|number|#)?\s*[:=]?\s*[A-Za-z0-9-]{6,}\b/gi, "account");
+  sub(/\b(?:po box|p\.o\. box)\s+\d+\b/gi, "street_address");
   return { redacted: out, redactions,
     pii_found: [...found.entries()].map(([type, count]) => ({ type, count })) };
 }
@@ -626,6 +630,9 @@ export function extractDeterministic(text, sourceType, intent) {
       reviewFlags.push("price_range_ambiguous");
     }
   }
+  if (/\btotal\b[^.\n]{0,30}\$/i.test(text)) reviewFlags.push("total_price_review");
+  if (/per\s+gpu\b/i.test(text)) reviewFlags.push("per_gpu_price_review");
+  if (/\bnot selling\b|\bnot for sale\b/i.test(text)) reviewFlags.push("negated_sell_review");
   const shipM = text.match(/(?:shipping|freight|delivery\s+charge)\s*[:=]?\s*(\$?\s?[\d,]+(?:\.\d+)?\s*(?:k|m)?)/i);
   if (shipM) set("shipping_cents", parseMoneyToCents(shipM[1]), 0.85);
   const labelled = text.match(/(?:unit\s*price|price\s*(?:per|\/)\s*(?:node|unit|server)|asking|quote[ds]?|bid)\s*[:=@]?\s*(?:usd|us\$)?\s*(\$?\s?[\d,]+(?:\.\d+)?\s*(?:k|m|mm|million)?)/i);
@@ -637,8 +644,11 @@ export function extractDeterministic(text, sourceType, intent) {
     // provisional value for human confirmation instead.
     const after = text.slice(labelled.index + labelled[0].length,
       labelled.index + labelled[0].length + 2);
-    if (!(/,$/.test(labelled[1]) && /^[A-Za-z]/.test(after)))
-      set("unit_cents", parseMoneyToCents(labelled[1]), 0.9);
+    const cents = parseMoneyToCents(labelled[1]);
+    const moneyMarked = /[$]|usd|k|m|million/i.test(labelled[0]);
+    if (cents && (moneyMarked || cents >= 100000) &&
+        !(/,$/.test(labelled[1]) && /^[A-Za-z]/.test(after)))
+      set("unit_cents", cents, 0.9);
   }
   if (fields.unit_cents === undefined && !fields.price_range_low_cents &&
       !foreign) {
@@ -685,7 +695,8 @@ export function extractDeterministic(text, sourceType, intent) {
     set("max_lead_days", /week/i.test(m[2] || m[0]) ? n * 7 : n, 0.85);
     if (fields.lead_days === undefined) fields.lead_days = fields.max_lead_days;
   }
-  if (/\b(sell|selling|bechna|for sale|liquidat\w*|offload\w*|fleet exit|divest\w*)\b/i.test(text))
+  if (/\bnot selling\b|\bnot for sale\b/i.test(text)) set("side", "buy", 0.85);
+  else if (/\b(sell|selling|bechna|for sale|liquidat\w*|offload\w*|fleet exit|divest\w*)\b/i.test(text))
     set("side", "sell", 0.85);
   else if (/\b(buy|buying|looking for|needs?|wants?|chahiye|procure\w*|rfq|request for quote)\b/i.test(text))
     set("side", "buy", 0.8);
@@ -751,9 +762,9 @@ export function extractDeterministic(text, sourceType, intent) {
       kind = "inventory";
     else if (/\b(inventory|stock list|fleet list|available units)\b/i.test(lower))
       kind = "inventory";
-    else if (fields.side === "sell" &&
+    else if (fields.side === "sell" && !fields.rfq_id &&
              (fields.unit_cents !== undefined || fields.currency))
-      kind = "quote";
+      kind = "inventory";
     else if (/\b(quote|bid|offer|asking price)\b/i.test(lower) &&
              (fields.unit_cents !== undefined || fields.rfq_id ||
               fields.currency || fields.price_range_low_cents ||
@@ -771,12 +782,12 @@ export function extractDeterministic(text, sourceType, intent) {
 const CSV_HEADER_MAP = [
   [/^(gpu|model|accelerator|card|sku|hardware)$/, "gpu"],
   [/^(qty|quantity|count|units?|nodes?|servers?)$/, "quantity"],
-  [/^(price|unit[ _]?price|asking|amount|cost)(\s*\(?usd\)?)?$/, "unit_cents"],
+  [/^(price|unit[ _]?price([ _]?usd)?|asking|amount|cost)(\s*\(?usd\)?)?$/, "unit_cents"],
   [/^(shipping|freight)$/, "shipping_cents"],
   [/^(grade|condition|grade_minimum|condition_minimum)$/, "grade"],
   [/^(warranty.*|warranty_?months?)$/, "warranty_months"],
   [/^(lead.*|lead_?days?|delivery_?days?)$/, "max_lead_days"],
-  [/^(state|delivery_?state|location)$/, "delivery_state"],
+  [/^(state|delivery_?state|location|location[ _]?state)$/, "delivery_state"],
   [/^(country|delivery_?country)$/, "delivery_country"],
   [/^(region|delivery_?region|province)$/, "delivery_region"],
   [/^(currency|ccy)$/, "currency"],

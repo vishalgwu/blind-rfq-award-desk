@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Award Desk — Owner Dashboard</title>
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.2">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.3">
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
@@ -171,7 +171,7 @@ function statusPill(s) {
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     method: opts.method || "GET",
-    headers: opts.body ? {"content-type": "application/json"} : {},
+    headers: {...(opts.body ? {"content-type":"application/json"}:{}), ...(state.user?{"x-expected-actor":"owner"}:{})},
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
   let data = null;
@@ -260,7 +260,7 @@ const ENDPOINTS = {
 function renderLogin(error) {
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.2" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.3" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     <h1>Log in as Owner</h1>
     <p class="sub">Company control room — separate from the buyer
@@ -317,7 +317,7 @@ function renderLogin(error) {
 function renderShell() {
   $("#app").innerHTML = `<div class="shell">
     <aside class="rail">
-      <div class="brand"><img src="logo.svg?v=1.2.2" alt="Award Desk logo">
+      <div class="brand"><img src="logo.svg?v=1.2.3" alt="Award Desk logo">
         <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
       <nav class="nav">${SECTIONS.map(([id, label]) =>
         `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">
@@ -516,6 +516,9 @@ function wire() {
       } catch (e) { if (gen === state.gen) alert(e.message); b.disabled = false; }
     };
   });
+  document.querySelectorAll("[data-intake-approve],[data-intake-reject]").forEach((b)=>{
+    b.onclick=async()=>{b.disabled=true;try{await api(`/api/owner/intake/${encodeURIComponent(b.dataset.intakeApprove||b.dataset.intakeReject)}/${b.dataset.intakeApprove?"approve":"reject"}`,{method:"POST",body:{}});delete state.cache.intake;delete state.cache.overview;loadSection("intake",true);}catch(e){alert(e.message);b.disabled=false;}};
+  });
   document.querySelectorAll("[data-goto]").forEach((b) => {
     b.onclick = () => loadSection(b.dataset.goto);
   });
@@ -538,6 +541,12 @@ const VIEWS = {
       attention.push([risk.pending_approvals + " large award(s) need approval", "warn"]);
     if (k.rfqs_deadline_passed)
       attention.push([k.rfqs_deadline_passed + " deadline(s) passed", "warn"]);
+    if (k.intake_needs_review) attention.push([k.intake_needs_review+" intake needs review","warn"]);
+    if (k.collar_flagged) attention.push([k.collar_flagged+" collar-flagged quote(s)","warn"]);
+    if (k.collar_not_checked) attention.push([k.collar_not_checked+" quote(s) collar not checked","warn"]);
+    if (k.trades_attention) attention.push([k.trades_attention+" trade(s) need attention","bad"]);
+    if (k.notifications_failed) attention.push([k.notifications_failed+" notification(s) failed","bad"]);
+    if (k.approvals_pending_live) attention.push([k.approvals_pending_live+" live approval(s)","warn"]);
     if (!d.reconciliation.ok) attention.push(["Ledger does not reconcile", "bad"]);
     const card = ([l, n, sub, hot]) =>
       `<div class="kpi ${hot ? "hot" : ""}"><div class="n">${esc(n)}</div>
@@ -658,8 +667,9 @@ const VIEWS = {
       if (!q.compliant) return "unranked — non-compliant";
       const rows = pool[q.rfq_id] || [];
       if (!rows.includes(q)) return "unranked";
-      const rank = 1 + rows.filter((r) =>
-        r.landed_total_cents < q.landed_total_cents).length;
+      const rank = 1 + rows.filter((r) => q.side==="sell"
+        ? r.landed_total_cents > q.landed_total_cents
+        : r.landed_total_cents < q.landed_total_cents).length;
       const label = rank === 1 ? "best" : rank === 2 ? "cover (2nd)"
         : rank === 3 ? "3rd" : rank + "th";
       return label + " of " + rows.length;
@@ -683,11 +693,10 @@ const VIEWS = {
       </div>` +
       table([["Dealer (owner view)", (r) => `${esc(r.dealer_name)}<br>
           <span class="muted">${esc(r.dealer_id)}</span>`],
-        ["Request", (r) => `${esc(r.gpu)} · ${esc(r.rfq_id)}` +
+        ["Request", (r) => `${esc(r.gpu)} · ${esc(r.side)} · ${esc(r.rfq_id)}` +
           (r.sample ? "<br>" + pill("Sample") : "")],
         ["Rank", (r) => esc(rankOf(r))],
-        ["Landed total", (r) => `<b>${money(r.landed_total_cents)}</b><br>
-          <span class="muted">${money(r.landed_unit_cents)}/unit</span>`],
+        ["Unit / shipping / landed total", (r) => `unit ${money(r.unit_cents)} · ship ${money(r.shipping_cents)}<br><b>total ${money(r.landed_total_cents)}</b><br><span class="muted">${money(r.landed_unit_cents)}/landed unit · qty ${num(r.quantity)} · ${esc(r.asset_type||"node")}</span>`],
         ["Terms", (r) => `${esc(conditionLabel(r.condition || r.grade))} · ${num(r.lead_days)}d ·
           ${num(r.warranty_months)}mo`],
         ["Type", (r) => (r.quote_type === "indicative"
@@ -715,7 +724,7 @@ const VIEWS = {
           <span class="muted">${esc(r.id)}</span>`],
         ["Payer", (r) => esc(r.buyer_name)],
         ["Payee", (r) => esc(r.dealer_name)],
-        ["Total", (r) => `<b>${money(r.total_cents)}</b>`],
+        ["Landed total", (r) => `<b>${money(r.total_cents)}</b><br><span class="muted">${money(r.unit_cents)}/unit</span>`],
         ["Fee", (r) => money(r.platform_fee_cents)],
         ["Stage", (r) => statusPill(r.status) +
           (r.dispute_frozen ? "<br>" + pill("dispute-frozen", "bad") : "")],
@@ -891,8 +900,7 @@ const VIEWS = {
         ["Trade", (r) => esc(r.trade_id)]], d.entries)}`;
   },
   activity(d) {
-    return head("Activity", "Append-only audit trail: every state " +
-      "change, who did it, and when. Nothing here can be edited.") +
+    return head("Activity", "Append-only audit trail. Showing latest "+d.audit.length+" of "+num(d.total||d.audit.length)+" events"+(d.has_more?" (more available via ?before="+d.next_before+")":"")+".") +
       table([["When", (r) => when(r.created_at)],
         ["Event", (r) => esc(r.event)],
         ["Actor", (r) => esc(r.actor_name || r.actor_id || "—")],
@@ -901,9 +909,7 @@ const VIEWS = {
         d.audit);
   },
   notifications(d) {
-    return head("Notifications", "Outbox for RFQ/deadline/award " +
-      "notices. No email/SMS service is connected yet; a drainer " +
-      "polls pending rows.") +
+    return head("Notifications", "In-app notifications are sent immediately. No email/SMS service is connected; webhook deliveries remain queued separately.") +
       `<h2>By channel &amp; status</h2>
       ${table([["Channel", (r) => esc(r.channel)],
         ["Status", (r) => statusPill(r.status)],
@@ -984,7 +990,9 @@ const VIEWS = {
           return typeof v === "number" ? Math.round(v * 100) + "%" : "—";
         }],
         ["Redacted preview", (r) =>
-          esc((r.redacted_preview || "").slice(0, 160))]], d.intake,
+          esc((r.redacted_preview || "").slice(0, 160))],
+        ["Owner decision", (r) => ["confirmed","confirming","rejected"].includes(r.status) ? "—" :
+          `<button class="btn small" data-intake-approve="${esc(r.id)}">Approve</button> <button class="btn ghost small" data-intake-reject="${esc(r.id)}">Reject</button>`]], d.intake,
         "No intake submissions yet. Upload a file on the buyer site.");
   },
   policies(d) {
@@ -1076,7 +1084,7 @@ const VIEWS = {
         <div class="kpi"><div class="n">${num(c.sessions_active)}</div>
           <div class="l"><b>Active sessions</b><br>buyer/dealer logins</div></div>
         <div class="kpi"><div class="n">${num(c.notifications_pending)}</div>
-          <div class="l"><b>Notifications pending</b><br>outbox backlog</div></div>
+          <div class="l"><b>Notifications pending</b><br>non-in-app only; in-app sent immediately</div></div>
         <div class="kpi"><div class="n">${num(c.agents)}</div>
           <div class="l"><b>Agents</b><br>registered agent UIDs</div></div>
       </div>

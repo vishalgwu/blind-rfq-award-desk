@@ -300,7 +300,7 @@ test("settlement chain, illegal jump, settled mark n=1, reset", async () => {
     { ...buyer, body: { quote_id: "quote-sample-b", binding_ack: true } });
   const tradeId = award.body.trade.id;
   const step = (to, who = buyer) =>
-    call(env, "POST", `/api/trades/${tradeId}/transition`, { ...who, body: { to } });
+    call(env, "POST", `/api/trades/${tradeId}/transition`, { ...(to==="shipped" && who===buyer ? dealerB : who), body: { to, ...(to==="shipped"?{logistics:{carrier:"Test Carrier",tracking_number:"TRK-1"}}:{}) } });
 
   assert.equal((await step("settled")).status, 409); // cannot skip
   assert.equal((await step("payment_secured", dealerA)).status, 404); // non-party = not found
@@ -372,7 +372,7 @@ test("cancel after payment refunds escrow; books stay balanced", async () => {
     { ...buyer, body: { quote_id: "quote-sample-b", binding_ack: true } });
   const tradeId = award.body.trade.id;
   const step = (to) =>
-    call(env, "POST", `/api/trades/${tradeId}/transition`, { ...buyer, body: { to } });
+    call(env, "POST", `/api/trades/${tradeId}/transition`, { ...buyer, body: { to, ...(to==="shipped"?{logistics:{carrier:"Test Carrier",tracking_number:"TRK-1"}}:{}) } });
   assert.equal((await step("payment_secured")).status, 200);
   assert.equal((await step("cancelled")).status, 200);
   const ledger = await call(env, "GET", "/api/ledger/balances", buyer);
@@ -495,7 +495,7 @@ test("participants directory + health version", async () => {
   assert.equal(res.body.participants.length, 8);
   for (const p of res.body.participants) {
     assert.deepEqual(Object.keys(p).sort(),
-      ["id", "joined", "name", "role", "verified"]);
+      ["id", "joined", "kyb_status", "name", "role", "verified"]);
     assert.equal(p.verified, true);
     assert.ok(p.joined);
   }
@@ -555,12 +555,12 @@ test("market history: cited series + settled sample series", async () => {
   const tradeId = award.body.trade.id;
   for (const to of ["payment_secured", "shipped", "delivered"]) {
     await call(env, "POST", `/api/trades/${tradeId}/transition`,
-      { ...buyer, body: { to } });
+      { ...(to==="shipped"?dealerB:buyer), body: { to, ...(to==="shipped"?{logistics:{carrier:"Test Carrier",tracking_number:"TRK-1"}}:{}) } });
   }
   await passInspection(env, tradeId);
   for (const to of ["inspection_passed", "settled"]) {
     await call(env, "POST", `/api/trades/${tradeId}/transition`,
-      { ...buyer, body: { to } });
+      { ...(to==="shipped"?dealerB:buyer), body: { to, ...(to==="shipped"?{logistics:{carrier:"Test Carrier",tracking_number:"TRK-1"}}:{}) } });
   }
   const after = await call(env, "GET", "/api/market/history?gpu=H100");
   const settled = after.body.series.filter(
@@ -835,14 +835,13 @@ test("intake regression: quantity phrasings, state, lead shorthand", async () =>
   }
 });
 
-test("intake regression: sell+price is quote, single-row CSV inventory, price range review", async () => {
+test("intake regression: sell+price without RFQ is inventory, single-row CSV inventory, price range review", async () => {
   const env = makeEnv();
   const sell = await intake(env, dealerA, { source_type: "email",
     content_text: "Fleet exit: selling 16 A100 nodes grade C, asking " +
       "$89k per node, warranty 3 months, lead time 14 days, pickup in Georgia." });
-  assert.equal(sell.body.extraction.kind, "quote");
+  assert.equal(sell.body.extraction.kind, "inventory");
   assert.equal(sell.body.extraction.fields.quantity, 16);
-  assert.ok(sell.body.extraction.missing_fields.includes("rfq_id"));
 
   const csv = await intake(env, dealerA, { source_type: "csv",
     content_text: "gpu,price,grade,lead_days,warranty_months\nH100,213000,C,30,12" });
@@ -1082,7 +1081,7 @@ test("security: disputed trade cannot settle; SSN space variant redacted", async
     { ...buyer, body: { quote_id: "quote-sample-b", binding_ack: true } });
   const id = award.body.trade.id;
   const step = (to, who = buyer) =>
-    call(env, "POST", `/api/trades/${id}/transition`, { ...who, body: { to } });
+    call(env, "POST", `/api/trades/${id}/transition`, { ...(to==="shipped" && who===buyer ? dealerB : who), body: { to, ...(to==="shipped"?{logistics:{carrier:"Test Carrier",tracking_number:"TRK-1"}}:{}) } });
   for (const to of ["payment_secured", "shipped", "delivered",
                     "inspection_failed", "disputed"])
     assert.equal((await step(to)).status, 200, to);
@@ -1557,7 +1556,8 @@ test("core: inspection evidence gate, serials, checklist, parties only", async (
   const id = award.body.trade.id;
   const step = (to, who = buyer, body = {}) =>
     call(env, "POST", `/api/trades/${id}/transition`,
-      { ...who, body: { to, ...body } });
+      { ...(to==="shipped"&&who===buyer?dealerB:who),
+        body: { to, ...(to==="shipped"?{logistics:{carrier:"Test Carrier",tracking_number:"TRK-1"}}:{}), ...body } });
   const insp = (who, body) =>
     call(env, "POST", `/api/trades/${id}/inspection`, { ...who, body });
   const checks = { power_on: true, burn_in: true, memory_test: true,
@@ -1773,13 +1773,13 @@ test("regression: two same-GPU trades settle same day, books reconcile", async (
     const tradeId = award.body.trade.id;
     for (const to of ["payment_secured", "shipped", "delivered"]) {
       const r = await call(env, "POST", `/api/trades/${tradeId}/transition`,
-        { ...buyer, body: { to } });
+        { ...(to==="shipped"?dealerB:buyer), body: { to, ...(to==="shipped"?{logistics:{carrier:"Test Carrier",tracking_number:"TRK-1"}}:{}) } });
       assert.equal(r.status, 200, to);
     }
     await passInspection(env, tradeId, buyer, 2);
     for (const to of ["inspection_passed", "settled"]) {
       const r = await call(env, "POST", `/api/trades/${tradeId}/transition`,
-        { ...buyer, body: { to } });
+        { ...(to==="shipped"?dealerB:buyer), body: { to, ...(to==="shipped"?{logistics:{carrier:"Test Carrier",tracking_number:"TRK-1"}}:{}) } });
       assert.equal(r.status, 200, `${to} trade ${i}: ${JSON.stringify(r.body)}`);
     }
   }
@@ -2071,13 +2071,9 @@ test("YC criticals: per-lane mark, audit leak, notifications, cross-buyer", asyn
   assert.equal(award.status, 200, JSON.stringify(award.body));
   const loserAudit = await call(env, "GET",
     "/api/audit?rfq_id=rfq-sample-1", dealerA);
-  const accepted = loserAudit.body.audit
-    .find((a) => a.event === "quote_accepted");
-  assert.ok(accepted, "loser still sees awarded event + timestamp");
-  assert.equal(accepted.detail.dealer_id, undefined);
-  assert.equal(accepted.detail.quote_id, undefined);
-  assert.equal(accepted.detail.total_cents, undefined);
-  assert.ok(accepted.created_at);
+  assert.ok(!loserAudit.body.audit
+    .some((a) => a.event === "quote_accepted"),
+    "loser audit hides award event entirely (allowlist)");
   const winnerAudit = await call(env, "GET",
     "/api/audit?rfq_id=rfq-sample-1", dealerB);
   assert.equal(winnerAudit.body.audit
@@ -2157,9 +2153,9 @@ test("YC criticals: per-lane mark, audit leak, notifications, cross-buyer", asyn
   // Webhook-ready outbox fields on every notification.
   for (const n of dealerNotes.body.notifications) {
     assert.equal(n.channel, "in_app");
-    assert.equal(n.status, "pending");
+    assert.equal(n.status, "sent", "in-app delivered on insert");
     assert.equal(n.attempts, 0);
-    assert.equal(n.sent_at, null);
+    assert.ok(n.sent_at);
     assert.equal(n.last_error, null);
   }
   // Rate limiting: per-IP caps on intake and writes, 429 JSON.
@@ -2549,7 +2545,7 @@ test("dealer identity hidden pre-award, winner-only reveal post-award", async ()
   for (const [who, to] of [[buyer, "payment_secured"],
       [dealerB, "shipped"]]) {
     const tr = await call(env, "POST", `/api/trades/${tradeId}/transition`,
-      { ...who, body: { to } });
+      { ...(to==="shipped" && who===buyer ? dealerB : who), body: { to, ...(to==="shipped"?{logistics:{carrier:"Test Carrier",tracking_number:"TRK-1"}}:{}) } });
     assert.equal(tr.status, 200, JSON.stringify(tr.body));
     assert.equal(tr.body.trade.winner_id, "dealer-b");
   }
@@ -2698,10 +2694,10 @@ test("rank feedback: sell side, invited non-bidder, expiry frozen at award", asy
     (await call(env, "GET", SELL + "/my-result", who)).body.my_result;
   const [rb, rd, rc, rBuyer] = await Promise.all(
     [dealerB, dealerD, dealerC, buyer].map(mine));
-  assert.deepEqual([rb.outcome, rb.rank], ["won", 1]);
+  assert.deepEqual([rb.outcome, rb.rank], ["won", 3], "sell lowest bid ranks last");
   assert.deepEqual([rd.outcome, rd.rank, rd.label],
     ["lost", 2, "cover (second)"]);
-  assert.equal(rc.rank, 3);
+  assert.equal(rc.rank, 1, "sell highest bid is best");
   // Expired bid: unranked with reason, even though cheapest.
   assert.deepEqual([rBuyer.rank, rBuyer.compliant], [null, false]);
   assert.ok(rBuyer.reasons.includes("expired"));
@@ -2954,7 +2950,7 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
   assert.ok(!/fmtCents\(q\.|fmtCents\(total|fmtCents\(quote/.test(html),
     "no raw cents in buyer/dealer UI");
   assert.ok(html.includes("r.sample ? '<span class=\"badge b-sample\">Sample scenario</span>'"));
-  assert.ok(html.includes("logo.svg?v=1.2.2"));
+  assert.ok(html.includes("logo.svg?v=1.2.3"));
   assert.ok(owner.includes("detailText(r.detail)"));
   assert.ok(owner.includes("r.actor_name || r.actor_id"));
   assert.ok(owner.includes("invited_participants"));
@@ -2962,6 +2958,6 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
     assert.match(readFileSync(new URL(f, import.meta.url), "utf8"),
       /Cache-Control: no-store/);
   const workerSrc = readFileSync(new URL("../src/worker.js", import.meta.url), "utf8");
-  assert.ok(workerSrc.includes("batch-v5"));
+  assert.ok(workerSrc.includes("batch-v6"));
   assert.ok(workerSrc.includes("is_sample = 1 AND status = 'open'"));
 });

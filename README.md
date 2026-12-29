@@ -18,7 +18,7 @@
   Two live websites, one database: buyers and dealers trade on the first;
   the company owner controls everything from the second.
   <br>
-  <strong>v1.2.2 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 179 Node tests</strong>
+  <strong>v1.2.3 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 179 Node tests</strong>
 </p>
 
 <p align="center">
@@ -310,7 +310,7 @@ Detail: [`docs/AGENT_IDENTITY.md`](docs/AGENT_IDENTITY.md),
 | Layer | Choice |
 |---|---|
 | Frontend | One fast page, plain HTML/CSS/JavaScript, no build step |
-| Backend | Cloudflare Worker — modular ES modules in `src/` (`worker.js` router/domain, 7,304 lines, plus `auth.js`, `intake.js`, `pdf.js`, `policy.js`, `ratelimit.js`, `crypto.js`, `http.js`, `constants.js`, `util.js`) |
+| Backend | Cloudflare Worker — modular ES modules in `src/` (`worker.js` router/domain, 7,479 lines, plus `auth.js`, `intake.js`, `pdf.js`, `policy.js`, `ratelimit.js`, `crypto.js`, `http.js`, `constants.js`, `util.js`) |
 | Database | Cloudflare D1 (SQLite); tables and seed data create themselves on first use |
 | Money | Integer cents everywhere; totals are always computed by the server |
 | Safety | Blind-quote privacy, atomic single-winner award, append-only audit log, double-entry ledger |
@@ -334,11 +334,11 @@ Owner dashboard ──────┘    sessions · blindness in SQL · ledger 
   (7,304-line router/domain core), removed dead code, stale deploy
   configs and duplicate schema/index definitions, and trimmed docs to
   only what is needed — behaviour preserved, tests green throughout.
-- Version **v1.2.2**. Source of truth is GitHub `main`:
+- Version **v1.2.3**. Source of truth is GitHub `main`:
   `origin` → `https://github.com/vishalgwu/blind-rfq-award-desk.git`.
   Cloudflare deploys from `main`, so the live sites update only
   when a new version is committed and pushed — never by editing
-  the live site directly. Tag releases (`v1.2.2`) to mark versions.
+  the live site directly. Tag releases (`v1.2.3`) to mark versions.
 
 ## Run it yourself
 
@@ -346,7 +346,7 @@ Owner dashboard ──────┘    sessions · blindness in SQL · ledger 
 npm test              # Node suites: backend, login, owner, red-team, catalog,
                       # receipts, quote types, trust, risk, workspace
 npm run test:python   # Python reference-core tests
-npm run test:evals    # file-reading quality checks (52 cases)
+npm run test:evals    # file-reading quality checks (53 cases)
 
 # Deploy buyer/dealer site (Cloudflare account required; docs/DEPLOYMENT.md)
 npx wrangler deploy
@@ -426,7 +426,7 @@ had to be true), **Action** (what was built), and **Result** (proof).
   PII/secret redaction before storage, prompt-injection flags,
   hardcoded server-side PDF reader, confidence scoring, and human
   review below 95%; missing fields are never invented. *Result:*
-  52/52 intake evals pass, including PII and injection cases.
+  53/53 intake evals pass, including PII and injection cases.
 - **Agent identity and immutable log.** *Situation:* AI agents will
   draft and check requests, but must never bind the company.
   *Task:* every agent action attributable and tamper-evident.
@@ -467,7 +467,7 @@ had to be true), **Action** (what was built), and **Result** (proof).
   put it in front of people at zero cost. *Action:* 179 Node tests
   (backend, auth, owner, security red-team, catalog, receipts,
   quote types, trust, risk controls, workspace), 22 Python
-  tests, and 52/52 evals; deployed two Cloudflare Workers sharing
+  tests, and 53/53 evals; deployed two Cloudflare Workers sharing
   one self-bootstrapping D1 database on free tiers; a later
   principal-architect audit's findings (session coherence, host
   separation, CSP/HSTS, KYB login, dead-code cleanup, modularizing the
@@ -483,7 +483,7 @@ Short map for a new engineer (or an AI agent) reading this repo:
 - **Start here:** this README, then `docs/PRODUCT.md` (what/why) and
   `docs/ARCHITECTURE.md` (how). Price sources: `docs/DATA_SOURCES.md`.
   Threats and open risks: `docs/SECURITY.md`.
-- **Backend entry:** `src/worker.js` (7,304 lines) — Cloudflare Worker
+- **Backend entry:** `src/worker.js` (7,479 lines) — Cloudflare Worker
   router/domain core serving the site and JSON API under `/api/*`;
   focused modules beside it: `auth.js` (sessions/passwords),
   `intake.js` + `pdf.js` (messy-file reading), `policy.js`,

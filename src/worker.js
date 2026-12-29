@@ -83,24 +83,29 @@ const COLLAR_UNIT = { node: "usd_per_node", bare: "usd_per_gpu",
 // settled) observations for the same GPU and unit. Range-only rows
 // contribute their midpoint. No cited rows -> no_reference, no block:
 // the collar must never invent a reference price.
-async function citedMedian(db, rfq) {
+async function citedMedian(db, rfq, condition) {
   const unit = COLLAR_UNIT[rfq.asset_type || "node"] || "usd_per_node";
+  const cond = String(condition || laneCondition(rfq)).toLowerCase();
   const rows = (await db.prepare(
-    "SELECT value_cents, value_low_cents, value_high_cents " +
+    "SELECT metric, value_cents, value_low_cents, value_high_cents " +
     "FROM market_observations WHERE kind = 'cited' AND is_sample = 0 " +
-    "AND gpu = ? AND unit = ?").bind(rfq.gpu, unit).all()).results;
-  const values = rows.map((r) => r.value_cents ??
+    "AND gpu = ? AND unit = ? AND condition = ? " +
+    "AND metric IN ('median_ask','reference_value') ORDER BY metric")
+    .bind(rfq.gpu, unit, cond).all()).results;
+  const metricRows = rows.some((r) => r.metric === "median_ask")
+    ? rows.filter((r) => r.metric === "median_ask") : rows;
+  const values = metricRows.map((r) => r.value_cents ??
     (r.value_low_cents !== null && r.value_high_cents !== null
       ? Math.round((r.value_low_cents + r.value_high_cents) / 2)
       : r.value_low_cents ?? r.value_high_cents))
     .filter((v) => Number.isInteger(v) && v > 0);
   return { reference_cents: values.length ? medianCents(values) : null,
     reference_n: values.length, reference_unit: unit,
-    reference_basis: "median of cited public observations (same GPU + unit)" };
+    reference_basis: "median of one cited metric class (median asks preferred, else reference values; same GPU + condition + unit, never rentals)" };
 }
-async function priceCollar(db, env, rfq, landedUnitCents) {
+async function priceCollar(db, env, rfq, landedUnitCents, condition) {
   const cfg = riskConfig(env);
-  const ref = await citedMedian(db, rfq);
+  const ref = await citedMedian(db, rfq, condition);
   const base = { ...ref, landed_unit_cents: landedUnitCents,
     low_multiplier: cfg.collar_low_multiplier,
     high_multiplier: cfg.collar_high_multiplier,
@@ -394,8 +399,8 @@ async function backfillReceipts(db) {
   const rows = (await db.prepare(
     "SELECT t.id AS trade_id, t.unit_cents, t.quantity, t.settled_at, " +
     "t.created_at, r.gpu, r.asset_type, r.grade_minimum, " +
-    "r.condition_minimum, r.is_sample " +
-    "FROM trades t LEFT JOIN rfqs r ON r.id = t.rfq_id " +
+    "r.condition_minimum, r.is_sample, r.catalog_sku, q.condition AS q_condition, q.grade AS q_grade " +
+    "FROM trades t LEFT JOIN rfqs r ON r.id = t.rfq_id LEFT JOIN quotes q ON q.id=t.quote_id " +
     "WHERE t.status = 'settled' AND NOT EXISTS (SELECT 1 FROM receipts " +
     "WHERE receipts.trade_id = t.id AND receipt_kind = 'settlement')")
     .all()).results;
@@ -407,8 +412,8 @@ async function backfillReceipts(db) {
       condition_minimum: t.condition_minimum };
     const receipt = await buildReceipt({
       tradeId: t.trade_id, gpu: t.gpu || "H100",
-      assetType: t.asset_type || "node", condition: laneCondition(rfq),
-      configuration: laneConfiguration(rfq), unitCents: t.unit_cents,
+      assetType: t.asset_type || "node", condition: conditionOf({condition:t.q_condition,grade:t.q_grade},"condition","grade") || laneCondition(rfq),
+      configuration: t.catalog_sku || laneConfiguration(rfq), unitCents: t.unit_cents,
       quantity: t.quantity, isSample: t.is_sample ? 1 : 0,
       settledAt, issuedAt: settledAt });
     stmts.push(receiptInsertStmt(db, receipt, true));
@@ -588,7 +593,7 @@ const ITEM7_TABLES_SQL = [
 // Core-schema migration version. Bump whenever ensureCoreSchema gains
 // a step; the marker row in system_secrets lets steady-state cold
 // starts skip the whole migration after one probe query.
-const CORE_SCHEMA_VERSION = "2026-12-28-batch-v5";
+const CORE_SCHEMA_VERSION = "2026-12-29-batch-v6";
 async function ensureCoreSchema(db) {
   // Never throw: a migration failure must degrade, not 503 the API.
   _ensureErrors = [];
@@ -985,7 +990,44 @@ async function ensureCoreSchemaInner(db) {
     "WHERE is_sample = 1 AND status = 'open' AND " +
     "(quote_deadline_at IS NULL OR quote_deadline_at <= " +
     "strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+    "UPDATE notifications SET status='sent', " +
+    "sent_at=COALESCE(sent_at,created_at) WHERE channel='in_app' " +
+    "AND status='pending'",
   ]));
+  await group("collar-backfill", async () => {
+    const [rowsRes, obsRes] = await db.batch([
+      db.prepare("SELECT q.id,q.unit_cents,q.shipping_cents,q.condition,q.grade," +
+        "r.gpu,r.quantity,r.asset_type,r.condition_minimum,r.grade_minimum " +
+        "FROM quotes q JOIN rfqs r ON r.id=q.rfq_id " +
+        "WHERE q.collar_status IS NULL LIMIT 500"),
+      db.prepare("SELECT gpu,condition,unit,metric,value_cents,value_low_cents," +
+        "value_high_cents FROM market_observations WHERE kind='cited' " +
+        "AND is_sample=0 AND metric IN ('median_ask','reference_value')")]);
+    const rows = rowsRes.results, obs = obsRes.results;
+    if (!rows.length) return;
+    const refs = new Map();
+    for (const q of rows) {
+      const cond = String(conditionOf(q,"condition","grade")).toLowerCase();
+      const unit = COLLAR_UNIT[q.asset_type||"node"]||"usd_per_node";
+      const key=[q.gpu,unit,cond].join("|");
+      if (!refs.has(key)) {
+        let lane=obs.filter(o=>o.gpu===q.gpu&&o.unit===unit&&o.condition===cond);
+        if (lane.some(o=>o.metric==="median_ask")) lane=lane.filter(o=>o.metric==="median_ask");
+        const vals=lane.map(o=>o.value_cents ?? (o.value_low_cents!==null&&o.value_high_cents!==null?Math.round((o.value_low_cents+o.value_high_cents)/2):o.value_low_cents??o.value_high_cents)).filter(v=>Number.isInteger(v)&&v>0);
+        refs.set(key, vals.length?medianCents(vals):null);
+      }
+    }
+    const cfg=riskConfig({}); const stmts=[];
+    for (const q of rows) {
+      const landed=Math.round((q.unit_cents*q.quantity+q.shipping_cents)/q.quantity);
+      const cond=String(conditionOf(q,"condition","grade")).toLowerCase();
+      const ref=refs.get([q.gpu,COLLAR_UNIT[q.asset_type||"node"]||"usd_per_node",cond].join("|"));
+      const status=ref===null?"no_reference":landed>ref*cfg.collar_high_multiplier?"above":landed<ref*cfg.collar_low_multiplier?"below":"within";
+      stmts.push(db.prepare("UPDATE quotes SET collar_status=?,collar_reference_cents=?,collar_ratio=? WHERE id=?")
+        .bind(status,ref,ref?Math.round(10000*landed/ref)/10000:null,q.id));
+    }
+    await db.batch(stmts);
+  });
   await group("receipts-backfill", () => backfillReceipts(db));
   await finish();
 }
@@ -1237,8 +1279,11 @@ function auditRowVisible(row, auth, trade, creatorId) {
   if (row.event.startsWith("award_approval_")) {
     return creatorId === auth.actor || row.actor_id === auth.actor;
   }
-  return creatorId === auth.actor || row.actor_id === auth.actor ||
-    !QUOTE_LIFECYCLE_EVENTS.has(row.event);
+  if (creatorId === auth.actor || row.actor_id === auth.actor) return true;
+  if (trade && (auth.actor === trade.buyer_id || auth.actor === trade.dealer_id)) return true;
+  // Allowlist for non-creators: existence of award/approval/reset and
+  // rival lifecycle events is itself blind information.
+  return ["rfq_created", "rfq_deadline_extended"].includes(row.event);
 }
 // intake_confirmed belongs here: confirming a quote via intake is a
 // quote submission, so rival bidders must not learn it happened.
@@ -1359,7 +1404,7 @@ function computeMyResult(rfq, quoteRows, actor, tradeRow) {
     status: own.status,
     compliant: ownView.compliant,
     reasons: ownView.reasons,
-    basis: "landed_cost",
+    basis: (rfq.side || "buy") === "sell" ? "highest_landed_bid" : "landed_cost",
     awarded_at: tradeRow.created_at,
   };
   const exclusion = own.status === "withdrawn" ? "withdrawn"
@@ -1371,8 +1416,10 @@ function computeMyResult(rfq, quoteRows, actor, tradeRow) {
     return { ...base, rank: null, tied: false,
       ranked: false, exclusion,
       label: "unranked (" + exclusion.replace(/_/g, "-") + ")" };
-  const rank = 1 + rankedViews.filter((v) =>
-    v.landed_total_cents < ownView.landed_total_cents).length;
+  const sell = (rfq.side || "buy") === "sell";
+  const rank = 1 + rankedViews.filter((v) => sell
+    ? v.landed_total_cents > ownView.landed_total_cents
+    : v.landed_total_cents < ownView.landed_total_cents).length;
   const tied = rankedViews.some((v) =>
     v.id !== anonQuoteId(rfq.id, own.id) &&
     v.landed_total_cents === ownView.landed_total_cents);
@@ -1418,8 +1465,7 @@ async function canSeeRfq(db, rfq, auth) {
 function rfqView(rfq, auth) {
   const view = {
     id: rfq.id, side: rfq.side || "buy",
-    creator_id: rfq.buyer_id, creator_name: rfq.buyer_name,
-    buyer_id: rfq.buyer_id, buyer_name: rfq.buyer_name,
+    is_creator: !!(auth.actor && auth.actor === rfq.buyer_id),
     gpu: rfq.gpu, quantity: rfq.quantity,
     grade_minimum: conditionOf(rfq, "condition_minimum", "grade_minimum"),
     condition_minimum: conditionOf(rfq, "condition_minimum",
@@ -1447,8 +1493,11 @@ function rfqView(rfq, auth) {
       ? Math.floor((Date.parse(rfq.quote_deadline_at) - Date.now()) / 1000)
       : null,
   };
-  if (auth.actor && auth.actor === rfq.buyer_id)
+  if (auth.actor && auth.actor === rfq.buyer_id) {
+    view.creator_id = rfq.buyer_id; view.creator_name = rfq.buyer_name;
+    view.buyer_id = rfq.buyer_id; view.buyer_name = rfq.buyer_name;
     view.invited_dealers = invitedList(rfq);
+  }
   else if (isInvited(rfq, auth.actor)) view.invited = true;
   // City/street: the RFQ creator only. Everyone else gets country +
   // region/state, always.
@@ -1504,7 +1553,8 @@ const IDENTITY_DETAIL_KEYS = new Set(["dealer_id", "dealer_name",
   "winner_id", "winner_name", "payee_id", "payee_name", "bidder_id",
   "bidder_name", "actor_id", "actor_name", "participant_id",
   "participant_name", "approver_id", "decided_by", "uploaded_by",
-  "signer_id", "inspector_id"]);
+  "signer_id", "inspector_id", "creator_id", "creator_name",
+  "buyer_id", "buyer_name", "requested_by"]);
 // Recursively drop identity fields whose value is not in keepIds.
 // Defence in depth for stored detail_json (audit/notifications):
 // producers do not write bidder identity there, but a legacy or
@@ -1533,7 +1583,8 @@ function auditView(row, auth, trade, ctx = {}) {
   const creatorId = ctx.creatorId || null;
   // Identity in detail survives only for self / creator (already
   // named in rfqView) and, post-award, the winner shown to a party.
-  const keep = new Set([auth.actor, creatorId, "system"].filter(Boolean));
+  const keep = new Set([auth.actor, "system"].filter(Boolean));
+  if (auth.actor && auth.actor === creatorId) keep.add(creatorId);
   if (party) {
     for (const id of [winnerId, trade.buyer_id, trade.dealer_id])
       if (id) keep.add(id);
@@ -1601,9 +1652,10 @@ function auditView(row, auth, trade, ctx = {}) {
         row.actor_id)
     : (ctx.quoteLabels && ctx.quoteLabels[row.entity_id]) ||
       (QUOTE_LIFECYCLE_EVENTS.has(row.event) ? "Bidder"
+        : row.actor_id === creatorId ? "Creator (identity hidden)"
         : "Counterparty");
   return {
-    id: row.id, rfq_id: row.rfq_id, entity_type: row.entity_type,
+    rfq_id: row.rfq_id, entity_type: row.entity_type,
     // A quote entity_id is the real (dealer-encoding) id only for
     // its author or the winning quote shown to a trade party.
     entity_id: row.entity_type === "quote" &&
@@ -1735,8 +1787,9 @@ async function rfqDetails(db, rfqs, auth) {
         });
       })
       .sort((a, b) => sortRank(a) - sortRank(b) ||
-        a.landed_total_cents - b.landed_total_cents ||
-        a.landed_unit_cents - b.landed_unit_cents);
+        ((rfq.side || "buy") === "sell"
+          ? b.landed_total_cents - a.landed_total_cents
+          : a.landed_total_cents - b.landed_total_cents));
     const trade = tradeRow && isParty ? tradeView(tradeRow) : null;
     const rfqOut = rfqView(rfq, auth);
     if (Array.isArray(rfqOut.invited_dealers))
@@ -1991,9 +2044,9 @@ function auditStmt(db, rfqId, entityType, entityId, actorId, event, detail, when
 function notifyStmt(db, recipientId, eventType, rfqId, detail, when) {
   return db.prepare(
     "INSERT INTO notifications (recipient_id, event_type, rfq_id, " +
-    "detail_json, created_at, channel, status) " +
-    "VALUES (?,?,?,?,?,'in_app','pending')")
-    .bind(recipientId, eventType, rfqId, JSON.stringify(detail || {}), when);
+    "detail_json, created_at, channel, status, sent_at) " +
+    "VALUES (?,?,?,?,?,'in_app','sent',?)")
+    .bind(recipientId, eventType, rfqId, JSON.stringify(detail || {}), when, when);
 }
 async function handleNotifications(db, auth, url) {
   if (auth.role === "market" || !auth.actor)
@@ -2016,7 +2069,7 @@ async function handleNotifications(db, auth, url) {
     // Quote ids likewise: a price alert to the creator carries only
     // the opaque alias (legacy rows with a real id are aliased here).
     detail = scrubQuoteIdsDetail(detail, r.rfq_id);
-    return { id: r.id, event_type: r.event_type, rfq_id: r.rfq_id,
+    return { event_type: r.event_type, rfq_id: r.rfq_id,
       detail, created_at: r.created_at, read_at: r.read_at,
       channel: r.channel || "in_app", status: r.status || "pending",
       attempts: r.attempts || 0,
@@ -2904,7 +2957,8 @@ async function handleHealth(db, auth) {
 
 function participantView(p) {
   return { id: p.id, name: p.name, role: p.role,
-    verified: p.kyb_status === "verified", joined: p.joined_at || null };
+    verified: p.kyb_status === "verified", kyb_status: p.kyb_status,
+    joined: p.joined_at || null };
 }
 async function handleParticipants(db) {
   const rows = (await db.prepare(
@@ -3516,14 +3570,22 @@ async function handleConvertQuote(db, auth, rfqId, quoteId, idemKey,
     return fail(409, "quote deadline " + rfq.quote_deadline_at +
       " has passed; firm quotes are closed", "quote_deadline_passed",
       { quote_deadline_at: rfq.quote_deadline_at });
+  const landedUnit = Math.round((quote.unit_cents * rfq.quantity +
+    quote.shipping_cents) / rfq.quantity);
+  const collar = await priceCollar(db, {}, rfq, landedUnit,
+    conditionOf(quote, "condition", "grade"));
+  let ack = false; try { ack = JSON.parse(bodyText || "{}").price_collar_ack === true; } catch {}
+  if (collar.flagged && !ack) return collarFail(collar, "converted firm quote");
   const when = nowIso();
   const version = (quote.version || 1) + 1;
   const updated = await db.prepare(
-    "UPDATE quotes SET quote_type = 'firm', version = ? " +
+    "UPDATE quotes SET quote_type = 'firm', version = ?, " +
+    "collar_status = ?, collar_reference_cents = ?, collar_ratio = ?, " +
+    "collar_confirmed = ? " +
     "WHERE id = ? AND dealer_id = ? AND status = 'submitted' " +
     "AND quote_type = 'indicative' " +
     "AND EXISTS (SELECT 1 FROM rfqs WHERE id = ? AND status = 'open')")
-    .bind(version, quoteId, auth.actor, rfqId).run();
+    .bind(version, collar.status, collar.reference_cents, collar.ratio, ack ? 1 : 0, quoteId, auth.actor, rfqId).run();
   if (!updated.meta || updated.meta.changes !== 1)
     return fail(409, "quote state changed concurrently; reload and " +
       "retry", "state_conflict");
@@ -3841,9 +3903,13 @@ async function handleTransition(db, auth, tradeId, body) {
     return fail(403,
       "only the payer can confirm " + to +
       "; the payee cannot release its own escrow", "forbidden");
-  if (to === "shipped" && !payee && !payer)
-    return fail(403, "only the payee (or payer as operations) can mark shipped",
-      "forbidden");
+  if (to === "shipped" && !payee)
+    return fail(403, "only the payee/seller can mark shipped", "forbidden");
+  if (to === "shipped" && !(body && body.logistics &&
+      body.logistics.carrier && body.logistics.tracking_number) &&
+      !(trade.carrier && trade.tracking_number))
+    return fail(422, "shipped requires carrier + tracking_number evidence",
+      "logistics_evidence_required");
   // Inspection evidence gate: inspection_passed requires a recorded
   // pass inspection (serial manifest + checklist) — inline in this
   // request (body.inspection) or posted earlier to
@@ -3857,9 +3923,10 @@ async function handleTransition(db, auth, tradeId, body) {
           "inspection_not_passed");
     } else {
       const latest = await db.prepare(
-        "SELECT result FROM trade_inspections WHERE trade_id = ? " +
+        "SELECT result, inspector_id FROM trade_inspections WHERE trade_id = ? " +
         "ORDER BY created_at DESC, id DESC LIMIT 1").bind(tradeId).first();
-      if (!latest || latest.result !== "pass")
+      if (!latest || latest.result !== "pass" ||
+          latest.inspector_id !== trade.buyer_id)
         return fail(422, "inspection_passed requires inspection evidence " +
           "(serials + checklist) via POST /api/trades/:id/inspection",
           "inspection_evidence_required");
@@ -3934,14 +4001,17 @@ async function handleTransition(db, auth, tradeId, body) {
     // key (that collision 500'd settlement after the status flip and
     // broke escrow reconciliation at simulation scale).
     const rfq = await getRfq(db, trade.rfq_id);
+    const winQ = await db.prepare("SELECT condition, grade FROM quotes WHERE id=?")
+      .bind(trade.quote_id).first();
+    const receiptCondition = winQ ? conditionOf(winQ,"condition","grade") : laneCondition(rfq);
     const isSample = rfq && rfq.is_sample ? 1 : 0;
     // Immutable settlement receipt, same batch as ledger/audit: one
     // per trade (partial unique index), hash over canonical payload.
     issuedReceipt = await buildReceipt({
       tradeId, gpu: rfq ? rfq.gpu : "H100",
       assetType: rfq && rfq.asset_type ? rfq.asset_type : "node",
-      condition: laneCondition(rfq),
-      configuration: laneConfiguration(rfq),
+      condition: receiptCondition,
+      configuration: (rfq && rfq.catalog_sku) || laneConfiguration(rfq),
       unitCents: trade.unit_cents, quantity: trade.quantity, totalCents: trade.total_cents,
       isSample, settledAt: when, issuedAt: when });
     stmts.push(receiptInsertStmt(db, issuedReceipt));
@@ -3957,8 +4027,8 @@ async function handleTransition(db, auth, tradeId, body) {
       "?, ?, ?, ?, ?, ?)")
       .bind(obsSource,
         rfq ? rfq.gpu : "H100",
-        laneConfiguration(rfq),
-        laneCondition(rfq),
+        (rfq && rfq.catalog_sku) || laneConfiguration(rfq),
+        receiptCondition,
         trade.unit_cents,
         receiptUnit(rfq && rfq.asset_type ? rfq.asset_type : "node"),
         when.slice(0, 10), when.slice(0, 10),
@@ -4834,7 +4904,8 @@ async function handleActivity(db, auth, url) {
     "LEFT JOIN trades t ON t.rfq_id = a.rfq_id " +
     "LEFT JOIN quotes wq ON wq.id = t.quote_id " +
     "LEFT JOIN participants wp ON wp.id = wq.dealer_id " +
-    "WHERE (r.buyer_id = ? OR a.actor_id = ? OR EXISTS " +
+    "WHERE (r.buyer_id = ? OR a.actor_id = ? OR " +
+    "EXISTS (SELECT 1 FROM json_each(r.invited_dealers) je WHERE je.value = ?) OR EXISTS " +
     "  (SELECT 1 FROM quotes q WHERE q.rfq_id = a.rfq_id " +
     "   AND q.dealer_id = ?)) " +
     "AND NOT (r.buyer_id != ? AND a.actor_id != ? " +
@@ -4843,7 +4914,7 @@ async function handleActivity(db, auth, url) {
     "'award_approval_requested','award_approval_approved'," +
     "'award_approval_rejected','award_approval_consumed')) " +
     "ORDER BY a.id DESC LIMIT ?")
-    .bind(auth.actor, auth.actor, auth.actor, auth.actor, auth.actor, limit)
+    .bind(auth.actor, auth.actor, auth.actor, auth.actor, auth.actor, auth.actor, limit)
     .all()).results;
   // Quote labels for RFQs the caller created (their quote_submitted
   // actors are anonymised to "Quote N"); one extra hardcoded query.
@@ -5455,8 +5526,8 @@ async function handleIntakeConfirm(db, env, auth, id, body) {
       "human_review_required", { threshold });
   }
   if (auth.agent) {
-    const flags = extraction.guardrails?.injection_flags ||
-      extraction.injection_flags || [];
+    const guard = parseJsonSafe(row.guardrails_json, {});
+    const flags = guard.injection_flags || [];
     if (flags.length)
       return fail(403, "injection flags present; a human must review",
         "human_review_required");
@@ -5472,6 +5543,11 @@ async function handleIntakeConfirm(db, env, auth, id, body) {
       return fail(403, "agents cannot override extracted fields or kind; " +
         "a human must confirm corrections", "agent_cannot_override");
   }
+  const guardAll = parseJsonSafe(row.guardrails_json, {});
+  if (guardAll.owner_approved !== true &&
+      (guardAll.injection_flags || []).length)
+    return fail(403, "owner approval required for flagged intake",
+      "owner_approval_required");
   const fields = { ...(extraction.fields || {}),
     ...((body && body.fields) || {}) };
   if (auth.agent) delete fields.price_collar_ack;
@@ -6205,7 +6281,14 @@ async function handleOwnerOverview(db, env) {
       " AS watchlists_active, " +
       "(SELECT COUNT(*) FROM fleet_assets) AS fleet_assets, " +
       "(SELECT COUNT(*) FROM webhook_deliveries " +
-      " WHERE status = 'pending') AS webhook_deliveries_pending").bind(nowIso()),
+      " WHERE status = 'pending') AS webhook_deliveries_pending, " +
+      "(SELECT COUNT(*) FROM intake_submissions WHERE status='needs_review') AS intake_needs_review, " +
+      "(SELECT COUNT(*) FROM quotes WHERE collar_status IN ('above','below')) AS collar_flagged, " +
+      "(SELECT COUNT(*) FROM quotes WHERE collar_status IS NULL) AS collar_not_checked, " +
+      "(SELECT COUNT(*) FROM quotes WHERE collar_status='no_reference') AS collar_no_reference, " +
+      "(SELECT COUNT(*) FROM trades WHERE status IN ('disputed','inspection_failed')) AS trades_attention, " +
+      "(SELECT COUNT(*) FROM notifications WHERE status='failed') AS notifications_failed, " +
+      "(SELECT COUNT(*) FROM award_approvals WHERE status='pending' AND expires_at > ?) AS approvals_pending_live").bind(nowIso(), nowIso()),
     db.prepare("SELECT side, status, COUNT(*) AS n FROM rfqs " +
       "GROUP BY side, status ORDER BY side, status"),
     db.prepare("SELECT status, COUNT(*) AS n FROM quotes " +
@@ -6242,7 +6325,7 @@ async function handleOwnerOverview(db, env) {
     risk: { ...(await riskControls(db)), config: riskConfig(env),
       pending_approvals: (await db.prepare(
         "SELECT COUNT(*) AS n FROM award_approvals " +
-        "WHERE status = 'pending'").first()).n },
+        "WHERE status = 'pending' AND expires_at > ?").bind(nowIso()).first()).n },
     recent_activity: recent.results.map((r) => ({
       id: r.id, rfq_id: r.rfq_id, entity_type: r.entity_type,
       entity_id: r.entity_id, actor_id: r.actor_id,
@@ -6284,7 +6367,7 @@ async function handleOwnerQuotes(db, url) {
     "r.condition_minimum AS _condition_minimum, " +
     "r.max_lead_days AS _max_lead_days, " +
     "r.warranty_min_months AS _warranty_min_months, " +
-    "r.side AS _side, r.buyer_id AS _creator_id FROM quotes q " +
+    "r.side AS _side, r.buyer_id AS _creator_id, r.asset_type AS _asset_type FROM quotes q " +
     "JOIN participants p ON p.id = q.dealer_id " +
     "JOIN rfqs r ON r.id = q.rfq_id " +
     "ORDER BY q.created_at DESC, q.id DESC LIMIT ?")
@@ -6298,6 +6381,7 @@ async function handleOwnerQuotes(db, url) {
       warranty_min_months: q._warranty_min_months }, q,
       { revealIdentity: true }),
     gpu: q._gpu, side: q._side, creator_id: q._creator_id,
+    quantity: q._quantity, asset_type: q._asset_type,
   })) });
 }
 async function handleOwnerTrades(db, url) {
@@ -6368,14 +6452,21 @@ async function handleOwnerLedger(db, url) {
 }
 async function handleOwnerAudit(db, url) {
   const limit = ownerLimit(url, 100);
+  const before = Number(url.searchParams.get("before") || 0) || null;
   if (limit === null)
     return fail(422, "limit must be an integer 1-500", "invalid_limit");
   const rows = (await db.prepare(
     "SELECT a.id, a.rfq_id, a.entity_type, a.entity_id, a.actor_id, " +
     "p.name AS actor_name, a.event, a.detail_json, a.created_at " +
     "FROM audit_events a LEFT JOIN participants p ON p.id = a.actor_id " +
-    "ORDER BY a.id DESC LIMIT ?").bind(limit).all()).results;
-  return json({ audit: rows.map((r) => ({
+    (before ? "WHERE a.id < ? " : "") +
+    "ORDER BY a.id DESC LIMIT ?")
+    .bind(...(before ? [before, limit] : [limit])).all()).results;
+  const total = (await db.prepare(
+    "SELECT COUNT(*) AS n FROM audit_events").first()).n;
+  return json({ total, has_more: rows.length === limit,
+    next_before: rows.length ? rows[rows.length-1].id : null,
+    audit: rows.map((r) => ({
     id: r.id, rfq_id: r.rfq_id, entity_type: r.entity_type,
     entity_id: r.entity_id, actor_id: r.actor_id,
     actor_name: r.actor_name || (r.actor_id === "system"
@@ -6424,6 +6515,26 @@ async function handleOwnerIntake(db, url) {
   return json({ intake: rows.map((r) => ({
     ...intakeView(r), actor_id: r.actor_id,
     actor_name: r.actor_name, actor_role: r.actor_role })) });
+}
+async function handleOwnerIntakeDecision(db, auth, id, decision) {
+  const row = await db.prepare(
+    "SELECT * FROM intake_submissions WHERE id=?").bind(id).first();
+  if (!row) return fail(404, "intake not found", "not_found");
+  if (["confirmed","confirming"].includes(row.status))
+    return fail(409, "intake already confirmed", "already_confirmed");
+  const guard = parseJsonSafe(row.guardrails_json, {});
+  guard.owner_approved = decision === "approve";
+  guard.owner_decided_by = auth.actor; guard.owner_decided_at = nowIso();
+  const status = decision === "approve" ? "draft" : "rejected";
+  await db.batch([
+    db.prepare("UPDATE intake_submissions SET status=?, guardrails_json=? WHERE id=?")
+      .bind(status, JSON.stringify(guard), id),
+    auditStmt(db, id, "intake", id, auth.actor,
+      decision === "approve" ? "intake_owner_approved" : "intake_owner_rejected",
+      { submitter: row.actor_id }, guard.owner_decided_at)]);
+  const fresh = await db.prepare(
+    "SELECT * FROM intake_submissions WHERE id=?").bind(id).first();
+  return json({ intake: intakeView(fresh) });
 }
 async function handleOwnerHealth(db, env) {
   const counts = await db.prepare(
@@ -6758,6 +6869,9 @@ async function handleOwnerApi(request, env, url, db, path, method, body) {
       new URL(url.origin + "/api/policies?include_history=1"));
   if (path === "/api/owner/intake" && method === "GET")
     return await handleOwnerIntake(db, url);
+  const im = path.match(/^\/api\/owner\/intake\/([^/]+)\/(approve|reject)$/);
+  if (im && method === "POST")
+    return await handleOwnerIntakeDecision(db, auth, safeDecode(im[1]), im[2]);
   if (path === "/api/owner/workspace" && method === "GET")
     return await handleOwnerWorkspace(db, url);
   if (path === "/api/owner/health" && method === "GET")
@@ -6994,6 +7108,10 @@ async function handleApi(request, env, url) {
     if (auth.role === "owner")
       return fail(403, "owner account uses the owner dashboard " +
         "(/api/owner/*) and cannot trade", "owner_dashboard_only");
+    const expectedActor = request.headers.get("x-expected-actor");
+    if (expectedActor && expectedActor !== (auth.actor || "market"))
+      return fail(409, "account changed in another tab; reload",
+        "identity_changed");
     if (auth.api_key) {
       const scopes = auth.api_key.scopes;
       const canRead = scopes.includes("read") || scopes.includes("write");
@@ -7195,6 +7313,12 @@ async function handleApi(request, env, url) {
       return await handleDealerInbox(db, auth, url);
     if (path === "/api/activity" && method === "GET")
       return await handleActivity(db, auth, url);
+    if (path === "/api/notifications/read" && method === "POST") {
+      if (!auth.actor) return fail(403, "login required", "forbidden");
+      await db.prepare("UPDATE notifications SET read_at=? WHERE recipient_id=? AND read_at IS NULL")
+        .bind(nowIso(), auth.actor).run();
+      return json({ ok: true });
+    }
     if (path === "/api/notifications" && method === "GET")
       return await handleNotifications(db, auth, url);
     if (path === "/api/intake/pdf" && method === "POST")

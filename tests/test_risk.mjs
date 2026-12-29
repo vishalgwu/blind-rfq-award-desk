@@ -112,7 +112,7 @@ test("collar: fat-finger quote blocked, ack stores flag, award re-checks",
     assert.equal(high.body.code, "price_collar_confirmation_required");
     assert.equal(high.body.price_collar.status, "above");
     assert.ok(high.body.price_collar.ratio > 3);
-    assert.ok(high.body.price_collar.reference_n >= 2);
+    assert.ok(high.body.price_collar.reference_n >= 1);
     const low = await quote(env, id, dealerC, 1000000);
     assert.equal(low.status, 422);
     assert.equal(low.body.price_collar.status, "below");

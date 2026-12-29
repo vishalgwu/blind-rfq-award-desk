@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.2">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.3">
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
@@ -696,7 +696,7 @@
 <body>
 <div class="shell">
 <aside class="side">
-  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.2" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
+  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.3" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
     <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>
@@ -1148,6 +1148,7 @@ function apiFetch(path, opts){
   var headers = {};
   if (opts.body !== undefined) headers["content-type"] = "application/json";
   if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
+  if (!opts.authFlow && session.actor) headers["x-expected-actor"] = session.actor;
   var fetchOpts = {
     method: opts.method || "GET",
     credentials: "same-origin",
@@ -1433,8 +1434,7 @@ function markOf(market){
   return {
     mark_cents: pub ? pub.mark_cents : null,
     lane: pub ? pub.lane + (pub.sample ? " · Sample" : "") : null,
-    n: pick(m, ["n","count","observations"], 0) +
-      (sm ? pick(sm, ["n"], 0) : 0),
+    n: pub ? pub.n : 0,
     confidence: pub ? pub.confidence : pick(m, ["confidence"], "no data"),
     lanes: lanes, sampleLanes: sampleLanes,
     suppressed: !!(m.suppressed || (sm && sm.suppressed))
@@ -1564,7 +1564,7 @@ function setView(html){
     }, 250);
     return;
   }
-  viewEl.innerHTML = html; window.scrollTo(0, 0);
+  viewEl.innerHTML = html; var mainEl=document.querySelector(".main"); if(mainEl) mainEl.scrollTop=0; window.scrollTo(0,0);
 }
 
 /* ---------- Dashboard ---------- */
@@ -1587,9 +1587,9 @@ function dashboardView(){
     tapeEvents.sort(function(x,y){ return String(auditWhen(y.a)).localeCompare(String(auditWhen(x.a))); });
     var rfqs = unwrapRfqs(boot.rfqs);
     var ownRfqs = rfqs.filter(function(r){
-      return (r.creator_id || r.buyer_id) === session.actor; });
+      return !!r.is_creator; });
     var invitedRfqs = rfqs.filter(function(r){
-      return (r.creator_id || r.buyer_id) !== session.actor; });
+      return !r.is_creator; });
     var openOwn = ownRfqs.filter(function(r){ return r.status === "open"; });
     var openInvited = invitedRfqs.filter(function(r){
       return r.status === "open"; });
@@ -1599,7 +1599,7 @@ function dashboardView(){
     var allQuotes = [], ownRfqQuotes = [];
     details.forEach(function(d){
       var isOwnRfq = d.rfq &&
-        (d.rfq.creator_id || d.rfq.buyer_id) === session.actor;
+        !!d.rfq.is_creator;
       (d.quotes || []).forEach(function(q){
         allQuotes.push(q); if (isOwnRfq) ownRfqQuotes.push(q); }); });
     var myQuotes = allQuotes.filter(function(q){
@@ -1613,7 +1613,7 @@ function dashboardView(){
     var recentInvitedOpen = openInvited.slice(0, 5);
     var recentClosedInvited = invitedRfqs.filter(function(r){
       return r.status !== "open"; }).slice(0, 5);
-    var firstOpen = inbox[0];
+    var firstOpen = openOwn[0];
     var rolePanel = session.role === "buyer"
       ? '<div class="card role-panel"><h3 style="margin-top:0">' + esc(actorLabel()) + ' home — quotes waiting for you</h3>' +
         '<p class="lead">' + openOwn.length + ' open request(s) created by you · ' +
@@ -1670,7 +1670,7 @@ function dashboardView(){
       (session.role === "market" ? "" : '<div class="how" aria-label="How it works">' +
         howCard(1, "Buyer posts one RFQ", "Configuration, quantity, condition, warranty, lead time and delivery terms — structured, not a forwarded spreadsheet.") +
         howCard(2, "Dealers quote blind", "Firm quotes only. No dealer sees a rival\u2019s price or the buyer\u2019s street address; after award, losers learn only their own rank.") +
-        howCard(3, "Award exactly one", "Quotes ranked by landed cost, non-compliant flagged. Acceptance is binding and atomic — a second award is blocked.") +
+        howCard(3, "Award exactly one", "Quotes ranked by landed cost (Sell: highest bid best), non-compliant flagged. Acceptance is binding and atomic — a second award is blocked.") +
         howCard(4, "Settle, then mark", "Payment, shipping, delivery, inspection, settlement. Only settled trades enter the price mark.") +
       '</div>') +
       (session.role !== "buyer" ? "" : '<div class="card"><h3 style="margin-top:0">60-second walkthrough</h3>' +
@@ -1853,9 +1853,7 @@ function rfqListView(){
     var rfqs = unwrapRfqs(Array.isArray(data) ? data : data.rfqs);
     setView(
       '<div class="spread"><h1 style="margin-bottom:0">Requests</h1>' +
-      (session.role === "buyer"
-        ? '<a class="btn" href="#/rfqs/new">New request</a>'
-        : '<span class="muted">Logged in as ' + esc(actorLabel()) + ' — log in as a buyer to create an RFQ.</span>') +
+      (session.user ? '<a class="btn" href="#/rfqs/new">New request</a>' : '<span class="muted">Log in to create a request.</span>') +
       '</div>' +
       '<p class="lead">Every RFQ below is stored in the backend database. ' +
       (session.role === "dealer"
@@ -1873,7 +1871,7 @@ function rfqListView(){
         '<option value="cancelled">Cancelled</option></select></div>' +
         '<div><label for="rfqSideF">Side</label><select id="rfqSideF">' +
         '<option value="">Buy + Sell</option><option value="buy">Buy</option>' +
-        '<option value="sell">Sell</option></select></div>' +
+        '<option value="sell"' + (session.role==="dealer"?" selected":"") + '>Sell</option></select></div>' +
       '</div><div id="rfqListBody"></div></div>'
     );
     function applyFilters(){
@@ -1881,16 +1879,17 @@ function rfqListView(){
       var st = document.getElementById("rfqStatusF").value;
       var sd = document.getElementById("rfqSideF").value;
       var rows = rfqs.filter(function(r){
-        if (st && r.status !== st) return false;
+        var expired = r.status==="open" && r.quote_deadline_at && Date.parse(r.quote_deadline_at)<=Date.now();
+        if (st==="expired" ? !expired : st && r.status !== st) return false;
         if (sd && String(r.side || "buy").toLowerCase() !== sd) return false;
         if (q && JSON.stringify(r).toLowerCase().indexOf(q) === -1) return false;
         return true;
       });
-      document.getElementById("rfqListBody").innerHTML = rows.length ? rfqTable(rows)
+      document.getElementById("rfqListBody").innerHTML = '<p class="muted">Showing '+rows.length+' of '+rfqs.length+' visible request(s).</p>' + (rows.length ? rfqTable(rows)
         : emptyHtml(rfqs.length ? "No RFQs match the current search and filters."
           : session.role === "market"
             ? "Individual RFQs are private to participants. Public prices are in the Market view."
-            : "No RFQs yet." + (session.role === "buyer" ? " Create the first one." : ""));
+            : "No RFQs yet." + (session.user ? " Create the first one." : "")));
     }
     ["rfqSearch","rfqStatusF","rfqSideF"].forEach(function(id){
       document.getElementById(id).addEventListener("input", applyFilters);
@@ -1902,11 +1901,8 @@ function rfqListView(){
 
 /* ---------- Create RFQ ---------- */
 function createRfqView(){
-  if (session.role !== "buyer"){
-    setView('<div class="card"><h3 style="margin-top:0">Buyer only</h3>' +
-      '<p class="muted">You are acting as ' + esc(actorLabel()) +
-      '. Switch to Buyer in the top bar to create an RFQ.</p>' +
-      '<a class="btn secondary" href="#/rfqs">Back to RFQs</a></div>');
+  if (!session.user){
+    setView('<div class="card"><h3 style="margin-top:0">Log in first</h3><p class="muted">Use Log in as Buyer or Log in as Dealer in the top-right corner.</p><a class="btn secondary" href="#/rfqs">Back to RFQs</a></div>');
     return Promise.resolve();
   }
   var gpuOpts = GPUS.map(function(g){
@@ -1919,7 +1915,7 @@ function createRfqView(){
     'see the delivery state only; city and street stay private until award.</p>' +
     '<form id="rfqForm" class="card" novalidate>' +
     '<div class="formgrid">' +
-      field("Side", '<select id="f-side"><option value="buy" selected>Buy — I want to purchase</option>' +
+      field("Side", '<select id="f-side"><option value="buy"' + (session.role==="dealer"?"":" selected") + '>Buy — I want to purchase</option>' +
         '<option value="sell">Sell — I want to sell / liquidate</option></select>') +
       field("GPU", '<select id="f-gpu">' + gpuOpts + '</select>') +
       field("Quantity (nodes)", '<input id="f-qty" type="number" min="1" max="1000" step="1" value="4">', "qty") +
@@ -1934,19 +1930,11 @@ function createRfqView(){
       field("Delivery state (required)", '<input id="f-state" type="text" placeholder="e.g. TX" maxlength="2" style="text-transform:uppercase">', "state") +
       field("Delivery street (required, private)", '<input id="f-street" type="text" placeholder="e.g. 1 Example Way — type your street" autocomplete="street-address">', "street") +
     '</div>' +
-    '<fieldset class="invite-picker"><legend>Invite dealers</legend>' +
-    '<p class="muted" style="margin:4px 0 8px">Only invited dealers get this ' +
-    'request — in their list, inbox and notifications. Uninvited dealers ' +
-    'see nothing about it.</p><div class="row">' +
-    ["a","b","c","d","e"].map(function(x){
-      return '<label class="invite-opt"><input type="checkbox" ' +
-        'class="f-invite" value="dealer-' + x + '" checked> Dealer ' +
-        x.toUpperCase() + ' · ' +
-        ({a:"Apex Silicon",b:"Meridian Hardware",c:"Cobalt Systems",
-          d:"Ironpeak Trading",e:"Solstice Compute"})[x] + '</label>';
-    }).join("") +
+    '<fieldset class="invite-picker"><legend>Invite participants</legend>' +
+    '<p class="muted" style="margin:4px 0 8px">Only invited participants get this request. Buy requests invite dealers; Sell requests can invite buyers and dealers. You cannot invite yourself.</p><div class="row">' +
+    [["buyer-1","Buyer 1 · Northwind AI"],["buyer-2","Buyer 2 · Helios Compute"],["buyer-3","Buyer 3 · Vertex Labs"],["dealer-a","Dealer A · Apex Silicon"],["dealer-b","Dealer B · Meridian Hardware"],["dealer-c","Dealer C · Cobalt Systems"],["dealer-d","Dealer D · Ironpeak Trading"],["dealer-e","Dealer E · Solstice Compute"]].filter(function(x){return x[0]!==session.actor;}).map(function(x){return '<label class="invite-opt"><input type="checkbox" class="f-invite" value="'+x[0]+'" checked> '+x[1]+'</label>';}).join("") +
     '</div><div class="field-err" id="err-invite"></div></fieldset>' +
-    '<div class="row"><button class="btn" id="rfqSubmit" type="submit">Post RFQ to invited dealers</button>' +
+    '<div class="row"><button class="btn" id="rfqSubmit" type="submit">Post request to invited participants</button>' +
     '<a class="btn secondary" href="#/rfqs">Cancel</a></div>' +
     '<p class="muted">Posting creates the RFQ in the database and writes an audit event. ' +
     'It does not bind you to any quote — only accepting a quote creates a binding trade.</p>' +
@@ -1975,7 +1963,7 @@ function createRfqView(){
     valid = checkField("city", !!body.delivery_city, "Delivery city is required.") && valid;
     valid = checkField("state", /^[A-Z]{2}$/.test(body.delivery_state), "Use the 2-letter state code, e.g. TX.") && valid;
     valid = checkField("street", !!body.delivery_street, "Delivery street is required (kept private until award).") && valid;
-    valid = checkField("invite", body.invited_dealers.length >= 1, "Invite at least one dealer.") && valid;
+    valid = checkField("invite", body.invited_dealers.length >= 1, "Invite at least one participant.") && valid;
     if (!valid) { toast("Fix the highlighted fields and try again.", true); return; }
     var btn = document.getElementById("rfqSubmit");
     btn.disabled = true; btn.textContent = "Posting…";
@@ -1984,7 +1972,7 @@ function createRfqView(){
       toast("RFQ posted" + (rfq.id ? " — " + rfq.id : "") + ". Invited dealers can now quote blind.");
       location.hash = rfq.id ? "#/rfqs/" + encodeURIComponent(rfq.id) : "#/rfqs";
     }).catch(function(err){
-      btn.disabled = false; btn.textContent = "Post RFQ to invited dealers";
+      btn.disabled = false; btn.textContent = "Post request to invited participants";
       toast(err.message, true);
     });
   });
@@ -2040,9 +2028,8 @@ function rfqTermsCard(r){
     kv("Warranty floor", rfqWarrantyMin(r) + " months") +
     kv("Max lead time", rfqMaxLead(r) + " days") +
     kv("Delivery", rfqDelivery(r)) +
-    kv(r.side === "sell" ? "Creator" : "Buyer",
-      pick(r, ["creator_name","buyer_name","buyerName"], null) ||
-      participantName(pick(r, ["creator_id","buyer_id","buyerId"], ""))) +
+    kv("Creator", r.is_creator ? "You" : "Identity hidden until award") +
+    kv("Quote deadline", r.quote_deadline_at ? String(r.quote_deadline_at).slice(0,16).replace("T"," ")+" UTC · "+countdownText(r).text : "—") +
     (Array.isArray(r.invited_participants)
       ? kv("Invited", r.invited_participants.map(function(p){
           return p.name; }).join(", ") || "—")
@@ -2073,12 +2060,11 @@ function buyerQuotesCard(rfq, quotes){
   var rankedPool = quotes.filter(function(q){
     return q.compliant && q.quote_type !== "indicative" &&
       ["submitted","accepted","rejected"].indexOf(q.status) !== -1;
-  }).sort(function(a,b){
-    return (a.landed_total_cents || 0) - (b.landed_total_cents || 0); });
+  }).sort(function(a,b){ return rfq.side==="sell" ? (b.landed_total_cents||0)-(a.landed_total_cents||0) : (a.landed_total_cents||0)-(b.landed_total_cents||0); });
   var rankById = {};
   rankedPool.forEach(function(q){
     rankById[q.id] = 1 + rankedPool.filter(function(x){
-      return x.landed_total_cents < q.landed_total_cents; }).length; });
+      return rfq.side==="sell" ? x.landed_total_cents > q.landed_total_cents : x.landed_total_cents < q.landed_total_cents; }).length; });
   var sorted = quotes.slice().sort(function(a, b){
     var ra = rankById[a.id], rb = rankById[b.id];
     if (ra && rb) return ra - rb ||
@@ -2125,7 +2111,7 @@ function buyerQuotesCard(rfq, quotes){
       '<td class="num">' + fmt(q.shipping_cents) + '</td>' +
       '<td class="num"><b>' + fmt(q.landed_unit_cents) + '</b>' +
       '<div class="ladder-bar"><div class="' + (q.compliant ? "" : "noncomp") + '" style="width:' + barW + '%"></div></div>' +
-      '<div class="muted">' + (vsBest === null ? "unranked — not in firm compliant pool" : vsBest <= 0.01 ? "best firm" : "+" + vsBest.toFixed(1) + "% vs best firm") + '</div></td>' +
+      '<div class="muted">' + (vsBest === null ? "unranked — not in firm compliant pool" : rank===1 ? "best firm" : (rfq.side==="sell"?"-":"+") + Math.abs(vsBest).toFixed(1) + "% vs best firm") + '</div></td>' +
       '<td class="num"><b>' + fmt(q.landed_total_cents) + '</b></td>' +
       '<td>Condition ' + esc(conditionLabel(q.condition || q.grade)) + ' · ' + esc(q.lead_days) + 'd lead · ' + esc(q.warranty_months) + ' mo warranty</td>' +
       '<td>' + quoteCompliance(q) + '</td>' +
@@ -2145,7 +2131,7 @@ function buyerQuotesCard(rfq, quotes){
 function dealerQuoteCard(rfq, quotes){
   var mine = quotes.filter(function(q){
     return q.is_own || (q.dealer_id || q.dealerId) === session.actor;
-  })[0] || quotes[0];
+  })[0] || null;
   var blindNote = '<p class="muted">Blind market: you cannot see any other dealer\u2019s price, ' +
     'identity, or your rank before award. After award you see only your own rank — never a rival\u2019s price or who won. ' +
     (rfq.status === "open"
@@ -2439,12 +2425,9 @@ function renderRfqDetail(id, data, approvals){
   var body = '<p style="margin:18px 0 0"><a href="#/rfqs">← All RFQs</a></p>' +
     '<h1 style="margin-top:8px">' + esc(rfqQty(rfq)) + ' × ' + esc(rfqGpu(rfq)) + ' nodes</h1>' +
     '<p class="lead">Logged in as <b>' + esc(actorLabel()) + '</b>. ' +
-    (session.role === "buyer" ? "You see every blind quote, ranked by landed cost."
-      : session.role === "dealer" ? "You see the terms and only your own quote — the market stays blind."
-      : "Market role sees public terms only; private quotes and addresses are withheld by the API.") + '</p>' +
-    rfqTermsCard(rfq);
-  if (session.role === "buyer") body += buyerQuotesCard(rfq, quotes);
-  else if (session.role === "dealer") body += dealerQuoteCard(rfq, quotes);
+    (rfq.is_creator ? "You created this request and see every blind quote, ranked by landed cost." : session.user ? "You are invited to bid and see only your own quote — the market stays blind." : "Market role sees public terms only.") + '</p>' + rfqTermsCard(rfq);
+  if (rfq.is_creator) body += buyerQuotesCard(rfq, quotes);
+  else if (session.user) body += dealerQuoteCard(rfq, quotes);
   else body += '<div class="card"><h3 style="margin-top:0">Quotes</h3>' +
     emptyHtml("Private while the RFQ is live. The Market view shows the settled-trade mark, never individual quotes.") + '</div>';
   body += myResultCard(data.my_result) + approvalsCard(id, approvals) +
@@ -2741,7 +2724,7 @@ function observationsCard(observations){
       pick(o, ["sku","asset","label"], "—")) +
       (o.note ? '<div class="muted">' + esc(o.note) + '</div>' : "") + '</td>' +
       '<td>' + esc(conditionLabel(pick(o, ["condition","grade"], "—"))) + '</td>' +
-      '<td><b>' + fmt(cents) + '</b></td>' +
+      '<td><b>' + fmt(cents) + '</b><div class="muted">' + esc(o.unit||"") + (o.range_low_cents?(' · range '+fmt(o.range_low_cents)+'–'+fmt(o.range_high_cents)):"") + '</div></td>' +
       '<td class="muted">' + esc(source) + (when ? " · " + esc(String(when).slice(0,10)) : "") +
       (url ? ' · <a href="' + esc(url) + '" target="_blank" rel="noopener">source</a>' : "") + '</td></tr>';
   }).join("");
@@ -2964,7 +2947,7 @@ function participantsView(){
   setView(loadingHtml());
   function render(list){
     var rows = (list || []).map(function(pt){
-      var verified = /verified/i.test(String(pt.kyb_status || pt.status || ""));
+      var verified = pt.verified===true || /verified/i.test(String(pt.kyb_status || pt.status || ""));
       return '<tr><td><b>' + esc(pt.name || pt.id) + '</b><div class="muted mono">' + esc(pt.id) + '</div></td>' +
         '<td>' + esc(pt.role || "—") + '</td>' +
         '<td>' + (verified ? '<span class="badge b-good">✓ KYB verified</span>'
@@ -3272,16 +3255,14 @@ function workspaceView(){
       api("/api/watchlists"), api("/api/rfq-templates"),
       api("/api/api-keys"), api("/api/webhooks"),
       api("/api/webhooks/deliveries?limit=10"), api("/api/fleet"),
-      api("/api/notifications?limit=20")
+      api("/api/notifications?limit=50")
     ]).then(function(r){
       var watches = r[0].watchlists, templates = r[1].templates,
         keys = r[2].api_keys, hooks = r[3].webhooks,
         deliveries = r[4].deliveries, fleet = r[5],
-        notes = r[6].notifications.filter(function(n){
-          return n.event_type === "watchlist_alert" ||
-            n.event_type === "price_alert"; });
+        notes = r[6].notifications;
       document.getElementById("wsBody").innerHTML =
-        '<div class="card"><h3>Alerts</h3>' + rows(notes, function(n){
+        '<div class="card"><h3>Notifications (in-app, sent)</h3><button class="btn secondary small" id="wsMarkRead" type="button">Mark all read</button>' + rows(notes, function(n){
           return '<p><span class="badge b-info">' + esc(n.event_type) +
             '</span> ' + esc(n.detail.gpu || "") + ' ' +
             esc(conditionLabel(n.detail.condition || "")) +
@@ -3375,6 +3356,7 @@ function workspaceView(){
     });
   }
   function wire(){
+    var mr=document.getElementById("wsMarkRead"); if(mr) mr.addEventListener("click",function(){api("/api/notifications/read",{method:"POST",body:{}}).then(load);});
     function on(id, ev, fn){
       var el = document.getElementById(id);
       if (el) el.addEventListener(ev, fn);
@@ -3921,11 +3903,12 @@ function renderIntakeReview(data){
   var missing = asList(ex.missing_fields);
   var questions = asList(ex.questions);
   var required = INTAKE_REQUIRED[kind] || [];
-  var keys = Object.keys(fields);
+  var keys = Object.keys(fields).filter(function(k){return k!=="items";});
   required.forEach(function(k){ if (keys.indexOf(k) === -1) keys.push(k); });
   missing.forEach(function(k){ if (keys.indexOf(k) === -1) keys.push(k); });
-  var overall = (ex.confidence && typeof ex.confidence === "number")
-    ? confChip(ex.confidence, null) : "";
+  var confObj=ex.confidence||{}; var overallVal=typeof confObj==="number"?confObj:confObj.overall;
+  var overall=typeof overallVal==="number"?confChip(overallVal,null):"";
+  var itemsHtml=Array.isArray(fields.items)&&fields.items.length?'<h3>Rows found ('+fields.items.length+')</h3><p class="muted">Confirm creates the first row only; other rows stay in this intake record and are not silently created.</p><div style="overflow-x:auto"><table><tbody>'+fields.items.map(function(it){return '<tr><td>'+esc(JSON.stringify(it))+'</td></tr>';}).join("")+'</tbody></table></div>':"";
   var fieldHtml = keys.map(function(k){
     var def = INTAKE_FIELD_DEFS[k] || {label:k.replace(/_/g, " "), type:"text"};
     var val = fields[k];
@@ -3943,7 +3926,7 @@ function renderIntakeReview(data){
         esc(dollars) + '" placeholder="USD">';
     } else if (def.type === "number"){
       control = '<input data-field="' + esc(k) + '" type="number" step="1" value="' +
-        esc(val === null || val === undefined ? "" : val) + '">';
+        esc(val === null || val === undefined ? "" : (typeof val==="object" ? JSON.stringify(val) : val)) + '">';
     } else {
       control = '<input data-field="' + esc(k) + '" type="text" value="' +
         esc(val === null || val === undefined ? "" : val) + '">';
@@ -3968,7 +3951,7 @@ function renderIntakeReview(data){
           return '<li>' + esc(typeof q === "object"
             ? (q.question || JSON.stringify(q)) : q) + '</li>';
         }).join("") + '</ul></div>' : "") +
-    '<form id="reviewForm" novalidate><div class="formgrid">' + fieldHtml + '</div>' +
+    itemsHtml + '<form id="reviewForm" novalidate><div class="formgrid">' + fieldHtml + '</div>' +
     '<h3>Guardrails</h3>' + guardrailPanel(data.guardrails) +
     (data.redacted_preview
       ? '<h3>Redacted preview (what is stored)</h3><pre class="preview">' +
@@ -3986,6 +3969,7 @@ function renderIntakeReview(data){
       if (v === "") return;
       if (def.type === "money") out[k] = Math.round(parseFloat(v) * 100);
       else if (def.type === "number") out[k] = parseInt(v, 10);
+      else if (k==="invited_dealers") out[k]=v.split(",").map(function(x){return x.trim();}).filter(Boolean);
       else out[k] = v;
     });
     return out;

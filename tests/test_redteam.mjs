@@ -72,7 +72,7 @@ async function awardB(env) {
 // illegal-jump / actor-rule assertions still exercise the raw gate.
 let inspSeq = 0;
 const step = (env, id, to, who = buyer) => {
-  const body = { to };
+  const body = { to, ...(to==="shipped"?{logistics:{carrier:"Test Carrier",tracking_number:"TRK-1"}}:{}) };
   if (to === "inspection_passed") {
     const n = ++inspSeq;
     body.inspection = {
@@ -81,7 +81,7 @@ const step = (env, id, to, who = buyer) => {
         network: true },
       result: "pass", notes: "red-team settle helper" };
   }
-  return call(env, "POST", `/api/trades/${id}/transition`, { ...who, body });
+  return call(env, "POST", `/api/trades/${id}/transition`, { ...(to==="shipped"&&who===buyer?B:who), body });
 };
 
 // ---------------------------------------------------------- blindness

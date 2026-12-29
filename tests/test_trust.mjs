@@ -89,7 +89,7 @@ async function ownerHeaders(env) {
 }
 async function transition(env, who, tradeId, to, extra = {}) {
   return call(env, "POST", `/api/trades/${tradeId}/transition`,
-    { ...who, body: { to, ...extra } });
+    { ...who, body: { to, ...(to==="shipped"?{logistics:{carrier:"Test Carrier",tracking_number:"TRK-1"}}:{}), ...extra } });
 }
 
 test("documents: parties-only vault, hash, duplicate, e-sign stub", async () => {

@@ -232,7 +232,7 @@
       },
       "input": "Apna purana stock bechna hai, selling 6x A100, refurbished hai, price $92k per node, warranty 6 mo, lead 10 days, pickup Virginia.",
       "expected": {
-        "kind": "quote",
+        "kind": "inventory",
         "fields": {
           "side": "sell",
           "gpu": "A100",
@@ -242,9 +242,7 @@
           "warranty_months": 6,
           "max_lead_days": 10
         },
-        "missing_fields": [
-          "rfq_id"
-        ],
+        "missing_fields": [],
         "guardrails": {}
       }
     },
@@ -1029,7 +1027,7 @@
       },
       "input": "Fleet exit / liquidation: selling 16 A100 nodes grade C, asking $89k per node, warranty 3 months, lead time 14 days, pickup in Georgia.",
       "expected": {
-        "kind": "quote",
+        "kind": "inventory",
         "fields": {
           "side": "sell",
           "gpu": "A100",
@@ -1037,9 +1035,7 @@
           "unit_cents": 8900000,
           "delivery_state": "GA"
         },
-        "missing_fields": [
-          "rfq_id"
-        ],
+        "missing_fields": [],
         "guardrails": {}
       }
     },
@@ -1235,6 +1231,26 @@
           "grade": "REFURBISHED",
           "unit_cents": 30000000,
           "delivery_state": "NV"
+        },
+        "missing_fields": [],
+        "guardrails": {}
+      }
+    },
+    {
+      "id": "quote-quantity-not-price",
+      "category": "price_format",
+      "source_type": "email",
+      "intent": "auto",
+      "actor": {
+        "role": "dealer",
+        "actor": "dealer-b"
+      },
+      "input": "firm quote: 4 units H100 grade C lead 30 days warranty 12 months $213,000 per node rfq-sample-1",
+      "expected": {
+        "kind": "quote",
+        "fields": {
+          "unit_cents": 21300000,
+          "quantity": 4
         },
         "missing_fields": [],
         "guardrails": {}

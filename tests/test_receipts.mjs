@@ -133,7 +133,7 @@ test("receipt issued on settle: hash, immutability, party-only, sample apart",
     assert.equal(award.status, 200, JSON.stringify(award.body));
     const tradeId = award.body.trade.id;
     const step = (to, who = buyer) => call(env, "POST",
-      `/api/trades/${tradeId}/transition`, { ...who, body: { to } });
+      `/api/trades/${tradeId}/transition`, { ...(to==="shipped" && who===buyer ? dealerB : who), body: { to, ...(to==="shipped"?{logistics:{carrier:"Test Carrier",tracking_number:"TRK-1"}}:{}) } });
     for (const to of ["payment_secured", "shipped", "delivered"])
       assert.equal((await step(to)).status, 200, to);
     const insp = await call(env, "POST",
