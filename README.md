@@ -18,7 +18,7 @@
   Two live websites, one database: buyers and dealers trade on the first;
   the company owner controls everything from the second.
   <br>
-  <strong>v1.2.15 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 280 Node tests</strong>
+  <strong>v1.2.17 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 290 Node tests</strong>
 </p>
 
 <p align="center">
@@ -209,10 +209,10 @@ binding: a human always gives the final binding acknowledgement.
 
 ```mermaid
 flowchart TD
-    A["Messy input<br/>Excel · PDF · screenshot · email · JSON"] --> B["Intake agent<br/>limits + file sniffing"]
+    A["Messy input<br/>Excel · PDF · dealer screenshot/photo · email · JSON"] --> B["Intake agent<br/>limits + file sniffing"]
     B --> C["Guardrails<br/>PII / secret redaction before storage<br/>prompt-injection scan"]
     C --> D["Deterministic extraction<br/>hardcoded parsers + PDF reader<br/>missing fields stay missing"]
-    C -. "only if OPENAI_API_KEY secret is set" .-> E["Optional LLM<br/>OpenAI gpt-4o-mini<br/>redacted text · strict schema · temp 0"]
+    C -. "OPENAI_API_KEY secret set in production" .-> E["LLM extraction<br/>OpenAI gpt-4o<br/>redacted text · strict schema · temp 0"]
     D --> F["Validation + confidence score"]
     E --> F
     F -->|"≥ 0.95"| G["Auto-eligible draft"]
@@ -232,8 +232,8 @@ flowchart TD
 
 | Layer | What it does | Hard limit |
 |---|---|---|
-| **Intake + guardrails** | Reads Excel, PDF, screenshots, email and JSON; redacts PII/secrets before storage, flags prompt injection, extracts fields with a confidence score | Drafts only; missing fields are never invented; below 0.95 a human must review |
-| **Optional LLM** | OpenAI `gpt-4o-mini` can assist extraction on redacted text only, strict schema, temperature 0 | Off unless `OPENAI_API_KEY` is a Worker secret; conflicts flagged, never silently overwritten |
+| **Intake + guardrails** | Reads Excel, PDF, dealer screenshots/photos (AI vision, image never stored), email and JSON; redacts PII/secrets before storage, flags prompt injection, extracts fields with a confidence score | Drafts only; missing fields are never invented; below 0.95 a human must review |
+| **LLM extraction** | OpenAI `gpt-4o` assists extraction on redacted text and dealer screenshots/photos (vision, image never stored), strict schema, temperature 0; the `OPENAI_API_KEY` secret is set on the production buyer/dealer Worker (verified on owner System: key configured yes), and buyer + owner intake screens state the extraction method used | Deterministic fallback on any LLM error; conflicts flagged, never silently overwritten; removing the secret reverts to deterministic-only |
 | **Agent identity + log** | Per-agent UID, scoped one-time token (hash stored), append-only hash-chained action log | `award:bind` / `settlement:release` are ungrantable; agent award/settlement returns 403 |
 | **Feedback + policies** | Human corrections recorded (redacted), calibration buckets, versioned policies | Threshold changes are recommendations until a human publishes a new policy version |
 | **Human binding** | Creator reviews quotes and gives the binding acknowledgement; settlement is human-gated | No agent, API key or file can award, bind or release settlement |
@@ -253,7 +253,8 @@ Detail: [`docs/AGENT_IDENTITY.md`](docs/AGENT_IDENTITY.md),
 | Safety | Blind-quote privacy, atomic single-winner award, append-only audit log, double-entry ledger |
 | Extra core | A Python/SQL reference model of a subset of the rules in `src/` (not deployed; see below), with its own tests |
 
-Everything runs on free tiers. No credit card, no paid services.
+Infrastructure runs on free tiers; the only paid usage is the
+per-call OpenAI LLM intake extraction when its secret is set.
 
 ## Architecture and version control
 
@@ -267,7 +268,7 @@ Owner dashboard ──────┘    sessions · blindness in SQL · ledger 
   `SITE=main`, and `wrangler.owner.jsonc`, `SITE=owner`); the backend
   enforces host separation, and both share one D1 database that
   bootstraps and migrates itself — no manual SQL.
-- Version **v1.2.15**. Source of truth is GitHub `main`:
+- Version **v1.2.17**. Source of truth is GitHub `main`:
   `origin` → `https://github.com/vishalgwu/blind-rfq-award-desk.git`.
   Cloudflare deploys from `main`, so the live sites update only
   when a new version is committed and pushed — never by editing
@@ -310,8 +311,11 @@ This is a working product, not a finished company. Plainly:
   workflow; no bank, carrier, or e-signature service is connected.
 - Company verification (KYB) is an apply-and-approve flow, not a check
   against a real registry.
-- The optional AI reader for messy files needs an API key set as a
-  server secret; without it, the built-in reader handles every file.
+- The AI reader for messy files runs when the `OPENAI_API_KEY`
+  server secret is set (set in production; owner verification
+  pending); without it, or on any LLM error, the built-in
+  deterministic reader handles every file. LLM calls are billed
+  per use by OpenAI; the rest of the stack runs on free tiers.
 
 ## Resume points — what was built (STAR)
 
@@ -353,7 +357,7 @@ had to be true), **Action** (what was built), and **Result** (proof).
   kept separate from clearly labelled Sample data. *Result:* Prices
   page shows source + date for every real figure.
 - **Safe messy-file intake.** *Situation:* real flow arrives as
-  Excel, PDF, screenshots, and forwarded email — with private data
+  Excel, PDF, dealer screenshots/photos, and forwarded email — with private data
   and sometimes hidden instructions inside. *Task:* read files fast
   without leaking data or letting a file force a trade. *Action:*
   PII/secret redaction before storage, prompt-injection flags,
@@ -398,7 +402,7 @@ had to be true), **Action** (what was built), and **Result** (proof).
   hop; queries-per-request is the figure that transfers to production.
 - **Verified and deployed live.** *Situation:* a marketplace selling
   correctness cannot ship untested. *Task:* prove the rules, then
-  put it in front of people at zero cost. *Action:* 280 Node tests
+  put it in front of people at zero cost. *Action:* 290 Node tests
   (backend, auth, owner, security red-team, catalog, receipts,
   quote types, trust, risk controls, workspace), 26 Python
   tests, and 54/54 evals; deployed two Cloudflare Workers sharing

@@ -417,7 +417,9 @@ test("cited lanes + range fields + notif badge/cache freshness",
       new URL("../web/index.html", import.meta.url), "utf8");
     assert.ok(webHtml.includes("o.value_low_cents"));
     assert.ok(webHtml.includes("o.value_high_cents"));
-    assert.ok(!webHtml.includes("range_low_cents"));
-    assert.ok(!webHtml.includes("range_high_cents"));
+    // Cited lanes must not use range_* names; intake budget-ceiling
+    // field defs (price_range_high_cents) are a different surface.
+    assert.ok(!webHtml.includes("o.range_low_cents"));
+    assert.ok(!webHtml.includes("o.range_high_cents"));
     assert.ok(webHtml.includes("range only — no point value"));
   });

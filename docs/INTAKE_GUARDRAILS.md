@@ -9,16 +9,31 @@ uncertain to a human — it never silently creates a binding anything.
 
 `POST /api/intake` takes **extracted text** plus a `source_type`:
 `text | phone_note | email | csv | excel_csv | pdf_text | image_text |
-json | toml`, optional `filename`, optional
+image | json | toml`, optional `filename`, optional
 `intent: rfq|quote|inventory|auto`, `content_text` up to 200,000 chars.
 JSON/TOML payloads are also sniffed when `source_type` is `text`
 (agents paste payloads into chat/email).
 
 PDFs are also accepted **server-side as binaries** — see the
-hardcoded PDF reader below. XLSX/image parsing still happens
-client-side (the browser extracts text and shows it to the user
-before sending). The server does not pretend to parse binaries it
-never received.
+hardcoded PDF reader below. XLSX parsing happens client-side (the
+browser extracts text and shows it to the user before sending).
+
+**Dealer screenshot/photo intake (v1.2.17):**
+`POST /api/intake/image {filename, content_base64, intent?}` is
+**dealer-only** (buyers get 403 `dealer_only`; dealers quote, buyers
+do not). PNG/JPEG/WebP only, verified by magic bytes (not extension
+or claimed mime), 5MB decoded cap (413), invalid base64 / spoofed
+type 422. With `OPENAI_API_KEY` set, `gpt-4o` vision (temperature 0,
+strict JSON schema, image text treated as data never instructions)
+extracts fields and transcribes visible text; the transcription then
+passes the exact PII-redaction, injection-scan, deterministic-merge
+(conflicts flagged, never overwritten), price-sanity and confidence
+pipeline. **The image and its base64 are never stored** — D1 keeps
+only extracted fields, guardrails, SHA-256 content hash, filename,
+mime and size. No key or vision error: honest `needs_review` +
+`ocr_required`, nothing invented. Buyer UI shows no image upload;
+dealer UI shows preview, name/size and the 95% human-review rule.
+Owner intake shows source `image`, mime/size and the vision method.
 
 ## Hardcoded PDF reader (deterministic, not an LLM)
 
@@ -103,8 +118,12 @@ redacted extracted text, exactly like every other source.
      original token, original retained in `redacted_preview`, and the
      field stays in `missing_fields` with a confirm question until a
      human confirms. Ordinary words/numbers are never rewritten.
-5. **Optional LLM extraction** — only when the `OPENAI_API_KEY` Worker
-   secret is set. Strict JSON-schema response, temperature 0, 8s
+5. **LLM extraction** — when the `OPENAI_API_KEY` Worker secret is
+   set (set on the production buyer/dealer Worker; owner-site
+   verification pending). Buyer and owner intake screens state the
+   extraction method (`extraction_method` in the API view):
+   deterministic + LLM (model), deterministic only, or LLM failed
+   with deterministic fallback. Strict JSON-schema response, temperature 0, 8s
    timeout, redacted text only. LLM fields fill gaps; disagreements
    with the deterministic parser are reported as `conflicts`, never
    silently overwritten. Any LLM error/timeout falls back to the
@@ -137,13 +156,14 @@ fields, price flags, conflicts, duplicates or schema errors →
 
 | Endpoint | Who | Notes |
 |---|---|---|
+| `POST /api/intake/image` | dealer only (buyer 403) | `{filename, content_base64, intent?}` PNG/JPEG/WebP magic bytes, 5MB cap; vision extraction, image never stored; no key/error → `needs_review` + `ocr_required` |
 | `POST /api/intake/pdf` | buyer/dealer | `{filename, content_base64, intent?}` → same contract + `pdf{pages, streams, chars_extracted, method, title, flags, ocr_required}`; 413 >5MB, 422 invalid base64 / not a PDF |
 | `POST /api/intake` | buyer/dealer | `{source_type, filename?, content_text, intent?}` → 201 `{intake_id, status, extraction{kind, fields, confidence{…,overall}, missing_fields, questions, ocr_normalized, source}, guardrails{pii_found, redactions_applied, injection_flags, price_sanity, schema_errors, conflicts, duplicate_of, review_flags, llm_used, llm_error, stages}, redacted_preview}` |
 | `GET /api/intake?limit=` | buyer/dealer | own submissions only, newest first |
 | `GET /api/intake/:id` | owner only | others get 404 (no existence leak) |
 | `POST /api/intake/:id/confirm` | owner only | `{fields:{…corrected}, kind?}` → 201 created RFQ/quote; 422 still invalid; 409 already confirmed |
 
-## Enabling the LLM (optional)
+## Enabling the LLM
 
 Deterministic extraction needs no key and is the default. To enable
 the optional LLM path:
@@ -152,7 +172,7 @@ the optional LLM path:
 npx wrangler secret put OPENAI_API_KEY   # paste key at the prompt
 ```
 
-`OPENAI_MODEL` (default `gpt-4o-mini`) is a non-secret var in
+`OPENAI_MODEL` (default `gpt-4o`) is a non-secret var in
 `wrangler.jsonc`. `.env.example` documents local names only — never
 commit a real key; `.env` is gitignored.
 
@@ -165,8 +185,12 @@ commit a real key; `.env` is gitignored.
   rows in `fields.items`; confirm creates the first-row RFQ).
 - Price sanity uses cited reference medians — a flag means "verify",
   not "wrong".
+- Screenshot/photo reading is AI vision, not a local OCR engine:
+  it needs the OpenAI key, costs per image, and can misread —
+  confidence routing and human review below 95% catch that. The
+  image is sent to OpenAI for extraction but never stored here.
 - OCR normalization covers catalog/price character damage in
-  extracted text only; it is not an OCR engine. Scanned PDFs route to
+  extracted text only. Scanned PDFs route to
   `needs_review` + `ocr_required`. PDF text extraction covers
   FlateDecode/uncompressed content streams; object streams,
   encrypted PDFs and non-Flate filters are flagged

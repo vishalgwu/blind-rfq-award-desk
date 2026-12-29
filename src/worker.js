@@ -44,7 +44,8 @@ import {
 } from "./auth.js";
 import {
   INTAKE_SOURCE_TYPES, INTAKE_MAX_CHARS, redactPii, scanInjection,
-  extractDeterministic, llmExtract, validateExtraction, intakeView,
+  extractDeterministic, llmExtract, llmExtractImage, detectImageMime,
+  IMAGE_MAX_BYTES, validateExtraction, intakeView,
   SECRET_FIELD_RE,
 } from "./intake.js";
 import { PDF_MAX_BYTES, bytesToLatin1, latin1ToBytes, extractPdfText } from "./pdf.js";
@@ -703,7 +704,7 @@ const ITEM7_TABLES_SQL = [
 // Core-schema migration version. Bump whenever ensureCoreSchema gains
 // a step; the marker row in system_secrets lets steady-state cold
 // starts skip the whole migration after one probe query.
-const CORE_SCHEMA_VERSION = "2026-12-29-batch-v12";
+const CORE_SCHEMA_VERSION = "2026-12-29-batch-v13";
 // P2 repairs (2026-12-28 audit), all idempotent and Sample-scoped
 // where they rewrite history: a Sample quote cannot predate its
 // request or expire before it was placed; Sample companies get a
@@ -948,7 +949,7 @@ async function ensureCoreSchemaInner(db) {
     db.prepare(
       "SELECT name, sql FROM sqlite_master WHERE type = 'table' " +
       "AND name IN ('quotes','notifications','trade_inspections'," +
-      "'participant_applications','system_secrets')"),
+      "'participant_applications','system_secrets','intake_submissions')"),
   ]);
   const probe = [];
   ["participants", "rfqs", "quotes", "trades",
@@ -963,6 +964,8 @@ async function ensureCoreSchemaInner(db) {
       probe.push({ t: "quotes_sql", name: r.sql });
     if (r.name === "notifications")
       probe.push({ t: "notifications_sql", name: r.sql });
+    if (r.name === "intake_submissions")
+      probe.push({ t: "intake_sql", name: r.sql });
   }
   const have = new Set(probe.map((r) => r.t + "." + r.name));
   const finish = async () => {
@@ -1068,6 +1071,50 @@ async function ensureCoreSchemaInner(db) {
         "ON quotes(rfq_id, status)",
       // Discard the violation DROP TABLE recorded; foreign_key_check
       // is clean by now (rebuilt table is back under its name).
+      "PRAGMA defer_foreign_keys = OFF",
+    ]));
+  }
+  // Intake source CHECK predating screenshot/photo ('image')
+  // cannot be widened by ADD COLUMN; rebuild once, same pattern
+  // as quotes. Fresh databases already carry 'image' and skip.
+  const intakeSql = probe.find((r) => r.t === "intake_sql");
+  if (intakeSql && !String(intakeSql.name).includes("'image'")) {
+    const cols = "id, actor_id, source_type, filename, content_hash, " +
+      "redacted_content, status, extraction_json, guardrails_json, " +
+      "confirmed_entity_type, confirmed_entity_id, created_at, " +
+      "confirmed_at, confirm_claimed_at, confirm_claim_token";
+    await group("intake-rebuild", () => batchSql([
+      "PRAGMA defer_foreign_keys = ON",
+      "CREATE TABLE IF NOT EXISTS intake_submissions_new (" +
+        "id TEXT PRIMARY KEY, " +
+        "actor_id TEXT NOT NULL REFERENCES participants(id), " +
+        "source_type TEXT NOT NULL CHECK (source_type IN " +
+        "('text','phone_note','email','csv','excel_csv','pdf_text'," +
+        "'image_text','image','json','toml')), " +
+        "filename TEXT, content_hash TEXT NOT NULL, " +
+        "redacted_content TEXT NOT NULL, " +
+        "status TEXT NOT NULL CHECK (status IN " +
+        "('draft','needs_review','rejected','confirming','confirmed')), " +
+        "extraction_json TEXT NOT NULL DEFAULT '{}', " +
+        "guardrails_json TEXT NOT NULL DEFAULT '{}', " +
+        "confirmed_entity_type TEXT, confirmed_entity_id TEXT, " +
+        "created_at TEXT NOT NULL, confirmed_at TEXT, " +
+        "confirm_claimed_at TEXT, confirm_claim_token TEXT)",
+      "INSERT OR IGNORE INTO intake_submissions_new (" + cols +
+        ") SELECT " + cols + " FROM intake_submissions",
+      "DROP TABLE intake_submissions",
+      "ALTER TABLE intake_submissions_new RENAME TO intake_submissions",
+      "CREATE INDEX IF NOT EXISTS idx_intake_actor " +
+        "ON intake_submissions(actor_id)",
+      "CREATE INDEX IF NOT EXISTS idx_intake_hash " +
+        "ON intake_submissions(actor_id, content_hash)",
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_intake_confirmed_entity " +
+        "ON intake_submissions(confirmed_entity_id) " +
+        "WHERE confirmed_entity_id IS NOT NULL",
+      "CREATE INDEX IF NOT EXISTS idx_intake_actor_created " +
+        "ON intake_submissions(actor_id, created_at DESC, id DESC)",
+      "CREATE INDEX IF NOT EXISTS idx_intake_actor_status_created " +
+        "ON intake_submissions(actor_id, status, created_at DESC)",
       "PRAGMA defer_foreign_keys = OFF",
     ]));
   }
@@ -6540,6 +6587,54 @@ async function handleIntakePdf(db, env, auth, body) {
   }, { pdf, ocrRequired });
 }
 
+// Screenshot/photo intake: image bytes live only in request memory
+// and the vision call. D1 stores extracted fields, guardrails,
+// hash, filename, mime and size — never the image or its base64.
+async function handleIntakeImage(db, env, auth, body) {
+  if (auth.role === "market")
+    return fail(403, "market role cannot submit intake", "forbidden");
+  // Screenshot/photo quotes are a supplier workflow: dealers bid,
+  // buyers do not. Enforced server-side, not just hidden in UI.
+  if (auth.role !== "dealer")
+    return fail(403, "screenshot/photo intake is for dealers " +
+      "(suppliers) only", "dealer_only");
+  if (!body || typeof body !== "object")
+    return fail(400, "JSON body required", "invalid_body");
+  const raw = typeof body.content_base64 === "string"
+    ? body.content_base64
+    : typeof body.image_data_url === "string" ? body.image_data_url : "";
+  if (!raw.trim())
+    return fail(400, "content_base64 is required", "invalid_content");
+  const b64 = raw.replace(/^data:[^;,]+;base64,/i, "")
+    .replace(/\s+/g, "");
+  if (b64.length > Math.ceil(IMAGE_MAX_BYTES * 4 / 3) + 8)
+    return fail(413, "image exceeds 5MB", "content_too_large");
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64) || b64.length % 4 === 1)
+    return fail(422, "content_base64 is not valid base64",
+      "invalid_base64");
+  let bytes;
+  try { bytes = latin1ToBytes(atob(b64)); }
+  catch {
+    return fail(422, "content_base64 is not valid base64",
+      "invalid_base64");
+  }
+  if (bytes.length > IMAGE_MAX_BYTES)
+    return fail(413, "image exceeds 5MB", "content_too_large");
+  const mime = detectImageMime(bytes);
+  if (!mime)
+    return fail(422, "file is not a PNG, JPEG or WebP image " +
+      "(magic bytes do not match)", "not_an_image");
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const image = { mime, size_bytes: bytes.length,
+    content_hash: bytesToHex(new Uint8Array(digest)),
+    data_url: "data:" + mime + ";base64," + b64 };
+  return handleIntakeCreate(db, env, auth, {
+    source_type: "image",
+    filename: body.filename || "screenshot",
+    intent: body.intent, content_text: "",
+  }, { image });
+}
+
 async function handleIntakeCreate(db, env, auth, body, opts = {}) {
   if (auth.role === "market")
     return fail(403, "market role cannot submit intake", "forbidden");
@@ -6549,13 +6644,19 @@ async function handleIntakeCreate(db, env, auth, body, opts = {}) {
   if (!INTAKE_SOURCE_TYPES.includes(sourceType))
     return fail(422, "source_type must be one of " +
       INTAKE_SOURCE_TYPES.join(", "), "invalid_source_type");
+  if (sourceType === "image" && !opts.image)
+    return fail(422, "image intake must use POST /api/intake/image " +
+      "with content_base64", "invalid_content");
+  if (sourceType === "image" && auth.role !== "dealer")
+    return fail(403, "screenshot/photo intake is for dealers " +
+      "(suppliers) only", "dealer_only");
   const intent = String(body.intent || "auto").toLowerCase();
   if (!["rfq", "quote", "inventory", "auto"].includes(intent))
     return fail(422, "intent must be rfq|quote|inventory|auto",
       "invalid_intent");
   const content = body.content_text;
   if (typeof content !== "string" ||
-      (!content.trim() && !opts.ocrRequired))
+      (!content.trim() && !opts.ocrRequired && !opts.image))
     return fail(400, "content_text is required", "invalid_content");
   const maxCharsRaw = envNum(env.INTAKE_MAX_CHARS || "");
   const maxChars = Number.isInteger(maxCharsRaw) && maxCharsRaw >= 1000 &&
@@ -6568,42 +6669,73 @@ async function handleIntakeCreate(db, env, auth, body, opts = {}) {
   const ctrl = (content.match(/[\x00-\x08\x0e-\x1f]/g) || []).length;
   const binaryRatio = content.length ? ctrl / content.length : 0;
 
-  const { redacted, redactions, pii_found } = redactPii(content);
-  const injectionFlags = scanInjection(content);
-  const extraction = extractDeterministic(redacted, sourceType, intent);
-  extraction.source = "deterministic";
-  let llmUsed = false, llmError = null;
+  // Image path: vision first (transcription + fields), then the
+  // exact text guardrails on the transcription. No key / LLM error
+  // = honest ocr_required needs_review, nothing invented.
+  let llmUsed = false, llmError = null, llmResult = null;
   const conflicts = [];
-  if (env.OPENAI_API_KEY) {
+  let visibleText = content;
+  if (opts.image) {
+    if (env.OPENAI_API_KEY) {
+      llmResult = await llmExtractImage(env, opts.image.data_url);
+      if (llmResult.error) { llmError = llmResult.error; llmResult = null; }
+      else visibleText = (llmResult.visible_text || "").slice(0, maxChars);
+    }
+    if (!llmResult) visibleText = "";
+  }
+  const pii = redactPii(visibleText);
+  let redacted = pii.redacted;
+  const redactions = pii.redactions, pii_found = pii.pii_found;
+  if (opts.image && !llmResult)
+    redacted = "[Image submitted" +
+      (filename ? ": " + filename : "") + " (" + opts.image.mime +
+      ", " + opts.image.size_bytes + " bytes). The image itself " +
+      "is not stored. " + (env.OPENAI_API_KEY
+        ? "AI vision failed (" + llmError + "); a human must read " +
+          "the original or the dealer must paste the text."
+        : "No AI vision key is configured on this site; a human " +
+          "must read the original or the dealer must paste the " +
+          "text.") + "]";
+  const injectionFlags = scanInjection(visibleText);
+  const extraction = extractDeterministic(
+    opts.image && !llmResult ? "" : redacted, sourceType, intent);
+  extraction.source = "deterministic";
+  const mergeLlm = (llm) => {
+    llmUsed = true;
+    for (const [k, rawV] of Object.entries(llm.fields || {})) {
+      if (rawV === null || rawV === undefined) continue;
+      // String fields pass PII redaction before storage, like text.
+      const v = typeof rawV === "string"
+        ? redactPii(rawV).redacted : rawV;
+      if (extraction.fields.currency &&
+          extraction.fields.currency !== "USD" &&
+          (k === "unit_cents" || k === "shipping_cents")) continue;
+      if (extraction.fields.delivery_country &&
+          extraction.fields.delivery_country !== "US" &&
+          k === "delivery_state") continue;
+      if (extraction.fields[k] === undefined) {
+        extraction.fields[k] = v;
+        extraction.confidence[k] = 0.8;
+      } else if (String(extraction.fields[k]) !== String(v)) {
+        conflicts.push({ field: k, deterministic: extraction.fields[k],
+          llm: v });
+      }
+    }
+    if (extraction.kind === "unknown" && llm.kind)
+      extraction.kind = llm.kind;
+    extraction.source = conflicts.length ? "merged_conflicts" : "merged";
+  };
+  if (opts.image) { if (llmResult) mergeLlm(llmResult); }
+  else if (env.OPENAI_API_KEY) {
     const llm = await llmExtract(env, redacted);
     if (llm.error) llmError = llm.error;
-    else {
-      llmUsed = true;
-      for (const [k, v] of Object.entries(llm.fields || {})) {
-        if (v === null || v === undefined) continue;
-        if (extraction.fields.currency &&
-            extraction.fields.currency !== "USD" &&
-            (k === "unit_cents" || k === "shipping_cents")) continue;
-        if (extraction.fields.delivery_country &&
-            extraction.fields.delivery_country !== "US" &&
-            k === "delivery_state") continue;
-        if (extraction.fields[k] === undefined) {
-          extraction.fields[k] = v;
-          extraction.confidence[k] = 0.8;
-        } else if (String(extraction.fields[k]) !== String(v)) {
-          conflicts.push({ field: k, deterministic: extraction.fields[k],
-            llm: v });
-        }
-      }
-      if (extraction.kind === "unknown" && llm.kind)
-        extraction.kind = llm.kind;
-      extraction.source = conflicts.length ? "merged_conflicts" : "merged";
-    }
+    else mergeLlm(llm);
   }
   const policies = await loadActivePolicies(db);
   const v = await validateExtraction(db, extraction,
     policyRule(policies, "price_sanity"));
-  const contentHash = await sha256Hex(redacted);
+  const contentHash = opts.image ? opts.image.content_hash
+    : await sha256Hex(redacted);
   const dup = await db.prepare(
     "SELECT id FROM intake_submissions WHERE actor_id = ? " +
     "AND content_hash = ? ORDER BY created_at LIMIT 1")
@@ -6616,7 +6748,8 @@ async function handleIntakeCreate(db, env, auth, body, opts = {}) {
       !/[,;\t]/.test(content)) schemaErrors.push("csv_delimiter_not_found");
 
   const reviewFlags = [...(v.reviewFlags || [])];
-  if (opts.ocrRequired) reviewFlags.push("ocr_required");
+  if (opts.ocrRequired || (opts.image && !llmUsed))
+    reviewFlags.push("ocr_required");
   if (opts.pdf && opts.pdf.flags && opts.pdf.flags.length)
     reviewFlags.push(...opts.pdf.flags);
   const destination = detectDestination(body, extraction.fields, redacted);
@@ -6633,18 +6766,19 @@ async function handleIntakeCreate(db, env, auth, body, opts = {}) {
     reviewFlags.push("export_control_review:" + destination);
   const threshold = thresholdFromPolicies(env, policies, v.overall);
   let status = "draft";
-  if (binaryRatio > 0.02 ||
+  if (!(opts.image && !llmUsed) && (binaryRatio > 0.02 ||
       (extraction.kind === "unknown" && !extraction.fields.gpu &&
        !extraction.fields.gpu_raw &&
        !reviewFlags.includes("invalid_json") &&
-       !reviewFlags.includes("invalid_toml")))
+       !reviewFlags.includes("invalid_toml"))))
     status = "rejected";
   else if (injectionFlags.length || v.missing.length || v.priceSanity ||
            reviewFlags.length ||
            conflicts.length || dup || schemaErrors.length ||
            policyReview || v.overall < threshold.auto)
     status = "needs_review";
-  if (opts.ocrRequired) status = "needs_review";
+  if (opts.ocrRequired || (opts.image && !llmUsed))
+    status = "needs_review";
 
   const guardrails = {
     pii_found, redactions_applied: redactions,
@@ -6655,8 +6789,14 @@ async function handleIntakeCreate(db, env, auth, body, opts = {}) {
     policy: { versions: policyVersions(policies),
       decisions: policyDecisions },
     ...(opts.pdf ? { pdf: opts.pdf } : {}),
+    ...(opts.image ? { image: { mime: opts.image.mime,
+      size_bytes: opts.image.size_bytes, stored: false } } : {}),
     llm_used: llmUsed, llm_error: llmError,
+    llm_vision: !!(opts.image && llmUsed),
+    llm_model: env.OPENAI_API_KEY
+      ? (env.OPENAI_MODEL || "gpt-4o") : null,
     stages: [...(opts.pdf ? ["hardcoded_pdf_reader"] : []),
+      ...(opts.image ? ["image_magic_bytes", "llm_vision"] : []),
       "size_type_limits", "pii_redaction", "injection_scan",
       "deterministic_extraction",
       llmUsed ? "llm_extraction" : "llm_skipped_or_fallback",
@@ -6677,6 +6817,9 @@ async function handleIntakeCreate(db, env, auth, body, opts = {}) {
       pdf_chars_extracted: opts.pdf.chars_extracted,
       pdf_method: opts.pdf.method,
       ocr_required: !!opts.ocrRequired } : {}),
+    ...(opts.image ? { image_mime: opts.image.mime,
+      image_size_bytes: opts.image.size_bytes,
+      llm_vision: !!(opts.image && llmUsed) } : {}),
     pii_types: pii_found.map((p) => p.type),
     injection_flags: injectionFlags, kind: extraction.kind };
   await db.batch([
@@ -9039,6 +9182,8 @@ async function handleApi(request, env, url) {
     }
     if (path === "/api/notifications" && method === "GET")
       return await handleNotifications(db, auth, url);
+    if (path === "/api/intake/image" && method === "POST")
+      return await handleIntakeImage(db, env, auth, body);
     if (path === "/api/intake/pdf" && method === "POST")
       return await handleIntakePdf(db, env, auth, body);
     if (path === "/api/intake" && method === "POST")

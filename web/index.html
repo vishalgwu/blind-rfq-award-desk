@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.15">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.17">
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
@@ -698,23 +698,23 @@
 <body>
 <div class="shell">
 <aside class="side">
-  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.15" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
+  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.17" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
     <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>
     <a href="#/dashboard" data-route="dashboard"><span class="ic">▦</span>Home<span class="fcode">DESK</span></a>
     <a href="#/rfqs" data-route="rfqs"><span class="ic">⇄</span>Requests<span class="fcode">RFQ</span></a>
-    <a href="#/rfqs/new" data-route="rfq-new"><span class="ic">＋</span>New request<span class="fcode">NEW</span></a>
-    <a href="#/intake" data-route="intake"><span class="ic">⤓</span>Upload file<span class="fcode">INTK</span></a>
+    <a href="#/rfqs/new" data-route="rfq-new" data-roles="buyer dealer"><span class="ic">＋</span>New request<span class="fcode">NEW</span></a>
+    <a href="#/intake" data-route="intake" data-roles="buyer dealer"><span class="ic">⤓</span>Upload file<span class="fcode">INTK</span></a>
     <div class="nav-section">Intelligence</div>
     <a href="#/market" data-route="market"><span class="ic">↗</span>Prices<span class="fcode">MKT</span></a>
     <a href="#/research" data-route="research"><span class="ic">◈</span>Research<span class="fcode">RSCH</span></a>
     <a href="#/activity" data-route="activity"><span class="ic">≡</span>Activity<span class="fcode">TAPE</span></a>
     <div class="nav-section">Workspace</div>
-    <a href="#/workspace" data-route="workspace"><span class="ic">◉</span>Watch + fleet <span class="badge b-warn" id="notifBadge" hidden></span><span class="fcode">WS</span></a>
-    <a href="#/participants" data-route="participants"><span class="ic">◎</span>People<span class="fcode">KYB</span></a>
-    <a href="#/apply" data-route="apply"><span class="ic">✎</span>Request access<span class="fcode">JOIN</span></a>
-    <a href="#/settings" data-route="settings"><span class="ic">⚙</span>Settings<span class="fcode">SET</span></a>
+    <a href="#/workspace" data-route="workspace" data-roles="buyer dealer"><span class="ic">◉</span>Watch + fleet <span class="badge b-warn" id="notifBadge" hidden></span><span class="fcode">WS</span></a>
+    <a href="#/participants" data-route="participants" data-roles="buyer dealer"><span class="ic">◎</span>People<span class="fcode">KYB</span></a>
+    <a href="#/apply" data-route="apply" data-roles="market"><span class="ic">✎</span>Request access<span class="fcode">JOIN</span></a>
+    <a href="#/settings" data-route="settings" data-roles="buyer dealer"><span class="ic">⚙</span>Settings<span class="fcode">SET</span></a>
   </nav>
   <div class="side-foot">
     <div class="env"><span class="dot" id="apiDot"></span><span id="apiStat">checking API…</span></div>
@@ -1110,6 +1110,14 @@ function updateRoleChrome(){
       function(btn){ btn.addEventListener("click", function(){
         document.getElementById("logoutBtn").click(); }); });
   }
+  /* Role-scoped nav: buyers/dealers never see Request access;
+     logged-out Market sees only public + Request access. */
+  Array.prototype.forEach.call(
+    document.querySelectorAll("#navlinks [data-roles]"),
+    function(a){
+      a.hidden = a.getAttribute("data-roles").split(" ")
+        .indexOf(session.role) === -1;
+    });
   var av = document.getElementById("acctAvatar");
   if (av) av.textContent = session.role === "dealer" && session.actor
     ? "D" + String(session.actor).slice(-1).toUpperCase()
@@ -3615,6 +3623,13 @@ function auditView(){
 
 /* Request access (public KYB application) */
 function applyView(){
+  if (session.user){
+    setView('<h1>Request access</h1><div class="card">' +
+      '<p class="muted">You already have a company account on ' +
+      'this desk, so there is nothing to apply for.</p>' +
+      '<a class="btn secondary" href="#/dashboard">Back to Home</a></div>');
+    return Promise.resolve();
+  }
   setView('<h1>Request access</h1>' +
     '<p class="lead">Apply for a company account. The desk owner ' +
     'reviews every application (KYB) before trading is enabled — ' +
@@ -4414,7 +4429,9 @@ var INTAKE_FIELD_DEFS = {
   unit_cents:{label:"Unit price (USD)", type:"money"},
   shipping_cents:{label:"Shipping total (USD)", type:"money"},
   unit_price_cents:{label:"Unit price (USD)", type:"money"},
-  price_cents:{label:"Price (USD)", type:"money"}
+  price_cents:{label:"Price (USD)", type:"money"},
+  price_range_high_cents:{label:"Max unit budget (USD, review only)", type:"money"},
+  price_range_low_cents:{label:"Min unit budget (USD, review only)", type:"money"}
 };
 var INTAKE_REQUIRED = {
   /* delivery_street: required by RFQ creation, normally absent from
@@ -4480,19 +4497,34 @@ function detectSourceType(filename, mime){
   if (ext === "csv" || ext === "tsv") return "csv";
   if (ext === "eml" || ext === "msg") return "email";
   if (ext === "pdf") return "pdf_text";
-  if (["png","jpg","jpeg","gif","webp","bmp","tiff"].indexOf(ext) !== -1 ||
-      /^image\//.test(mime || "")) return "image_ocr_text";
+  if (["png","jpg","jpeg","webp"].indexOf(ext) !== -1 ||
+      ["image/png","image/jpeg","image/webp"].indexOf(mime || "") !== -1)
+    return "image";
   if (ext === "xlsx" || ext === "xls") return "spreadsheet";
   return "text";
 }
 function intakeView(){
+  if (!session.user){
+    setView('<h1>Upload file</h1><div class="card">' +
+      '<p class="muted">Log in as Buyer or Dealer to upload. ' +
+      'Use the Log in menus in the top-right corner.</p></div>');
+    return Promise.resolve();
+  }
+  var isDealer = session.role === "dealer";
   setView(
     '<h1>Upload file</h1>' +
     '<p class="lead">Real deals arrive messy — phone notes, dealer email, Excel inventory, ' +
-    'PDF term sheets, screenshots. Drop them here: text is extracted in your browser and shown ' +
+    'PDF term sheets' + (isDealer ? ', screenshots and photos of quotes' : '') +
+    '. Drop them here: text is extracted in your browser and shown ' +
     'verbatim for editing, then the server extracts structured fields behind guardrails — ' +
     'PII detection and redaction, prompt-injection flags, price sanity against the market, and ' +
     'hard schema validation. Nothing becomes an RFQ or quote until you review and confirm.</p>' +
+    (isDealer
+      ? '<p class="muted">Dealers: drop a screenshot or photo of a quote, RFQ or email ' +
+        '(.png .jpg .jpeg .webp, up to 5MB). AI vision reads it behind the same guardrails; ' +
+        'the image itself is not stored. Below 95% confidence a human must review.</p>'
+      : '<p class="muted">Screenshot/photo upload is for dealers (suppliers) quoting ' +
+        'hardware. Buyers upload text, Excel, PDF or email for requests.</p>') +
     '<div class="card"><h3 style="margin-top:0">Add source material</h3>' +
     '<div class="toolbar">' +
       '<div><label for="intakeIntent">Intent</label><select id="intakeIntent">' +
@@ -4507,10 +4539,14 @@ function intakeView(){
     '</div>' +
     '<div class="dropzone" id="dropZone" tabindex="0" role="button" ' +
       'aria-label="Drop files here or press Enter to choose files">' +
-      '<b>Drop files here</b><span class="muted">.txt .md .csv .tsv .eml .pdf .xlsx .xls .png .jpg — multiple files queue up</span>' +
+      '<b>Drop files here</b><span class="muted">.txt .md .csv .tsv .eml .pdf .xlsx .xls' +
+      (isDealer ? ' .png .jpg .jpeg .webp (screenshot/photo)' : '') +
+      ' — multiple files queue up</span>' +
       '<button class="btn secondary small" type="button" id="pickFiles">Choose files</button>' +
       '<input type="file" id="fileInput" multiple hidden ' +
-      'accept=".txt,.md,.csv,.tsv,.eml,.pdf,.xlsx,.xls,.png,.jpg,.jpeg,.gif,.webp,text/*,image/*,application/pdf">' +
+      'accept=".txt,.md,.csv,.tsv,.eml,.pdf,.xlsx,.xls' +
+      (isDealer ? ',.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp' : '') +
+      ',text/*,application/pdf">' +
     '</div>' +
     '<label for="pasteText" style="margin-top:14px">…or paste text (phone note, email, OCR output)</label>' +
     '<textarea id="pasteText" rows="6" placeholder="Paste the messy original here. PII is detected and redacted server-side before anything is stored."></textarea>' +
@@ -4518,7 +4554,7 @@ function intakeView(){
       '<div><label for="pasteSource">Source type</label><select id="pasteSource">' +
       '<option value="text">Text</option><option value="phone_note">Phone note</option>' +
       '<option value="email">Email</option><option value="csv">CSV</option>' +
-      '<option value="pdf_text">PDF text</option><option value="image_ocr_text">Screenshot / OCR</option>' +
+      '<option value="pdf_text">PDF text</option><option value="image_text">Screenshot text (pasted)</option>' +
       '</select></div>' +
       '<button class="btn secondary" type="button" id="addPaste" style="align-self:flex-end">Add pasted text to queue</button>' +
     '</div></div>' +
@@ -4592,7 +4628,40 @@ function addIntakeFiles(files){
     var item = {id:++intakeSeq, filename:file.name,
       source_type:detectSourceType(file.name, file.type), intent:intent,
       text:"", status:"extracting", message:"Extracting text in browser…", file:file};
-    if (/^image\//.test(file.type)) item.thumb = URL.createObjectURL(file);
+    if (item.source_type === "image"){
+      item.size = file.size;
+      item.thumb = URL.createObjectURL(file);
+      intakeQueue.push(item);
+      if (session.role !== "dealer"){
+        item.status = "error";
+        item.message = "Screenshot/photo upload is for dealers " +
+          "(suppliers) only. Buyers upload text, Excel, PDF or email.";
+        renderIntakeQueue(); return;
+      }
+      if (file.size > 5 * 1024 * 1024){
+        item.status = "error";
+        item.message = "Image is over the 5MB limit — resize or " +
+          "crop it and drop it again.";
+        renderIntakeQueue(); return;
+      }
+      var reader = new FileReader();
+      reader.onload = function(){
+        item.image_base64 = String(reader.result || "")
+          .replace(/^data:[^;,]+;base64,/, "");
+        item.status = item.image_base64 ? "ready" : "error";
+        item.message = "Screenshot/photo ready. AI vision reads it " +
+          "on the server behind guardrails; the image itself is " +
+          "not stored. Below 95% confidence a human must review.";
+        renderIntakeQueue();
+      };
+      reader.onerror = function(){
+        item.status = "error";
+        item.message = "Could not read this image in the browser.";
+        renderIntakeQueue();
+      };
+      reader.readAsDataURL(file);
+      return;
+    }
     intakeQueue.push(item);
     extractFileText(item).then(function(result){
       item.text = result.text || "";
@@ -4613,7 +4682,7 @@ function renderIntakeQueue(){
   var body = document.getElementById("queueBody");
   if (!body) return;
   var submit = document.getElementById("submitQueue");
-  var ready = intakeQueue.filter(function(i){ return i.status === "ready" && i.text.trim(); });
+  var ready = intakeQueue.filter(function(i){ return i.status === "ready" && (i.text.trim() || i.image_base64); });
   if (submit){
     submit.disabled = !ready.length;
     submit.textContent = ready.length
@@ -4634,15 +4703,21 @@ function renderIntakeQueue(){
       (item.thumb ? '<img class="thumb" src="' + item.thumb + '" alt="Uploaded image preview">' : "") +
       '<b>' + esc(item.filename) + '</b> ' + badge +
       (item.sample ? ' <span class="badge b-sample">Sample</span>' : "") +
-      '<span class="muted">' + esc(item.source_type) + ' · intent ' + esc(item.intent || "auto") + '</span></div>' +
+      '<span class="muted">' + esc(item.source_type) +
+      (item.size ? ' · ' + Math.max(1, Math.round(item.size / 1024)) + ' KB' : '') +
+      ' · intent ' + esc(item.intent || "auto") + '</span></div>' +
       '<button class="btn secondary small" type="button" data-remove="' + item.id + '">Remove</button></div>' +
       (item.message ? '<p class="muted" style="margin:6px 0">' + esc(item.message) + '</p>' : "") +
       (item.progress ? '<div class="progress" role="progressbar" aria-valuenow="' +
         Math.round(item.progress * 100) + '"><div style="width:' +
         Math.round(item.progress * 100) + '%"></div></div>' : "") +
-      '<label>Extracted text (editable — this exact text is submitted)</label>' +
-      '<textarea rows="5" data-qtext="' + item.id + '" ' +
-      (item.status === "extracting" ? "disabled" : "") + '>' + esc(item.text) + '</textarea>' +
+      (item.source_type === "image"
+        ? '<p class="muted">Preview above. The image is sent to AI ' +
+          'vision on Scan &amp; extract and is not stored.</p>'
+        : '<label>Extracted text (editable — this exact text is submitted)</label>' +
+          '<textarea rows="5" data-qtext="' + item.id + '" ' +
+          (item.status === "extracting" ? "disabled" : "") + '>' +
+          esc(item.text) + '</textarea>') +
       '</div>';
   }).join("");
   Array.prototype.forEach.call(body.querySelectorAll("[data-remove]"), function(btn){
@@ -4660,14 +4735,14 @@ function renderIntakeQueue(){
         item.text = ta.value;
         if (item.text.trim() && item.status === "error") item.status = "ready";
         var submit = document.getElementById("submitQueue");
-        var ready = intakeQueue.filter(function(i){ return i.status === "ready" && i.text.trim(); });
+        var ready = intakeQueue.filter(function(i){ return i.status === "ready" && (i.text.trim() || i.image_base64); });
         if (submit) submit.disabled = !ready.length;
       }
     });
   });
 }
 function submitIntakeQueue(){
-  var ready = intakeQueue.filter(function(i){ return i.status === "ready" && i.text.trim(); });
+  var ready = intakeQueue.filter(function(i){ return i.status === "ready" && (i.text.trim() || i.image_base64); });
   if (!ready.length) return;
   var btn = document.getElementById("submitQueue");
   btn.disabled = true; btn.textContent = "Scanning…";
@@ -4675,10 +4750,14 @@ function submitIntakeQueue(){
   ready.forEach(function(item){
     chain = chain.then(function(){
       item.status = "submitting"; renderIntakeQueue();
-      var body = {source_type:item.source_type, filename:item.filename,
-                  content_text:item.text};
+      var isImage = item.source_type === "image";
+      var body = isImage
+        ? {filename:item.filename, content_base64:item.image_base64}
+        : {source_type:item.source_type, filename:item.filename,
+           content_text:item.text};
       if (item.intent && item.intent !== "auto") body.intent = item.intent;
-      return api("/api/intake", {method:"POST", body:body}).then(function(data){
+      return api(isImage ? "/api/intake/image" : "/api/intake",
+        {method:"POST", body:body}).then(function(data){
         intakeQueue = intakeQueue.filter(function(i){ return i.id !== item.id; });
         intakeReview = data;
         renderIntakeQueue();
@@ -4696,7 +4775,30 @@ function submitIntakeQueue(){
   });
   chain.then(function(){ loadIntakeHistory(); renderIntakeQueue(); });
 }
-function guardrailPanel(g){
+function extractionMethodText(data){
+  var m = (data && data.extraction_method) || {};
+  var g = (data && data.guardrails) || {};
+  var used = m.llm_used === true || g.llm_used === true;
+  var err = m.llm_error || g.llm_error || null;
+  var model = m.llm_model || g.llm_model || null;
+  var vision = m.vision === true || g.llm_vision === true;
+  if (used) return "Extraction: deterministic + LLM" +
+    (vision ? " vision" : "") + (model ? " (" + model + ")" : "") +
+    (vision
+      ? " — AI vision read the screenshot/photo; the image itself " +
+        "was not stored; conflicts are flagged, never overwritten."
+      : " — LLM read the redacted text only; conflicts are " +
+        "flagged, never overwritten.");
+  if (err) return "Extraction: deterministic only — LLM" +
+    (vision || data.source_type === "image" ? " vision" : "") +
+    " failed (" + err + "), deterministic fallback used; " +
+    "human review required.";
+  if (data.source_type === "image")
+    return "Extraction: none — no AI vision key configured on " +
+      "this site; human review required (ocr_required).";
+  return "Extraction: deterministic only — no LLM key configured on this site.";
+}
+function guardrailPanel(g, data){
   g = g || {};
   var pii = countByType(g.pii_found);
   var red = countByType(g.redactions_applied);
@@ -4715,7 +4817,9 @@ function guardrailPanel(g){
       return '<li>' + esc(r.type) + ' × ' + r.count + '</li>';
     }).join("") + '</ul>';
   }
-  return '<div class="guard-grid">' +
+  return '<p class="muted" style="margin:4px 0 10px">' +
+    esc(extractionMethodText(data || {guardrails:g})) + '</p>' +
+    '<div class="guard-grid">' +
     '<div class="kv"><small>PII found</small><b>' + pii.total + '</b>' + typeRows(pii) + '</div>' +
     '<div class="kv"><small>Redactions applied</small><b>' + red.total + '</b>' + typeRows(red) + '</div>' +
     '<div class="kv"><small>Injection flags</small><b>' + inj.length + '</b>' +
@@ -4818,7 +4922,7 @@ function renderIntakeReview(data){
             ? (q.question || JSON.stringify(q)) : q) + '</li>';
         }).join("") + '</ul></div>' : "") +
     itemsHtml + '<form id="reviewForm" novalidate><div class="formgrid">' + fieldHtml + '</div>' +
-    '<h3>Guardrails</h3>' + guardrailPanel(data.guardrails) +
+    '<h3>Guardrails</h3>' + guardrailPanel(data.guardrails, data) +
     unknownFieldsHtml(fields) +
     (data.redacted_preview
       ? '<h3>Redacted preview (what is stored' +
@@ -4976,7 +5080,9 @@ function extractFileText(item){
   if (ext === "pdf") return extractPdfText(item);
   if (/^image\//.test(file.type) ||
       ["png","jpg","jpeg","gif","webp","bmp","tiff"].indexOf(ext) !== -1)
-    return extractImageText(item);
+    return Promise.resolve({text:"", message:
+      "Only dealer screenshot/photo upload (.png .jpg .jpeg .webp, " +
+      "up to 5MB) is supported for images."});
   return file.text().then(function(text){
     var printable = text.replace(/[^\x20-\x7E\n\r\t]/g, "");
     if (printable.length < text.length * 0.7)
@@ -5031,34 +5137,6 @@ function extractPdfText(item){
     item.progress = null;
     return {text:"", message:"PDF extraction unavailable (" + err.message + "). " +
       "pdf.js loads from a CDN and needs network access. Paste the PDF text manually below."};
-  });
-}
-function extractImageText(item){
-  var CDN = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
-  item.message = "Loading OCR engine from CDN…"; renderIntakeQueue();
-  return loadScriptOnce(CDN).then(function(){
-    if (!window.Tesseract) throw new Error("OCR engine did not initialise");
-    return window.Tesseract.recognize(item.file, "eng", {
-      logger:function(m){
-        if (m && typeof m.progress === "number"){
-          item.progress = m.progress;
-          item.message = "OCR " + (m.status || "working") + " — " +
-            Math.round(m.progress * 100) + "%";
-          renderIntakeQueue();
-        }
-      }
-    });
-  }).then(function(result){
-    item.progress = null;
-    var text = (result && result.data && result.data.text || "").trim();
-    return {text:text, source_type:"image_ocr_text",
-      message:text ? "OCR extracted " + text.length + " characters via Tesseract.js (CDN). " +
-                     "OCR misreads numbers — check prices and quantities carefully."
-                   : "OCR found no readable text in this image. Paste the text manually."};
-  }).catch(function(err){
-    item.progress = null;
-    return {text:"", message:"OCR unavailable (" + err.message + "). " +
-      "Tesseract.js loads from a CDN and needs network access. Paste the screenshot text manually below."};
   });
 }
 /* XLSX reader: unzip + sheet XML to TSV. */

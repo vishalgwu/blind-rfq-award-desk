@@ -883,7 +883,7 @@ CREATE TABLE IF NOT EXISTS intake_submissions (
     actor_id              TEXT NOT NULL REFERENCES participants(id),
     source_type           TEXT NOT NULL CHECK (source_type IN (
                             'text','phone_note','email','csv','excel_csv',
-                            'pdf_text','image_text','json','toml')),
+                            'pdf_text','image_text','image','json','toml')),
     filename              TEXT,
     content_hash          TEXT NOT NULL,  -- SHA-256 of redacted content
     redacted_content      TEXT NOT NULL,  -- PII-masked; raw never stored

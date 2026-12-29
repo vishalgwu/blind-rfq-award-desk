@@ -85,7 +85,7 @@ if (baseUrl) {
     // harness for LLM-vs-deterministic comparison; never printed.
     ...(process.env.EVAL_LLM === "1" && process.env.OPENAI_API_KEY
       ? { OPENAI_API_KEY: process.env.OPENAI_API_KEY,
-          OPENAI_MODEL: process.env.OPENAI_MODEL || "gpt-4o-mini" } : {}),
+          OPENAI_MODEL: process.env.OPENAI_MODEL || "gpt-4o" } : {}),
     ASSETS: { fetch: async () => new Response("static") } });
 }
 

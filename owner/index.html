@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Award Desk — Owner Dashboard</title>
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.15">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.17">
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
@@ -219,6 +219,26 @@ const actorHtml = (name, id, role) => {
 const fieldLabel = (k) => humanise(String(k)
   .replace(/_cents$/, "").replace(/_usd$/, "")
   .replace(/^is_/, "").replace(/_id$/, ""));
+const extractionMethodText = (r) => {
+  const m = (r && r.extraction_method) || {};
+  const g = (r && r.guardrails) || {};
+  const used = m.llm_used === true || g.llm_used === true;
+  const err = m.llm_error || g.llm_error || null;
+  const model = m.llm_model || g.llm_model || null;
+  const vision = m.vision === true || g.llm_vision === true;
+  if (used) return "Extraction: deterministic + LLM" +
+    (vision ? " vision" : "") + (model ? " (" + model + ")" : "") +
+    (vision ? " — screenshot/photo read by AI vision; image not stored; conflicts flagged."
+            : " — redacted text only; conflicts flagged.");
+  if (err) return "Extraction: deterministic only — LLM" +
+    ((r && r.source_type) === "image" ? " vision" : "") +
+    " failed (" + err + "), deterministic fallback used.";
+  if (r && r.source_type === "image")
+    return "Extraction: none — no AI vision key configured; " +
+      "human review required (ocr_required).";
+  return "Extraction: deterministic only — no LLM key configured " +
+    "on the submitting site.";
+};
 // One extracted/detail value: *_cents numbers (or numeric strings)
 // become dollars, nested objects/arrays recurse, blanks are honest.
 function fieldValueHtml(k, v) {
@@ -851,7 +871,7 @@ function renderNotFound() {
   if (state.user && el) { el.innerHTML = body; return; }
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.15" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.17" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     ${body}</div></div>`;
 }
@@ -865,7 +885,7 @@ window.addEventListener("hashchange", () => {
 function renderLogin(error) {
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.15" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.17" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     <h1>Log in as Owner</h1>
     <p class="sub">Company control room — separate from the buyer
@@ -923,7 +943,7 @@ function renderLogin(error) {
 function renderShell() {
   $("#app").innerHTML = `<div class="shell">
     <aside class="rail">
-      <div class="brand"><img src="logo.svg?v=1.2.15" alt="Award Desk logo">
+      <div class="brand"><img src="logo.svg?v=1.2.17" alt="Award Desk logo">
         <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
       <nav class="nav">${SECTIONS.map(([id, label]) =>
         `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">
@@ -2047,8 +2067,10 @@ const VIEWS = {
       .map((r) => [r.intake_id || r.id, r]));
     const notice = state.intakeNotice;
     state.intakeNotice = "";
-    return head("Intake review", "Messy-file submissions (Excel, PDF, " +
-      "email, phone notes) after PII redaction and guardrails. " +
+    return head("Intake review", "Messy-file submissions (Excel, PDF, dealer " +
+      "screenshots/photos, email, phone notes) after PII " +
+      "redaction and guardrails. Images are read by AI vision " +
+      "and never stored. " +
       "Below 95% confidence a human must review; intake never awards. " +
       "Money fields below are shown in dollars.") +
       (notice ? `<div class="err ok" role="status">${esc(notice)}</div>`
@@ -2058,9 +2080,12 @@ const VIEWS = {
           `<br>${idHtml(r.intake_id || r.id, "intake ID")}`],
         ["From", (r) => actorHtml(r.actor_name, r.actor_id,
           r.actor_role)],
-        ["Source", (r) => esc(humanise(r.source_type)) +
+        ["Source", (r) => esc(r.source_type === "image"
+            ? "Image (screenshot/photo)" : humanise(r.source_type)) +
           (r.filename ? `<br><span class="muted">${esc(r.filename)}</span>`
-            : `<br><span class="muted">Filename: Not provided</span>`)],
+            : `<br><span class="muted">Filename: Not provided</span>`) +
+          (r.image ? `<br><span class="muted">${esc(r.image.mime)} · ` +
+            `${Math.max(1, Math.round((r.image.size_bytes || 0) / 1024))} KB · not stored</span>` : "")],
         ["Status", (r) => statusPill(r.status) +
           (r.duplicate_of
             ? "<br>" + pill("Duplicate of earlier submission", "warn") +
@@ -2086,8 +2111,9 @@ const VIEWS = {
         ["Confidence", (r) => {
           const c = (r.extraction || {}).confidence;
           const v = c && (c.overall ?? c);
-          return typeof v === "number" ? Math.round(v * 100) + "%"
-            : `<span class="muted">Not provided</span>`;
+          return (typeof v === "number" ? Math.round(v * 100) + "%"
+            : `<span class="muted">Not provided</span>`) +
+            `<br><span class="muted">${esc(extractionMethodText(r))}</span>`;
         }],
         ["Redacted preview", (r) => isBlank(r.redacted_preview)
           ? `<span class="muted">Not provided</span>`

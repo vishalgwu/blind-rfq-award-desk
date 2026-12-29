@@ -20,9 +20,9 @@
     // workspace APIs are 404 and buyer/dealer accounts cannot sign
     // in here. The marketplace is wrangler.jsonc.
     "SITE": "owner",
-    "OPENAI_MODEL": "gpt-4o-mini",
+    "OPENAI_MODEL": "gpt-4o",
     "INTAKE_MAX_CHARS": "200000",
-    "INTAKE_LLM_TIMEOUT_MS": "8000",
+    "INTAKE_LLM_TIMEOUT_MS": "20000",
     "CONFIDENCE_AUTO_THRESHOLD": "0.95",
     "CONFIDENCE_REVIEW_FLOOR": "0.90",
     "SESSION_TTL_HOURS": "12",
