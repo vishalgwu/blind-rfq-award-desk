@@ -622,7 +622,18 @@ const ITEM7_TABLES_SQL = [
 // Core-schema migration version. Bump whenever ensureCoreSchema gains
 // a step; the marker row in system_secrets lets steady-state cold
 // starts skip the whole migration after one probe query.
-const CORE_SCHEMA_VERSION = "2026-12-29-batch-v7";
+const CORE_SCHEMA_VERSION = "2026-12-29-batch-v8";
+// Reset reseeds via SAMPLE_DISTRIBUTION_SQL: backfill there too.
+SAMPLE_DISTRIBUTION_SQL.push(
+  "INSERT INTO audit_events (rfq_id, entity_type, entity_id, " +
+  "actor_id, event, detail_json, created_at) " +
+  "SELECT q.rfq_id, 'quote', q.id, q.dealer_id, " +
+  "'quote_submitted', json_object('sample', json('true')), " +
+  "q.created_at FROM quotes q WHERE q.is_sample = 1 AND " +
+  "NOT EXISTS (SELECT 1 FROM audit_events a WHERE " +
+  "a.entity_type = 'quote' AND a.entity_id = q.id AND " +
+  "a.event IN ('quote_submitted','quote_resubmitted'," +
+  "'intake_confirmed'))");
 const SAMPLE_DEADLINE_ROLL_SQL =
   "UPDATE rfqs SET quote_deadline_at = " +
   "strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours') " +
@@ -632,6 +643,15 @@ const SAMPLE_DEADLINE_ROLL_SQL =
 // Seeded sample quotes/RFQs predate audit writes: backfill the
 // missing lifecycle rows so the audit tape is complete. Detail
 // carries no price/identity beyond actor (auditView anonymises).
+const NOTIFICATION_EPOCH_REPAIR_SQL = [
+  "UPDATE notifications SET created_at = COALESCE(" +
+  "(SELECT r.created_at FROM rfqs r WHERE r.id = " +
+  "notifications.rfq_id AND r.created_at > '2020-01-01'), " +
+  "strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE created_at " +
+  "IS NULL OR created_at < '2020-01-01'",
+  "UPDATE notifications SET sent_at = created_at WHERE " +
+  "sent_at IS NOT NULL AND sent_at < '2020-01-01'",
+];
 const SAMPLE_AUDIT_BACKFILL_SQL = [
   "INSERT INTO audit_events (rfq_id, entity_type, entity_id, " +
   "actor_id, event, detail_json, created_at) " +
@@ -648,7 +668,8 @@ const SAMPLE_AUDIT_BACKFILL_SQL = [
   "q.created_at FROM quotes q WHERE q.is_sample = 1 AND " +
   "NOT EXISTS (SELECT 1 FROM audit_events a WHERE " +
   "a.entity_type = 'quote' AND a.entity_id = q.id AND " +
-  "a.event = 'quote_submitted')",
+  "a.event IN ('quote_submitted','quote_resubmitted'," +
+  "'intake_confirmed'))",
 ];
 async function ensureCoreSchema(db) {
   // Never throw: a migration failure must degrade, not 503 the API.
@@ -1054,6 +1075,7 @@ async function ensureCoreSchemaInner(db) {
     // Real (non-Sample) deadlines are never touched.
     SAMPLE_DEADLINE_ROLL_SQL,
     ...SAMPLE_AUDIT_BACKFILL_SQL,
+    ...NOTIFICATION_EPOCH_REPAIR_SQL,
     "UPDATE notifications SET status='sent', " +
     "sent_at=COALESCE(sent_at,created_at) WHERE channel='in_app' " +
     "AND status='pending'",
@@ -2126,6 +2148,8 @@ function auditStmt(db, rfqId, entityType, entityId, actorId, event, detail, when
 // No external email/webhook service is connected; a drainer polls
 // status='pending' rows later (see docs/FULLSTACK.md).
 function notifyStmt(db, recipientId, eventType, rfqId, detail, when) {
+  if (!when || !(Date.parse(when) > Date.parse("2020-01-01")))
+    when = nowIso();
   return db.prepare(
     "INSERT INTO notifications (recipient_id, event_type, rfq_id, " +
     "detail_json, created_at, channel, status, sent_at) " +
@@ -6622,7 +6646,8 @@ async function handleOwnerNotifications(db, url) {
     // derived from the limit-truncated recent page above.
     db.prepare("SELECT COUNT(*) AS total, " +
       "SUM(status = 'failed') AS failed, " +
-      "SUM(status = 'pending') AS pending, " +
+      "SUM(status = 'pending' AND channel <> 'in_app') " +
+      "AS pending, " +
       "SUM(status = 'sent') AS sent, " +
       "SUM(read_at IS NULL) AS unread FROM notifications"),
   ]);
@@ -6696,16 +6721,30 @@ async function handleOwnerHealth(db, env) {
     "(SELECT COUNT(*) FROM intake_submissions) " +
     " AS intake_submissions, " +
     "(SELECT COUNT(*) FROM notifications " +
-    " WHERE status = 'pending') AS notifications_pending, " +
+    " WHERE status = 'pending' AND channel <> 'in_app') " +
+    "AS notifications_pending, " +
     "(SELECT COUNT(*) FROM agents) AS agents")
     .bind(nowIso(), nowIso()).first();
   counts.sessions_active_total =
     (counts.sessions_active || 0) +
     (counts.owner_sessions_active || 0);
+  const tables = {};
+  for (const k of ["participants", "users", "owner_users",
+      "rfqs", "quotes", "trades", "audit_events",
+      "ledger_entries", "market_observations",
+      "intake_submissions", "notifications", "agents"])
+    tables[k] = counts[k];
+  const sess = await db.prepare(
+    "SELECT (SELECT COUNT(*) FROM sessions) AS sessions, " +
+    "(SELECT COUNT(*) FROM owner_sessions) AS owner_sessions")
+    .first();
+  tables.sessions = sess.sessions;
+  tables.owner_sessions = sess.owner_sessions;
   const rec = await reconciliation(db);
   return json({ ok: rec.ok, db: true, version: VERSION,
     started_at: startedAt(), uptime_seconds: uptimeSeconds(),
-    counts, reconciliation: rec, ensure_errors: _ensureErrors,
+    counts, tables, reconciliation: rec,
+    ensure_errors: _ensureErrors,
     config: { platform_fee_bps: platformFeeBps(env),
       risk: riskConfig(env),
       trading_halted: (await riskControls(db)).trading_halted,

@@ -213,3 +213,27 @@ test("frontend guards: route stale, mismatch, filter, settings, ETA",
     assert.ok(web.includes("Buyer1-Sample-2026!"));
     assert.ok(owner.includes("Owner-Sample-2026!"));
   });
+
+test("notification epoch repaired; owner tables object", async () => {
+  const env = makeEnv();
+  const db = env.DB._sqlite;
+  db.prepare("UPDATE notifications SET created_at = " +
+    "'1970-01-01T00:00:00.000Z', sent_at = " +
+    "'1970-01-01T00:00:00.000Z' WHERE id = " +
+    "(SELECT MIN(id) FROM notifications)").run();
+  await call(env, "GET", "/api/health", buyer);
+  const bad = db.prepare("SELECT COUNT(*) n FROM notifications " +
+    "WHERE created_at < '2020-01-01' OR " +
+    "(sent_at IS NOT NULL AND sent_at < '2020-01-01')").get().n;
+  assert.equal(bad, 0);
+  const login = await call(env, "POST", "/api/auth/login",
+    { body: { email: "owner@awarddesk.example",
+      password: "Owner-Sample-2026!" } });
+  const h = await call(env, "GET", "/api/owner/health",
+    { headers: { authorization:
+      "Bearer " + login.body.session_token } });
+  assert.ok(h.body.tables.notifications > 0);
+  assert.equal(h.body.tables.owner_sessions, 1);
+  assert.equal(h.body.tables.owner_users, 1);
+  assert.equal(h.body.counts.notifications_pending, 0);
+});
