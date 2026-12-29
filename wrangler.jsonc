@@ -1,9 +1,7 @@
 {
   // Blind RFQ Award Desk — one Cloudflare Worker serves the static front
   // end (./web) and the /api/* JSON API backed by D1. Free plan only.
-  // One-time setup (docs/FULLSTACK.md): create the D1 database named
-  // "blind-rfq-award-desk" in the Cloudflare dashboard, paste its
-  // database_id below, run db/schema.sql against it, then redeploy.
+  // Setup/deploy: docs/DEPLOYMENT.md.
   "name": "blind-rfq-award-desk",
   "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
@@ -43,8 +41,6 @@
     {
       "binding": "DB",
       "database_name": "blind-rfq-award-desk",
-      // TODO(one-time setup): replace with the real D1 database_id from
-      // Cloudflare dashboard -> Storage & databases -> D1 -> blind-rfq-award-desk.
       "database_id": "4ed9d848-c8f4-4638-bd09-43149926d972"
     }
   ]

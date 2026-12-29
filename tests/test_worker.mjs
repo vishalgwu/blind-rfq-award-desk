@@ -115,7 +115,9 @@ test("health + bootstrap: seeded sample, cited data, role filtering", async () =
 
   const boot = await call(env, "GET", "/api/bootstrap", buyer);
   assert.equal(boot.status, 200);
-  assert.equal(boot.body.participants.length, 8);
+  // No id->name roster in bootstrap (public Market payload too);
+  // logged-in participants use GET /api/participants explicitly.
+  assert.deepEqual(boot.body.participants, []);
   // Buyer 1 sees only own + invited Sample requests (10 of 26), not all.
   assert.equal(boot.body.rfqs.length, 10);
   const detail = boot.body.rfqs.find((d) => d.rfq.id === "rfq-sample-1");
@@ -140,6 +142,7 @@ test("health + bootstrap: seeded sample, cited data, role filtering", async () =
 
   const mkt = await call(env, "GET", "/api/bootstrap", market);
   assert.deepEqual(mkt.body.rfqs, []); // market sees no RFQ data
+  assert.deepEqual(mkt.body.participants, []); // and no roster
 });
 
 test("blindness: dealer sees only own quote, state only, no rival price", async () => {
@@ -490,7 +493,15 @@ test("create sell RFQ + bid with expiry; buy RFQ stays dealer-quote only", async
 
 test("participants directory + health version", async () => {
   const env = makeEnv();
-  const res = await call(env, "GET", "/api/participants");
+  // Directory is not public: anonymous 401, Market 403, no roster
+  // (id->company mapping) in either error body.
+  const anon = await call(env, "GET", "/api/participants");
+  assert.equal(anon.status, 401);
+  assert.ok(!JSON.stringify(anon.body).includes("Northwind"));
+  const mkt = await call(env, "GET", "/api/participants", market);
+  assert.equal(mkt.status, 403);
+  assert.ok(!JSON.stringify(mkt.body).includes("Northwind"));
+  const res = await call(env, "GET", "/api/participants", buyer);
   assert.equal(res.status, 200);
   assert.equal(res.body.participants.length, 8);
   for (const p of res.body.participants) {
@@ -1696,12 +1707,12 @@ test("core: KYB application -> pending blocked -> approve/reject", async () => {
   const pid = apply.body.application.participant_id;
   assert.equal(apply.body.application.kyb_status, "pending");
   const pending = { role: "dealer", actor: pid };
-  // Pending cannot bid/award/list inbox; not in public directory.
+  // Pending cannot bid/award/list inbox; not in the directory.
   assert.equal((await call(env, "POST", RFQ + "/quotes",
     { ...pending, body: { ...QUOTE_BODY } })).status, 403);
   assert.equal((await call(env, "GET", "/api/dealer/inbox",
     pending)).status, 403);
-  const dir = await call(env, "GET", "/api/participants");
+  const dir = await call(env, "GET", "/api/participants", buyer);
   assert.ok(!dir.body.participants.some((p) => p.id === pid));
   assert.ok(!JSON.stringify(dir.body).includes("harbour.example"));
   // Duplicate applications get the identical generic 201 (anti-
@@ -1755,8 +1766,6 @@ test("core: KYB application -> pending blocked -> approve/reject", async () => {
 });
 
 test("regression: two same-GPU trades settle same day, books reconcile", async () => {
-  // Settled-observation UNIQUE collision used to 500 the second settle
-  // after the status flip, breaking escrow reconciliation (sim scale).
   const env = makeEnv();
   for (let i = 0; i < 2; i++) {
     const created = await call(env, "POST", "/api/rfqs",
@@ -2950,7 +2959,7 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
   assert.ok(!/fmtCents\(q\.|fmtCents\(total|fmtCents\(quote/.test(html),
     "no raw cents in buyer/dealer UI");
   assert.ok(html.includes("r.sample ? '<span class=\"badge b-sample\">Sample scenario</span>'"));
-  assert.ok(html.includes("logo.svg?v=1.2.3"));
+  assert.ok(html.includes("logo.svg?v=1.2.4"));
   assert.ok(owner.includes("detailText(r.detail)"));
   assert.ok(owner.includes("r.actor_name || r.actor_id"));
   assert.ok(owner.includes("invited_participants"));
@@ -2960,4 +2969,121 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
   const workerSrc = readFileSync(new URL("../src/worker.js", import.meta.url), "utf8");
   assert.ok(workerSrc.includes("batch-v6"));
   assert.ok(workerSrc.includes("is_sample = 1 AND status = 'open'"));
+});
+
+test("v1.2.4 residuals: blindness allowlist, intake, sell, invite, collar, reset, logout, settlement, notifications, A100 lanes", async () => {
+  const env = makeEnv();
+  const html = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
+  const owner = readFileSync(new URL("../owner/index.html", import.meta.url), "utf8");
+  // Activity/Home: bidder sees no creator/rival names or ids pre-award.
+  const act = await call(env, "GET", "/api/activity?limit=100",
+    { role: "dealer", actor: "dealer-a" });
+  const actJson = JSON.stringify(act.body);
+  for (const leak of ["Northwind AI", "Helios Compute", "Vertex Labs",
+      "Meridian Hardware", "Cobalt Systems", "buyer-1", "buyer-2",
+      "dealer-b", "dealer-c"])
+    assert.ok(!actJson.includes(leak), "activity leak: " + leak);
+  assert.ok(act.body.activity.every((a) =>
+    !/^(buyer|dealer)-/.test(a.actor_label)));
+  const boot = await call(env, "GET", "/api/bootstrap",
+    { role: "dealer", actor: "dealer-a" });
+  const auditJson = JSON.stringify(boot.body.rfqs.map((d) => d.audit));
+  for (const leak of ["Northwind AI", "Meridian Hardware", "buyer-1", "dealer-b"])
+    assert.ok(!auditJson.includes(leak), "home audit leak: " + leak);
+  assert.ok(!html.includes("return participantName(pick(a,"),
+    "frontend never maps raw actor ids to names");
+  assert.ok(html.includes('"Counterparty"'));
+  // Intake phone-note sample + history alias/newest/confidence.
+  const res = await intake(env, buyer, { source_type: "phone_note",
+    intent: "rfq",
+    content_text: "Phone note 12/26 - spoke w/ ops lead at a neocloud (call back 415-555-0132, ops@example.com). They need 4x H100 8-GPU nodes, USED or better, 12 months warranty min, delivered Austin TX within 45 days. Budget around $210k/node landed. Street address to follow after award." });
+  const f = res.body.extraction.fields;
+  assert.equal(f.grade_minimum, "USED");
+  assert.equal(f.warranty_min_months, 12);
+  assert.equal(f.delivery_city, "Austin");
+  assert.equal(f.delivery_state, "TX");
+  assert.equal(f.max_lead_days, 45);
+  // Street is required to confirm and absent from the note, so it
+  // must be asked for and rendered as a required review field;
+  // filling it in review makes confirm succeed.
+  assert.ok(res.body.extraction.missing_fields
+    .includes("delivery_street"));
+  assert.ok(res.body.extraction.questions
+    .some((q) => /street/i.test(q)));
+  assert.ok(html.includes('"delivery_city","delivery_state","delivery_street"'));
+  const confNote = await call(env, "POST",
+    `/api/intake/${res.body.intake_id}/confirm`,
+    { ...buyer, body: { fields: {
+      delivery_street: "500 Congress Ave" } } });
+  assert.equal(confNote.status, 201, JSON.stringify(confNote.body));
+  assert.equal(confNote.body.entity.delivery_city, "Austin");
+  // Intake price sanity uses one cited lane: A100 USED $230k is
+  // 3.35x the $68,750 median ask (flagged), though only 2.81x the
+  // old appraisal+ask blend (unflagged).
+  const sanity = await intake(env, dealerA, { source_type: "text",
+    intent: "quote",
+    content_text: "quote A100 grade C $230,000 per node lead time " +
+      "10 days 6 month warranty" });
+  assert.equal(sanity.body.guardrails.price_sanity.flag,
+    "price_far_above_market");
+  assert.equal(sanity.body.guardrails.price_sanity.reference_cents,
+    6875000);
+  assert.equal(sanity.body.guardrails.price_sanity.reference_metric,
+    "median_ask");
+  assert.equal(sanity.body.guardrails.price_sanity.reference_condition,
+    "USED");
+  const hist = await call(env, "GET", "/api/intake", buyer);
+  assert.ok(Array.isArray(hist.body.intakes) && hist.body.intakes.length >= 1);
+  assert.deepEqual(hist.body.intake, hist.body.intakes);
+  assert.ok(html.includes("data.intakes || data.intake"));
+  assert.ok(html.includes("conf.overall"));
+  assert.ok(html.includes("delete fields.grade"));
+  // Sell badge/copy highest.
+  assert.ok(html.includes("Sell · highest bid wins"));
+  assert.ok(html.includes("highest landed bid (highest bid wins)"));
+  assert.ok(html.includes("sideBadge(r.side)"));
+  // Invite picker side-aware + human error.
+  assert.ok(html.includes("syncInvitePicker"));
+  assert.ok(html.includes('data-role='));
+  assert.ok(html.includes("Buy requests can invite dealers only"));
+  assert.ok(html.includes('err.code === "invalid_invited_dealers"'));
+  // Collar human, no API jargon in UI/message.
+  assert.ok(html.includes("collarConfirmText"));
+  assert.ok(html.includes("Check for an extra or missing zero"));
+  const workerSrc = readFileSync(new URL("../src/worker.js", import.meta.url), "utf8");
+  assert.ok(!workerSrc.includes("Resend with price_collar_ack:true"));
+  // Reset hidden from non-owner main site.
+  assert.ok(!html.includes('id="resetBtn"'));
+  assert.ok(!html.includes('id="settingsReset"'));
+  // Logout stale DOM cleared synchronously.
+  assert.ok(html.includes("clearPrivateDom()"));
+  assert.ok(html.includes('mb.innerHTML = ""'));
+  // Settlement role UI.
+  assert.ok(html.includes("settlementStepsFor"));
+  assert.ok(html.includes("Waiting on the other party"));
+  assert.ok(html.includes("Inspection evidence (payer)"));
+  assert.ok(html.includes("body.inspection"));
+  // Notifications badge/newest/unread.
+  const notes = await call(env, "GET", "/api/notifications?limit=50",
+    { role: "dealer", actor: "dealer-a" });
+  assert.equal(typeof notes.body.unread_count, "number");
+  const times = notes.body.notifications.map((n) => n.created_at);
+  assert.deepEqual(times, [...times].sort().reverse());
+  assert.ok(html.includes('id="notifBadge"'));
+  assert.ok(html.includes("Notifications (newest first)"));
+  assert.ok(owner.includes("Newest first"));
+  // A100 lanes: appraisal vs median ask are separate series.
+  const histM = await call(env, "GET", "/api/market/history?gpu=A100", buyer);
+  const a100 = histM.body.series.filter((x) => x.gpu === "A100" &&
+    x.source_type === "real");
+  const metrics = new Set(a100.map((x) => x.metric));
+  assert.ok(metrics.has("reference_value") && metrics.has("median_ask"),
+    "A100 appraisal and median ask lanes separate: " + [...metrics]);
+  assert.ok(a100.every((x) => x.lane && x.metric && x.configuration !== undefined));
+  assert.ok(html.includes("metricLabel(g.metric)"));
+  assert.ok(html.includes("never compared with a median ask"));
+  // Sample passwords stay plain/prefilled by instruction.
+  assert.ok(html.includes("Buyer1-Sample-2026!"));
+  assert.ok(owner.includes("Owner-Sample-2026!"));
+  assert.ok(html.includes("logo.svg?v=1.2.4"));
 });

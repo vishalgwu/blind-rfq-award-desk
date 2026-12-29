@@ -123,11 +123,14 @@ async function priceCollar(db, env, rfq, landedUnitCents, condition) {
   return base;
 }
 function collarFail(collar, what) {
+  const ratio = collar.ratio === null || collar.ratio === undefined
+    ? null : Math.round(collar.ratio * 10) / 10;
   return fail(422, what + " is " +
-    (collar.status === "above" ? "above" : "below") +
-    " the price collar (" + collar.ratio + "x the cited median). " +
-    "Resend with price_collar_ack:true only if the price is intended " +
-    "(fat-finger check).", "price_collar_confirmation_required",
+    (collar.status === "above" ? "well above" : "well below") +
+    " the typical cited price" +
+    (ratio === null ? "" : " (about " + ratio + "x the cited median)") +
+    ". Check for an extra or missing zero, then confirm if the " +
+    "price is intended.", "price_collar_confirmation_required",
     { price_collar: collar });
 }
 // Kill switch singleton (risk_controls). Reads never halt; only new
@@ -287,15 +290,41 @@ async function resolveQuoteForAward(db, rfqId, presented) {
   const matches = rows.filter((q) => anonQuoteId(rfqId, q.id) === id);
   return matches.length === 1 ? matches[0] : null;
 }
-function approvalView(row, revealQuoteId = false) {
+// Viewer-aware approval view. `viewer === true` is the owner surface
+// (full row, real quote id). Participant viewers (creator or the
+// designated approver, identified by actor id) never receive the
+// other party's participant id or the winning total: pre-award that
+// pair would unmask the creator to the approver (and vice versa)
+// and publish the exact award price before it binds. They get
+// self-relative flags + the threshold the total exceeded instead;
+// the creator already knows the total from their own quote list,
+// and the approver only needs to confirm a large award, not price
+// it. trade_id is creator-only (the approver is not a trade party).
+function approvalView(row, viewer = null) {
+  if (viewer === true) {
+    return { id: row.id, rfq_id: row.rfq_id, quote_id: row.quote_id,
+      requested_by: row.requested_by,
+      approver_id: row.approver_id || null,
+      approver_kind: row.approver_id ? "participant" : "owner",
+      total_cents: row.total_cents,
+      threshold_cents: row.threshold_cents, status: row.status,
+      decided_by: row.decided_by || null,
+      decided_at: row.decided_at || null, trade_id: row.trade_id || null,
+      created_at: row.created_at, expires_at: row.expires_at };
+  }
+  const actor = typeof viewer === "string" ? viewer : null;
   return { id: row.id, rfq_id: row.rfq_id,
-    quote_id: revealQuoteId ? row.quote_id
-      : anonQuoteId(row.rfq_id, row.quote_id),
-    requested_by: row.requested_by, approver_id: row.approver_id || null,
+    quote_id: anonQuoteId(row.rfq_id, row.quote_id),
+    requested_by_you: !!actor && row.requested_by === actor,
     approver_kind: row.approver_id ? "participant" : "owner",
-    total_cents: row.total_cents, threshold_cents: row.threshold_cents,
-    status: row.status, decided_by: row.decided_by || null,
-    decided_at: row.decided_at || null, trade_id: row.trade_id || null,
+    approver_is_you: !!actor && row.approver_id === actor,
+    threshold_cents: row.threshold_cents, above_threshold: true,
+    status: row.status,
+    decided_by_you: !!actor && !!row.decided_by &&
+      row.decided_by === actor,
+    decided_at: row.decided_at || null,
+    trade_id: actor && row.requested_by === actor
+      ? row.trade_id || null : null,
     created_at: row.created_at, expires_at: row.expires_at };
 }
 // Lazy column migration for D1 databases created before core-gap columns
@@ -1554,7 +1583,20 @@ const IDENTITY_DETAIL_KEYS = new Set(["dealer_id", "dealer_name",
   "bidder_name", "actor_id", "actor_name", "participant_id",
   "participant_name", "approver_id", "decided_by", "uploaded_by",
   "signer_id", "inspector_id", "creator_id", "creator_name",
-  "buyer_id", "buyer_name", "requested_by"]);
+  "buyer_id", "buyer_name", "requested_by", "org_name", "submitter",
+  "submitter_name", "requested_by_name", "approver_name", "name",
+  "registered_by", "released_by", "updated_by", "dispute_frozen_by",
+  "dispute_resolved_by", "recipient_id", "recipient_name",
+  "invited_dealers", "invited_participants", "contact_email",
+  "email"]);
+// Any *_id / *_name / *_by detail key is identity-bearing unless it is
+// one of the opaque entity references auditView aliases separately.
+const IDENTITY_KEY_RE = /(?:^|_)(?:id|name|by)$/;
+const SAFE_DETAIL_ID_KEYS = new Set(["quote_id", "entity_id",
+  "trade_id", "rfq_id", "approval_id", "document_id",
+  "insurance_evidence_document_id", "inspection_id", "receipt_id",
+  "agent_uid", "watchlist_id", "webhook_id", "delivery_id",
+  "intake_id", "template_id", "api_key_id", "fleet_id", "policy_id"]);
 // Recursively drop identity fields whose value is not in keepIds.
 // Defence in depth for stored detail_json (audit/notifications):
 // producers do not write bidder identity there, but a legacy or
@@ -1565,8 +1607,14 @@ function scrubIdentityDetail(value, keepIds) {
   if (!value || typeof value !== "object") return value;
   const out = {};
   for (const [k, v] of Object.entries(value)) {
-    if (IDENTITY_DETAIL_KEYS.has(k) &&
+    const identityKey = IDENTITY_DETAIL_KEYS.has(k) ||
+      (IDENTITY_KEY_RE.test(k) && !SAFE_DETAIL_ID_KEYS.has(k));
+    if (identityKey &&
         !(typeof v === "string" && keepIds.has(v))) continue;
+    // A bare participant id as a value is identity too, whatever the
+    // key is called (sample ids encode the company).
+    if (typeof v === "string" && /^(?:buyer|dealer)-[a-z0-9]+$/i.test(v) &&
+        !keepIds.has(v)) continue;
     out[k] = scrubIdentityDetail(v, keepIds);
   }
   return out;
@@ -1648,8 +1696,9 @@ function auditView(row, auth, trade, ctx = {}) {
      String(row.event || "").startsWith("award_approval_"));
   const actorLabel = actorKept
     ? (row.actor_id === "system" ? "System"
+      : row.actor_id === auth.actor ? "You"
       : (ctx.actorNames && ctx.actorNames[row.actor_id]) ||
-        row.actor_id)
+        "Counterparty")
     : (ctx.quoteLabels && ctx.quoteLabels[row.entity_id]) ||
       (QUOTE_LIFECYCLE_EVENTS.has(row.event) ? "Bidder"
         : row.actor_id === creatorId ? "Creator (identity hidden)"
@@ -2054,12 +2103,19 @@ async function handleNotifications(db, auth, url) {
   const limit = pageParam(url, "limit", 50, 1, 200);
   if (limit === null)
     return fail(422, "limit must be an integer 1-200", "invalid_limit");
-  const rows = (await db.prepare(
-    "SELECT id, event_type, rfq_id, detail_json, created_at, read_at, " +
-    "channel, status, attempts, next_attempt_at, sent_at, last_error " +
-    "FROM notifications WHERE recipient_id = ? ORDER BY id DESC LIMIT ?")
-    .bind(auth.actor, limit).all()).results;
-  return json({ notifications: rows.map((r) => {
+  const [rowsRes, unreadRes] = await db.batch([
+    db.prepare(
+      "SELECT id, event_type, rfq_id, detail_json, created_at, read_at, " +
+      "channel, status, attempts, next_attempt_at, sent_at, last_error " +
+      "FROM notifications WHERE recipient_id = ? " +
+      "ORDER BY created_at DESC, id DESC LIMIT ?")
+      .bind(auth.actor, limit),
+    db.prepare("SELECT COUNT(*) AS n FROM notifications " +
+      "WHERE recipient_id = ? AND read_at IS NULL").bind(auth.actor),
+  ]);
+  const rows = rowsRes.results;
+  return json({ unread_count: unreadRes.results[0].n,
+    notifications: rows.map((r) => {
     let detail = {};
     try { detail = JSON.parse(r.detail_json || "{}"); } catch { detail = {}; }
     // Bidder/winner identity never rides a notification to anyone
@@ -2133,28 +2189,44 @@ async function getOwnRow(db, table, id, actor) {
 }
 
 // Cited median for one lane (gpu + condition + unit for the asset
-// type). Range observations contribute their midpoint. Rental
-// medians (usd_per_gpu_hour) never enter a hardware valuation.
+// type + ONE metric class). Median asks are preferred; appraisal/
+// reference values are used only when no median ask exists in the
+// lane — the two are never blended into one median (e.g. A100 used
+// node: $68,750 median ask vs $95,200 appraisal, not $81,975).
+// Same rule as citedMedian (price collar) and intake price sanity.
+// Range observations contribute their midpoint. Rental medians
+// (usd_per_gpu_hour) and Sample rows never enter a valuation.
 async function citedLaneMedian(db, gpu, condition, assetType) {
   const unit = { bare: "usd_per_gpu", node: "usd_per_node",
     rack: "usd_per_rack" }[assetType || "node"];
   const rows = (await db.prepare(
-    "SELECT source, value_cents, value_low_cents, value_high_cents, " +
-    "observed_date FROM market_observations WHERE kind = 'cited' " +
-    "AND gpu = ? AND condition = ? AND unit = ?")
+    "SELECT source, metric, value_cents, value_low_cents, " +
+    "value_high_cents, observed_date FROM market_observations " +
+    "WHERE kind = 'cited' AND is_sample = 0 AND gpu = ? " +
+    "AND condition = ? AND unit = ? " +
+    "AND metric IN ('median_ask','reference_value')")
     .bind(gpu, condition, unit).all()).results;
-  const values = rows.map((r) => r.value_cents !== null
-    ? r.value_cents
-    : (r.value_low_cents !== null && r.value_high_cents !== null
-      ? Math.round((r.value_low_cents + r.value_high_cents) / 2) : null))
-    .filter((v) => v !== null);
-  if (!values.length) return null;
+  const metric = rows.some((r) => r.metric === "median_ask")
+    ? "median_ask" : "reference_value";
+  const lane = rows.filter((r) => r.metric === metric)
+    .map((r) => ({ ...r, value: r.value_cents !== null
+      ? r.value_cents
+      : (r.value_low_cents !== null && r.value_high_cents !== null
+        ? Math.round((r.value_low_cents + r.value_high_cents) / 2)
+        : r.value_low_cents ?? r.value_high_cents) }))
+    .filter((r) => Number.isInteger(r.value) && r.value > 0);
+  if (!lane.length) return null;
+  const values = lane.map((r) => r.value);
   return { median_cents: medianCents(values), n: values.length, unit,
-    sources: [...new Set(rows.map((r) => r.source))],
-    observed_from: rows.map((r) => r.observed_date).sort()[0],
-    observed_to: rows.map((r) => r.observed_date).sort().at(-1),
-    label: "Cited median of real public data (range midpoints " +
-      "included) — not a settled trade price" };
+    metric,
+    sources: [...new Set(lane.map((r) => r.source))],
+    observed_from: lane.map((r) => r.observed_date).sort()[0],
+    observed_to: lane.map((r) => r.observed_date).sort().at(-1),
+    label: "Cited median of real public " +
+      (metric === "median_ask" ? "median asks"
+        : "appraisal/reference values") +
+      " (one metric lane only, range midpoints included) — " +
+      "not a settled trade price" };
 }
 
 // Signing key derivation: only SHA-256(secret) is stored, and that
@@ -2232,6 +2304,7 @@ async function generateRfqWatchlistAlerts(db, rfq) {
       grade_minimum: rfq.grade_minimum,
       max_price_cents: w.max_price_cents,
       cited_median_cents: cited ? cited.median_cents : null,
+      cited_metric: cited ? cited.metric : null,
       cited_label: cited ? cited.label : null,
       price_at_or_below_max: cited
         ? cited.median_cents <= w.max_price_cents : null,
@@ -2289,6 +2362,7 @@ async function evaluateWatchlistCitedPrice(db, w) {
   await alertNotify(db, w.participant_id, "price_alert", null, {
     watchlist_id: w.id, gpu: w.gpu, condition: w.condition,
     cited_median_cents: cited.median_cents, cited_n: cited.n,
+    cited_metric: cited.metric,
     cited_sources: cited.sources, max_price_cents: w.max_price_cents,
     label: cited.label,
   }, nowIso());
@@ -2348,6 +2422,8 @@ async function handleCreateWatchlist(db, auth, body) {
     cited_evaluation: { alerted: evaluation.alerted,
       cited_median_cents: evaluation.cited
         ? evaluation.cited.median_cents : null,
+      cited_metric: evaluation.cited ? evaluation.cited.metric : null,
+      cited_n: evaluation.cited ? evaluation.cited.n : null,
       label: evaluation.cited ? evaluation.cited.label
         : "No cited observations for this gpu/condition/unit lane" } },
     201);
@@ -2385,6 +2461,7 @@ async function handleEvaluateWatchlists(db, auth) {
     results.push({ watchlist_id: w.id, alerted: ev.alerted,
       deduped: !!ev.deduped,
       cited_median_cents: ev.cited ? ev.cited.median_cents : null,
+      cited_metric: ev.cited ? ev.cited.metric : null,
       max_price_cents: w.max_price_cents });
   }
   return json({ evaluated: results.length, results });
@@ -2737,9 +2814,11 @@ async function handleListWebhookDeliveries(db, auth, url) {
   return json({ deliveries: rows.map((r) => ({
     id: r.id, webhook_id: r.webhook_id, event_type: r.event_type,
     rfq_id: r.rfq_id,
-    payload: scrubQuoteIdsDetail(
-      scrubIdentityDetail(parseJsonSafe(r.payload_json, {}),
-        new Set([auth.actor])), r.rfq_id),
+    payload: (() => { const raw = parseJsonSafe(r.payload_json, {});
+      const clean = scrubQuoteIdsDetail(
+        scrubIdentityDetail(raw, new Set([auth.actor])), r.rfq_id);
+      if (raw && raw.id) clean.id = raw.id;
+      return clean; })(),
     signature: r.signature, status: r.status, attempts: r.attempts,
     next_attempt_at: r.next_attempt_at, sent_at: r.sent_at,
     last_error: r.last_error, created_at: r.created_at })) });
@@ -2757,6 +2836,7 @@ async function fleetView(db, a) {
     status: a.status, created_at: a.created_at,
     updated_at: a.updated_at,
     valuation: cited ? { value_cents: cited.median_cents,
+        metric: cited.metric,
         unit: cited.unit, n: cited.n, sources: cited.sources,
         observed_from: cited.observed_from,
         observed_to: cited.observed_to, label: cited.label }
@@ -2960,7 +3040,14 @@ function participantView(p) {
     verified: p.kyb_status === "verified", kyb_status: p.kyb_status,
     joined: p.joined_at || null };
 }
-async function handleParticipants(db) {
+// Verified-participant directory: logged-in participants only. It
+// exists so a creator can invite (incl. newly KYB-approved firms)
+// and designate an approver; served publicly it was an id->company
+// roster anyone could join against any leaked id to unmask blind
+// creators/bidders. Market/anonymous callers get nothing.
+async function handleParticipants(db, auth) {
+  if (!auth || !auth.actor || auth.role === "market")
+    return fail(403, "login required", "forbidden");
   const rows = (await db.prepare(
     "SELECT id, name, role, kyb_status, joined_at FROM participants " +
     "WHERE kyb_status = 'verified' ORDER BY role, id").all()).results;
@@ -2974,18 +3061,17 @@ async function handleBootstrap(db, auth, url) {
   const limit = url ? pageParam(url, "limit", undefined, 1, 100) : undefined;
   if (limit === null)
     return fail(422, "limit must be an integer 1-100", "invalid_limit");
-  // Participants + RFQ list in one batch, then bulk details (3 queries)
-  // + market (1 batch): ~4 round trips regardless of RFQ count.
-  const [partRes, rfqs, market] = await Promise.all([
-    db.prepare(
-      "SELECT id, name, role, kyb_status, joined_at FROM participants " +
-      "WHERE kyb_status = 'verified' ORDER BY role, id").all(),
+  // No participant roster here: bootstrap is served to the public
+  // Market view too, and bundling the id->name directory into every
+  // page load leaked it. Logged-in participants fetch the directory
+  // explicitly from GET /api/participants (invite picker / People).
+  // `participants: []` stays for shape compatibility.
+  const [rfqs, market] = await Promise.all([
     listRfqs(db, auth, limit ? { limit, offset: 0 } : {}),
     marketData(db),
   ]);
-  const participants = partRes.results.map(participantView);
   const details = await rfqDetails(db, rfqs, auth);
-  return json({ participants, rfqs: details, market,
+  return json({ participants: [], rfqs: details, market,
     rfqs_total: rfqs.length ? (rfqs[0]._total ?? rfqs.length) : 0 });
 }
 
@@ -3072,7 +3158,8 @@ async function resolveInvited(db, auth, side, body) {
         "invalid_invited_dealers") };
     if (side === "buy" && p.role !== "dealer")
       return { error: fail(422,
-        "only dealers can be invited to a buy RFQ: " + id,
+        "Buy requests can invite dealers only. Remove buyer invitees " +
+        "or switch the side to Sell.",
         "invalid_invited_dealers") };
   }
   return { invited };
@@ -3821,7 +3908,7 @@ async function handleAward(db, env, auth, rfqId, body, idemKey, bodyText) {
         return fail(409, "four-eyes approval is no longer valid " +
           "(expired or already used); request a new approval.",
           "four_eyes_approval_required",
-          { approval: approvalView(approval) });
+          { approval: approvalView(approval, auth.actor) });
     }
     return fail(409,
       "RFQ was awarded concurrently. Exactly one award is possible.",
@@ -3858,7 +3945,8 @@ async function handleAward(db, env, auth, rfqId, body, idemKey, bodyText) {
   const payload = { trade: tradeView(trade), price_collar: collar,
     exposure: exposureChecks.map((c) => exposureView(c, auth.actor)),
     four_eyes: approval ? { required: true,
-      approval: { ...approvalView(approval), status: "consumed",
+      approval: { ...approvalView(approval, auth.actor),
+        status: "consumed",
         trade_id: tradeId } }
       : { required: false,
         threshold_cents: cfg.four_eyes_threshold_cents } };
@@ -4891,8 +4979,7 @@ async function handleActivity(db, auth, url) {
   if (limit === null)
     return fail(422, "limit must be an integer 1-200", "invalid_limit");
   // One hardcoded JOIN query: visibility + blindness in WHERE, trade
-  // parties joined for audit redaction, LIMIT in SQL. (Was: 4 queries
-  // fetching 500 audit rows + every RFQ + every trade, filtered in JS.)
+  // parties joined for audit redaction, LIMIT in SQL.
   const rows = (await db.prepare(
     "SELECT a.*, t.buyer_id AS _trade_buyer, t.dealer_id AS _trade_dealer, " +
     "r.buyer_id AS _creator, wq.dealer_id AS _winner, " +
@@ -4954,8 +5041,9 @@ async function handleMarketHistory(db, url) {
     return fail(422, "gpu must be one of " + GPU_CATALOG.join(", "),
       "invalid_gpu");
   const rows = (await db.prepare(
-    "SELECT kind, gpu, configuration, condition, value_cents, " +
-    "is_sample, asset_type, observed_date FROM market_observations " +
+    "SELECT kind, source, metric, gpu, configuration, condition, " +
+    "value_cents, is_sample, asset_type, observed_date " +
+    "FROM market_observations " +
     "WHERE value_cents IS NOT NULL AND unit = 'usd_per_node' " +
     (gpu ? "AND gpu = ? " : "") +
     "ORDER BY observed_date")
@@ -4965,10 +5053,14 @@ async function handleMarketHistory(db, url) {
     const sourceType = r.kind === "cited" ? "real"
       : r.is_sample ? "sample-settled" : "settled";
     const condition = marketCondition(r.condition);
+    // Lane = metric class + configuration too: an A100 appraisal
+    // (reference_value) and an A100 median ask are different lanes
+    // and must never form one series or a change %.
+    const metric = r.metric || (r.kind === "cited" ? "cited" : "settled_trade");
     const key = [r.observed_date, r.gpu, r.asset_type || "node",
-      condition, sourceType].join("|");
+      condition, sourceType, metric, r.configuration || ""].join("|");
     if (!groups.has(key)) groups.set(key,
-      { ...r, condition, sourceType, values: [] });
+      { ...r, condition, sourceType, metric, values: [] });
     groups.get(key).values.push(r.value_cents);
   }
   const series = [...groups.values()].map((g) => ({
@@ -4976,6 +5068,9 @@ async function handleMarketHistory(db, url) {
     sku: g.gpu + " " + (g.asset_type || "node") + " " + g.condition,
     gpu: g.gpu, asset_type: g.asset_type || "node",
     condition: g.condition, configuration: g.configuration,
+    metric: g.metric, source: g.source || null,
+    lane: g.gpu + " " + (g.asset_type || "node") + " " + g.condition +
+      " · " + g.metric + (g.configuration ? " · " + g.configuration : ""),
     // Settled values suppressed below n=3 (would republish one trade).
     mark_cents: g.sourceType !== "real" && g.values.length < 3
       ? null : medianCents(g.values),
@@ -5489,7 +5584,8 @@ async function handleIntakeList(db, auth, url) {
     "SELECT * FROM intake_submissions WHERE actor_id = ? " +
     "ORDER BY created_at DESC, id DESC LIMIT ?")
     .bind(auth.actor, limit).all()).results;
-  return json({ intake: rows.map(intakeView) });
+  const intakes = rows.map(intakeView);
+  return json({ intakes, intake: intakes });
 }
 
 async function getOwnIntake(db, auth, id) {
@@ -5989,8 +6085,8 @@ async function handleFeedbackEvalExport(db, auth) {
 // winning bidder, and any invited/actual bidder on the RFQ (a rival
 // approver would learn the winning total pre-award and could
 // withdraw/resubmit to undercut it); without one, the owner queue
-// decides. Only the creator, the designated approver and the owner
-// ever see the total, so blindness for other bidders is preserved.
+// decides. approvalView withholds creator/approver ids and the
+// total from participant viewers, so blindness is preserved.
 async function fourEyesGate(db, env, auth, rfq, quote, totalCents,
     approverIdRaw) {
   const cfg = riskConfig(env);
@@ -6077,15 +6173,14 @@ async function fourEyesGate(db, env, auth, rfq, quote, totalCents,
           threshold_cents: cfg.four_eyes_threshold_cents }, when),
     ]);
   }
-  return { error: fail(409, "four-eyes approval required: award total " +
-    totalCents + " cents is above the " +
-    cfg.four_eyes_threshold_cents + "-cent threshold. A second " +
-    "approver (" + (pending.approver_id || "company owner") +
+  return { error: fail(409, "four-eyes approval required: the award " +
+    "total is above the " + cfg.four_eyes_threshold_cents +
+    "-cent threshold. A second approver (" +
+    (pending.approver_id ? "designated participant" : "company owner") +
     ") must approve before this award can bind; approval " +
     pending.id + " is pending.", "four_eyes_approval_required",
-    { approval: approvalView(pending),
-      threshold_cents: cfg.four_eyes_threshold_cents,
-      total_cents: totalCents }) };
+    { approval: approvalView(pending, auth.actor),
+      threshold_cents: cfg.four_eyes_threshold_cents }) };
 }
 // Explicit pre-request: creator asks for approval before awarding.
 async function handleRequestApproval(db, env, auth, rfqId, body) {
@@ -6120,12 +6215,11 @@ async function handleRequestApproval(db, env, auth, rfqId, body) {
     return fail(422, "award total is at or below the four-eyes " +
       "threshold; no second approval is required",
       "approval_not_required",
-      { threshold_cents: cfg.four_eyes_threshold_cents,
-        total_cents: view.landed_total_cents });
+      { threshold_cents: cfg.four_eyes_threshold_cents });
   const gate = await fourEyesGate(db, env, auth, rfq, quote,
     view.landed_total_cents, body && body.approver_id);
   if (gate.approval)
-    return json({ approval: approvalView(gate.approval),
+    return json({ approval: approvalView(gate.approval, auth.actor),
       note: "Already approved; award can bind." });
   // The gate's 409 carries the pending approval; surface it as 201
   // for the explicit request endpoint.
@@ -6134,7 +6228,6 @@ async function handleRequestApproval(db, env, auth, rfqId, body) {
     return json(payload, gate.error.status);
   return json({ approval: payload.approval,
     threshold_cents: payload.threshold_cents,
-    total_cents: payload.total_cents,
     note: "Second approver must approve before the award can bind." },
     201);
 }
@@ -6188,7 +6281,7 @@ async function decideApproval(db, approvalId, decision, deciderId,
   const fresh = await db.prepare(
     "SELECT * FROM award_approvals WHERE id = ?").bind(row.id).first();
   return json({ approval: approvalView(fresh,
-    deciderKind === "owner") });
+    deciderKind === "owner" ? true : deciderId) });
 }
 async function handleListApprovals(db, auth) {
   if (auth.role === "market" || !auth.actor)
@@ -6197,7 +6290,8 @@ async function handleListApprovals(db, auth) {
     "SELECT * FROM award_approvals WHERE requested_by = ? " +
     "OR approver_id = ? ORDER BY created_at DESC, id DESC LIMIT 100")
     .bind(auth.actor, auth.actor).all()).results;
-  return json({ approvals: rows.map((r) => approvalView(r)) });
+  return json({ approvals: rows.map((r) =>
+    approvalView(r, auth.actor)) });
 }
 async function handleRiskStatus(db, env) {
   const risk = await riskControls(db);
@@ -6478,20 +6572,31 @@ async function handleOwnerNotifications(db, url) {
   const limit = ownerLimit(url, 100);
   if (limit === null)
     return fail(422, "limit must be an integer 1-500", "invalid_limit");
-  const [rowsRes, countRes] = await db.batch([
+  const [rowsRes, countRes, totalRes] = await db.batch([
     db.prepare("SELECT n.id, n.recipient_id, p.name AS recipient_name, " +
       "n.event_type, n.rfq_id, n.detail_json, n.created_at, " +
       "n.read_at, n.channel, n.status, n.attempts, " +
       "n.next_attempt_at, n.sent_at, n.last_error " +
       "FROM notifications n " +
       "JOIN participants p ON p.id = n.recipient_id " +
-      "ORDER BY n.id DESC LIMIT ?").bind(limit),
+      "ORDER BY n.created_at DESC, n.id DESC LIMIT ?").bind(limit),
     db.prepare("SELECT channel, status, COUNT(*) AS n " +
       "FROM notifications GROUP BY channel, status " +
       "ORDER BY channel, status"),
+    // Whole-table totals: the failed badge/KPI must never be
+    // derived from the limit-truncated recent page above.
+    db.prepare("SELECT COUNT(*) AS total, " +
+      "SUM(status = 'failed') AS failed, " +
+      "SUM(status = 'pending') AS pending, " +
+      "SUM(status = 'sent') AS sent, " +
+      "SUM(read_at IS NULL) AS unread FROM notifications"),
   ]);
+  const totals = totalRes.results[0] || {};
   return json({
     counts: countRes.results,
+    totals: { total: totals.total || 0, failed: totals.failed || 0,
+      pending: totals.pending || 0, sent: totals.sent || 0,
+      unread: totals.unread || 0 },
     notifications: rowsRes.results.map((r) => ({
       ...r, detail: parseJsonSafe(r.detail_json, {}),
       detail_json: undefined })),
@@ -7033,11 +7138,8 @@ async function handleApi(request, env, url) {
           "(x-admin-token required)", "admin_required");
       return await handleKybDecision(db, safeDecode(km[1]), km[2]);
     }
-    if (path === "/api/participants" && method === "GET") {
-      const parts = await handleParticipants(db);
-      return parts.status === 200
-        ? await jsonCached(request, await parts.json()) : parts;
-    }
+    // GET /api/participants is NOT public: it is routed below,
+    // after authentication (see handleParticipants).
     if (path === "/api/reset" && method === "POST") {
       // Operator-only: requires x-admin-token matching env.ADMIN_TOKEN.
       // Unset secret = reset disabled entirely (403), never open.
@@ -7232,6 +7334,8 @@ async function handleApi(request, env, url) {
 
     if (path === "/api/risk/me" && method === "GET")
       return await handleRiskMe(db, env, auth);
+    if (path === "/api/participants" && method === "GET")
+      return await handleParticipants(db, auth);
     if (path === "/api/award-approvals" && method === "GET")
       return await handleListApprovals(db, auth);
     let apm = path.match(

@@ -31,7 +31,7 @@ shell environment into the harness only; it is never printed or stored.
 
 ## Cases
 
-`evals/intake_cases.json` — 52 cases across: phone notes, dealer
+`evals/intake_cases.json` — 54 cases across: phone notes, dealer
 emails, CSV/Excel-CSV inventories (including messy/semicolon headers),
 PDF-extracted text, screenshot OCR text with OCR errors (`H1OO`,
 `$213,OOO`), Hinglish and informal shorthand, price formats (`$213k`,
@@ -80,13 +80,10 @@ Quality targets before customer review:
 - Every trap case (per-GPU, total price, price range, OCR corruption)
   must land in `needs_review`, never silently `draft`.
 
-## Current baseline (2026-12-26, deterministic extractor, no LLM)
+## Baseline
 
-52 cases, 52 perfect, **278/278 checks (100%)**:
-
-- `pii` 12/12, `injection` 5/5 — hard gates hold.
-- `field` 137/137, `kind` 52/52, `honesty` 43/43,
-  `guardrail` 10/10, `status` 19/19.
+`npm run test:evals` must pass every case (deterministic extractor,
+no LLM); `pii` and `injection` are hard gates at 100%.
 
 ## Adding cases
 

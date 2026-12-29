@@ -27,7 +27,7 @@ export function json(body, status = 200) {
       ...API_SECURITY_HEADERS },
   });
 }
-// Public, actor-independent GETs (market, history, participants):
+// Public, actor-independent GETs (market, history):
 // ETag retained for validation, but Cache-Control is no-store like
 // every API/HTML response so logout/new-tab always sees fresh data
 // (no stale sample deadlines/counts from a cached copy).

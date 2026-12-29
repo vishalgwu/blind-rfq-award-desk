@@ -18,7 +18,7 @@
   Two live websites, one database: buyers and dealers trade on the first;
   the company owner controls everything from the second.
   <br>
-  <strong>v1.2.3 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 179 Node tests</strong>
+  <strong>v1.2.4 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 182 Node tests</strong>
 </p>
 
 <p align="center">
@@ -76,22 +76,6 @@ That creates three problems:
 
 > A quote is an opinion. A settled trade is a receipt.
 
-## What each page does
-
-| Page | What it is for |
-|---|---|
-| **Home** | Price cards, open requests, and recent activity at a glance |
-| **Requests** | Every buy and sell request; open one to see its quotes |
-| **New request** | Create a request with GPU, quantity, condition, deadline, and invited dealers |
-| **Upload file** | Drop in an Excel sheet, PDF, screenshot, or email text; the system reads it safely and fills the form for you |
-| **Prices** | Real public prices with sources, plus the settled-trade price |
-| **Research** | Why this market is broken, the evidence, and a fleet-value calculator |
-| **Activity** | A permanent record of who did what, and when |
-| **Watchlists & fleet** | Price alerts, request templates, API keys, signed webhooks, and your hardware register with cited-median values |
-| **People** | Verified buyers and dealers; new companies apply here |
-| **Settings** | Your login session and system status |
-| **Log in** | Sign in as your company (buyer or dealer); Market prices need no login |
-
 ## Three views, three levels of trust
 
 The same site looks different depending on who you are. The server — not
@@ -117,16 +101,13 @@ and covered by tests.
 
 ### Sample accounts
 
-Use only the top-right dropdowns: **Log in as Buyer ▾** shows Buyer 1,
-Buyer 2, Buyer 3 only; **Log in as Dealer ▾** shows Dealer A–E only.
-There is no homepage login list and no direct account switch: clicking an
-account first logs out the current portal, then opens that account's login
-page with its Sample email and password prefilled; clicking **Log in**
-there lands on that company's home page. The same logout-first flow works
-cross-role (for example Buyer 1 → Dealer B) and can be repeated in cycles.
-The owner signs in on the separate owner site. Seeded logins for review
-(labelled **Sample** in the site; passwords are stored only as salted
-PBKDF2 hashes):
+Use only the top-right dropdowns (**Log in as Buyer ▾** / **Log in as
+Dealer ▾**). Clicking an account logs out the current portal first,
+then opens that account's login page with its Sample email and
+password prefilled; **Log in** lands on that company's home page.
+The owner signs in on the separate owner site. Seeded logins for
+review (labelled **Sample**; passwords stored only as salted PBKDF2
+hashes):
 
 | Company | Email | Password |
 |---|---|---|
@@ -142,22 +123,16 @@ PBKDF2 hashes):
 
 ## Owner dashboard (separate site)
 
-The company owner gets a **separate control-room website** — not
-attached to the buyer/dealer site — showing the whole company:
-requests, quotes, trades, GMV, fees, escrow, settlement pipeline,
-people & KYB approvals, price marks, ledger, audit, notifications,
-watchlists & fleet, intake review, trust & disputes, policies,
-risk controls, and system health. The owner can approve or reject
-new companies, decide four-eyes approvals, halt trading, set
-exposure limits and freeze/resolve disputes, but cannot bid,
-award, or move settlement.
-Live at [blind-rfq-owner.vishalfulsundar2024.workers.dev](https://blind-rfq-owner.vishalfulsundar2024.workers.dev/)
-— **Log in as Owner** with the Sample account in the table above
-(credentials are also printed and prefilled on its login page).
-Sections: Overview, Requests, Quotes, Trades, People & KYB, Prices,
-Ledger & fees, Activity, Notifications, Watchlists & fleet
-(Workspace), Intake review, Trust & disputes, Policies,
-Risk controls, System.
+The company owner gets a **separate control-room website** showing
+the whole company (requests, quotes, trades, GMV, fees, escrow,
+settlement, KYB, prices, ledger, audit, notifications, workspace,
+intake review, trust & disputes, policies, risk controls, system
+health). The owner can approve/reject companies, decide four-eyes
+approvals, halt trading, set exposure limits and freeze/resolve
+disputes, but cannot bid, award, or move settlement. Live at
+[blind-rfq-owner.vishalfulsundar2024.workers.dev](https://blind-rfq-owner.vishalfulsundar2024.workers.dev/)
+— **Log in as Owner** with the Sample account above (also printed
+and prefilled on its login page).
 
 ## Real data, clearly labelled
 
@@ -167,20 +142,14 @@ for NVIDIA, AMD, and Intel hardware — each stored with its source and
 date. Sources include American Compute, FastGPU, and gpucompare.com;
 see [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) for every figure.
 
-Sample requests used to show the flow are labelled **Sample** and are
-never mixed with real data. The Sample board holds 26 requests and
-88 blind quotes spread across the three buyers and five dealers,
-with prices anchored near the cited observations above. The settled price is published per lane (GPU + asset type + condition),
-never averaged across lanes, stays hidden until at least three trades
-exist in that lane, and Sample trades never enter the real mark. Each
-settled trade issues one immutable receipt (SHA-256 over its canonical
-payload; corrections supersede, never edit), and the mark is the
-quantity-weighted median of receipts in a rolling 90-day window, with
-n, unit, and IQR/range dispersion published alongside it.
-Conditions use canonical terms — **NEW**, **REFURBISHED**, **USED**,
-**AS_IS** — in the UI and API; legacy grades A/B/C/D are still
-accepted on input and mapped (A=NEW, B=REFURBISHED, C=USED, D=AS_IS).
-AS_IS is its own lane, with a labelled Sample request on the board.
+Sample requests are labelled **Sample** and never mixed with real
+data: 26 requests and 88 blind quotes across the three buyers and
+five dealers, priced near the cited observations. The settled mark
+is per lane (GPU + asset type + condition), never averaged across
+lanes, hidden below three settled trades, and Sample trades never
+enter it. Conditions are **NEW / REFURBISHED / USED / AS_IS** in UI
+and API; legacy grades A/B/C/D are accepted on input and mapped
+(A=NEW, B=REFURBISHED, C=USED, D=AS_IS).
 
 ## Built for trust, risk, and proof
 
@@ -207,8 +176,6 @@ AS_IS is its own lane, with a labelled Sample request on the board.
 - **Workspace.** Watchlists and price alerts (invited-only), request
   templates, participant API keys (hash-only, cannot bind), signed
   webhook outbox, and a fleet register valued from cited medians.
-- **Grades.** NEW / REFURBISHED / USED / AS_IS everywhere; legacy
-  A/B/C/D input still maps correctly.
 - **Session coherence.** Switching accounts is logout-first; in-flight
   requests are aborted/guarded so a previous account's private data can
   never paint under a new banner; identity is revalidated on tab focus
@@ -231,39 +198,8 @@ AS_IS is its own lane, with a labelled Sample request on the board.
   in normally, and rotates it via change-password; Sample accounts are
   locked against password change so the public review logins stay stable.
 
-## Leak and debug hardening
-
-The whole code path — buyer, dealer, owner, market, anonymous,
-agent, API key, and file intake — was red-teamed with planted
-markers and independently re-audited. Fixes include: escrow scoped
-to your own trades (no subtraction leak), loser views scrubbed of
-trade progress, uniform 404s instead of existence oracles, keyed
-quote aliases that cannot be recomputed offline, agent/API-key
-scope default-deny, intake redaction of platform secrets before
-storage, CSRF origin checks, SSRF-blocked webhook hosts, atomic
-settlement with rollback, and a concurrency-safe agent hash chain.
-A later principal-architect audit (structure, role logic, session
-lifecycle, vulnerabilities, cleanup) was then worked through item by
-item: owner-login crash on the trading site, async paint-after-switch,
-multi-tab identity desync, silent logout resurrection, missing
-CSP/HSTS, expired-cookie handling, double-select/init races, session
-revocation, CSRF on all mutating methods, rate limits on expensive
-reads and per-account login failures, host separation, KYB login flow,
-dead code and stale deploy configs. See
-[`docs/SECURITY.md`](docs/SECURITY.md) for the full list and the
-honest residual risks.
-
-## Messy files, handled safely
-
-Real requests arrive as spreadsheets, PDFs, screenshots, and forwarded
-emails. The **Upload file** page accepts all of them and:
-
-- removes private data — emails, phone numbers, card numbers, addresses —
-  before anything is stored;
-- blocks hidden instructions inside files that try to force an award;
-- reads the GPU, quantity, and price, and shows a confidence score;
-- asks a human to review anything below 95% confidence;
-- never invents a missing field, and never awards on its own.
+Security fixes and residual risks are listed in
+[`docs/SECURITY.md`](docs/SECURITY.md).
 
 ## AI architecture — agents inside the project
 
@@ -310,7 +246,7 @@ Detail: [`docs/AGENT_IDENTITY.md`](docs/AGENT_IDENTITY.md),
 | Layer | Choice |
 |---|---|
 | Frontend | One fast page, plain HTML/CSS/JavaScript, no build step |
-| Backend | Cloudflare Worker — modular ES modules in `src/` (`worker.js` router/domain, 7,479 lines, plus `auth.js`, `intake.js`, `pdf.js`, `policy.js`, `ratelimit.js`, `crypto.js`, `http.js`, `constants.js`, `util.js`) |
+| Backend | Cloudflare Worker — modular ES modules in `src/` (`worker.js` router/domain, plus `auth.js`, `intake.js`, `pdf.js`, `policy.js`, `ratelimit.js`, `crypto.js`, `http.js`, `constants.js`, `util.js`) |
 | Database | Cloudflare D1 (SQLite); tables and seed data create themselves on first use |
 | Money | Integer cents everywhere; totals are always computed by the server |
 | Safety | Blind-quote privacy, atomic single-winner award, append-only audit log, double-entry ledger |
@@ -329,16 +265,12 @@ Owner dashboard ──────┘    sessions · blindness in SQL · ledger 
 - One Worker codebase serves both sites (`wrangler.jsonc`,
   `SITE=main`, and `wrangler.owner.jsonc`, `SITE=owner`); the backend
   enforces host separation, and both share one D1 database that
-  bootstraps and migrates itself — no manual SQL. A company-standard
-  cleanup split the former 9,524-line `worker.js` into focused modules
-  (7,304-line router/domain core), removed dead code, stale deploy
-  configs and duplicate schema/index definitions, and trimmed docs to
-  only what is needed — behaviour preserved, tests green throughout.
-- Version **v1.2.3**. Source of truth is GitHub `main`:
+  bootstraps and migrates itself — no manual SQL.
+- Version **v1.2.4**. Source of truth is GitHub `main`:
   `origin` → `https://github.com/vishalgwu/blind-rfq-award-desk.git`.
   Cloudflare deploys from `main`, so the live sites update only
   when a new version is committed and pushed — never by editing
-  the live site directly. Tag releases (`v1.2.3`) to mark versions.
+  the live site directly.
 
 ## Run it yourself
 
@@ -346,7 +278,7 @@ Owner dashboard ──────┘    sessions · blindness in SQL · ledger 
 npm test              # Node suites: backend, login, owner, red-team, catalog,
                       # receipts, quote types, trust, risk, workspace
 npm run test:python   # Python reference-core tests
-npm run test:evals    # file-reading quality checks (53 cases)
+npm run test:evals    # file-reading quality checks (54 cases)
 
 # Deploy buyer/dealer site (Cloudflare account required; docs/DEPLOYMENT.md)
 npx wrangler deploy
@@ -426,7 +358,7 @@ had to be true), **Action** (what was built), and **Result** (proof).
   PII/secret redaction before storage, prompt-injection flags,
   hardcoded server-side PDF reader, confidence scoring, and human
   review below 95%; missing fields are never invented. *Result:*
-  53/53 intake evals pass, including PII and injection cases.
+  54/54 intake evals pass, including PII and injection cases.
 - **Agent identity and immutable log.** *Situation:* AI agents will
   draft and check requests, but must never bind the company.
   *Task:* every agent action attributable and tamper-evident.
@@ -464,14 +396,11 @@ had to be true), **Action** (what was built), and **Result** (proof).
   hop; queries-per-request is the figure that transfers to production.
 - **Verified and deployed live.** *Situation:* a marketplace selling
   correctness cannot ship untested. *Task:* prove the rules, then
-  put it in front of people at zero cost. *Action:* 179 Node tests
+  put it in front of people at zero cost. *Action:* 182 Node tests
   (backend, auth, owner, security red-team, catalog, receipts,
   quote types, trust, risk controls, workspace), 22 Python
-  tests, and 53/53 evals; deployed two Cloudflare Workers sharing
-  one self-bootstrapping D1 database on free tiers; a later
-  principal-architect audit's findings (session coherence, host
-  separation, CSP/HSTS, KYB login, dead-code cleanup, modularizing the
-  9,524-line worker to a 7,304-line core) were fixed item by item.
+  tests, and 54/54 evals; deployed two Cloudflare Workers sharing
+  one self-bootstrapping D1 database on free tiers.
   *Result:* both websites live on free tiers, top-right dropdown
   logout-first login for Buyer 1–3 / Dealer A–E plus separate owner
   login, no manual database setup.
@@ -483,7 +412,7 @@ Short map for a new engineer (or an AI agent) reading this repo:
 - **Start here:** this README, then `docs/PRODUCT.md` (what/why) and
   `docs/ARCHITECTURE.md` (how). Price sources: `docs/DATA_SOURCES.md`.
   Threats and open risks: `docs/SECURITY.md`.
-- **Backend entry:** `src/worker.js` (7,479 lines) — Cloudflare Worker
+- **Backend entry:** `src/worker.js` — Cloudflare Worker
   router/domain core serving the site and JSON API under `/api/*`;
   focused modules beside it: `auth.js` (sessions/passwords),
   `intake.js` + `pdf.js` (messy-file reading), `policy.js`,

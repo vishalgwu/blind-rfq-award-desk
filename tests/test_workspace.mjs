@@ -94,21 +94,30 @@ async function notifications(env, who) {
 
 test("watchlist: cited-price alert on create, deduped, isolated", async () => {
   const env = makeEnv();
-  // H100 used node cited values 19.5M/19.6M cents -> median 19.55M.
+  // H100 used node: appraisal 19.5M and median ask 19.6M are
+  // separate lanes; cited median is the median-ask lane only.
   const created = await call(env, "POST", "/api/watchlists", { ...buyer,
     body: { gpu: "H100", condition: "used", max_price_cents: 20000000 } });
   assert.equal(created.status, 201, created.text);
   assert.equal(created.body.watchlist.grade, "C");
   assert.equal(created.body.cited_evaluation.alerted, true);
-  assert.equal(created.body.cited_evaluation.cited_median_cents, 19550000);
+  assert.equal(created.body.cited_evaluation.cited_median_cents, 19600000);
   const notes = await notifications(env, buyer);
   const alert = notes.find((n) => n.event_type === "price_alert");
-  assert.ok(alert && alert.detail.cited_median_cents === 19550000);
+  assert.ok(alert && alert.detail.cited_median_cents === 19600000);
   assert.match(alert.detail.label, /Cited median/);
   const again = await call(env, "POST", "/api/watchlists/evaluate",
     { ...buyer, body: {} });
   assert.equal(again.body.results[0].alerted, false);
   assert.equal(again.body.results[0].deduped, true);
+  assert.equal(created.body.cited_evaluation.cited_metric, "median_ask");
+  // A100 used node: median ask $68,750 vs appraisal $95,200. A $70k
+  // max alerts on the median-ask lane; the blended $81,975 would not.
+  const a100 = await call(env, "POST", "/api/watchlists", { ...buyer,
+    body: { gpu: "A100", condition: "used", max_price_cents: 7000000 } });
+  assert.equal(a100.body.cited_evaluation.cited_median_cents, 6875000);
+  assert.equal(a100.body.cited_evaluation.cited_metric, "median_ask");
+  assert.equal(a100.body.cited_evaluation.alerted, true);
   // Above-max watch does not alert; invalid input rejected.
   const high = await call(env, "POST", "/api/watchlists", { ...buyer,
     body: { gpu: "H100", condition: "new", max_price_cents: 100 } });
@@ -295,16 +304,25 @@ test("fleet register: cited-median valuation, serial, isolation",
         asset_type: "node", location_city: "Austin",
         location_state: "TX", location_country: "US" } });
     assert.equal(created.status, 201, created.text);
-    assert.equal(created.body.asset.valuation.value_cents, 19550000);
-    assert.equal(created.body.asset.valuation.n, 2);
+    assert.equal(created.body.asset.valuation.value_cents, 19600000);
+    assert.equal(created.body.asset.valuation.n, 1);
+    assert.equal(created.body.asset.valuation.metric, "median_ask");
+    assert.deepEqual(created.body.asset.valuation.sources, ["FastGPU"]);
     assert.match(created.body.asset.valuation.label, /Cited median/);
     assert.equal((await call(env, "POST", "/api/fleet", { ...dealerA,
       body: { serial: "SN-001", gpu: "A100", condition: "used",
         location_city: "Dallas" } })).status, 409);
     // Same serial under another participant is a different register.
-    assert.equal((await call(env, "POST", "/api/fleet", { ...dealerB,
+    // A100 used valuation is the $68,750 median-ask lane, never the
+    // $81,975 blend with the $95,200 appraisal.
+    const a100 = await call(env, "POST", "/api/fleet", { ...dealerB,
       body: { serial: "SN-001", gpu: "A100", condition: "used",
-        location_city: "Dallas" } })).status, 201);
+        location_city: "Dallas" } });
+    assert.equal(a100.status, 201);
+    assert.equal(a100.body.asset.valuation.value_cents, 6875000);
+    assert.equal(a100.body.asset.valuation.metric, "median_ask");
+    assert.equal(a100.body.asset.valuation.n, 1);
+    assert.deepEqual(a100.body.asset.valuation.sources, ["FastGPU"]);
     // No cited refurbished lane: value stays null, never invented.
     const refurb = await call(env, "POST", "/api/fleet", { ...dealerA,
       body: { serial: "SN-002", gpu: "H100", condition: "refurbished",
@@ -318,7 +336,7 @@ test("fleet register: cited-median valuation, serial, isolation",
     assert.equal(updated.body.asset.status, "listed");
     const list = await call(env, "GET", "/api/fleet", dealerA);
     assert.equal(list.body.summary.count, 2);
-    assert.equal(list.body.summary.total_valuation_cents, 19550000);
+    assert.equal(list.body.summary.total_valuation_cents, 19600000);
   });
 
 test("owner workspace: counts + fleet, no secrets, owner-only", async () => {
@@ -339,7 +357,7 @@ test("owner workspace: counts + fleet, no secrets, owner-only", async () => {
   assert.equal(ws.status, 200, ws.text);
   assert.equal(ws.body.counts.fleet_assets, 1);
   assert.equal(ws.body.counts.api_keys_active, 1);
-  assert.equal(ws.body.fleet[0].valuation.value_cents, 19550000);
+  assert.equal(ws.body.fleet[0].valuation.value_cents, 19600000);
   assert.ok(!ws.text.includes("key_hash"));
   assert.ok(!ws.text.includes("secret_hash"));
 });

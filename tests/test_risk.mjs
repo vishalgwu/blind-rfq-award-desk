@@ -295,7 +295,18 @@ test("four-eyes: designated participant approves, then award binds once",
     assert.equal(first.body.code, "four_eyes_approval_required");
     const approval = first.body.approval;
     assert.equal(approval.status, "pending");
-    assert.equal(approval.approver_id, "buyer-2");
+    // Participant view: no creator/approver ids, no total pre-award.
+    assert.equal(approval.approver_id, undefined);
+    assert.equal(approval.requested_by, undefined);
+    assert.equal(approval.decided_by, undefined);
+    assert.equal(approval.total_cents, undefined);
+    assert.equal(first.body.total_cents, undefined);
+    assert.ok(!first.body.error.includes("buyer-2"));
+    assert.ok(!first.body.error.includes("21000000"));
+    assert.equal(approval.requested_by_you, true);
+    assert.equal(approval.approver_is_you, false);
+    assert.equal(approval.approver_kind, "participant");
+    assert.equal(approval.above_threshold, true);
     // Nothing bound yet.
     let detail = await call(env, "GET", `/api/rfqs/${id}`, buyer);
     assert.equal(detail.body.trade, null);
@@ -319,6 +330,15 @@ test("four-eyes: designated participant approves, then award binds once",
     // Designated approver sees it in their list; a rival does not.
     const list = await call(env, "GET", "/api/award-approvals", buyer2);
     assert.equal(list.body.approvals.length, 1);
+    // Approver view is redacted too: no creator id, no total.
+    const seen = list.body.approvals[0];
+    assert.equal(seen.requested_by, undefined);
+    assert.equal(seen.approver_id, undefined);
+    assert.equal(seen.total_cents, undefined);
+    assert.equal(seen.requested_by_you, false);
+    assert.equal(seen.approver_is_you, true);
+    assert.ok(!JSON.stringify(seen).includes("buyer-1"));
+    assert.ok(!JSON.stringify(seen).includes("21000000"));
     const rival = await call(env, "GET", "/api/award-approvals", dealerC);
     assert.equal(rival.body.approvals.length, 0);
     const ok = await call(env, "POST",
@@ -326,6 +346,9 @@ test("four-eyes: designated participant approves, then award binds once",
       { ...buyer2, body: {} });
     assert.equal(ok.status, 200);
     assert.equal(ok.body.approval.status, "approved");
+    assert.equal(ok.body.approval.total_cents, undefined);
+    assert.equal(ok.body.approval.requested_by, undefined);
+    assert.equal(ok.body.approval.decided_by_you, true);
     const done = await award(env, id, q.body.quote.id);
     assert.equal(done.status, 200, JSON.stringify(done.body));
     assert.equal(done.body.four_eyes.approval.status, "consumed");
@@ -440,4 +463,62 @@ test("four-eyes by alias: approval views alias, owner keeps real id",
     assert.equal(done.status, 200, JSON.stringify(done.body));
     assert.equal(done.body.trade.quote_id, "quote-sample-b");
     assert.equal(done.body.four_eyes.approval.quote_id, alias);
+  });
+
+test("directory private; newly approved participant is invitable; " +
+  "invite picker loads it dynamically", async () => {
+    const env = makeEnv({ ADMIN_TOKEN: "test-admin-token" });
+    // Anonymous / Market: no roster at all.
+    assert.equal((await call(env, "GET", "/api/participants")).status,
+      401);
+    assert.equal((await call(env, "GET", "/api/participants",
+      { role: "market" })).status, 403);
+    for (const who of [buyer, { role: "market" }]) {
+      const boot = await call(env, "GET", "/api/bootstrap", who);
+      assert.deepEqual(boot.body.participants, []);
+    }
+    const apply = await call(env, "POST", "/api/participants/apply", {
+      body: { org_name: "Harbour Compute Ltd", type: "dealer",
+        region: "HK", contact_email: "ops@harbour.example" } });
+    assert.equal(apply.status, 201, JSON.stringify(apply.body));
+    const pid = apply.body.application.participant_id;
+    let dir = await call(env, "GET", "/api/participants", buyer);
+    assert.equal(dir.status, 200);
+    assert.ok(!dir.body.participants.some((x) => x.id === pid),
+      "pending applicant must not be in the directory");
+    const ok = await call(env, "POST",
+      `/api/participants/${pid}/approve`,
+      { headers: { "x-admin-token": "test-admin-token" } });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    // Immediately invitable: directory carries the new firm...
+    dir = await call(env, "GET", "/api/participants", buyer);
+    const entry = dir.body.participants.find((x) => x.id === pid);
+    assert.ok(entry, "newly approved participant in directory");
+    assert.equal(entry.name, "Harbour Compute Ltd");
+    assert.equal(entry.role, "dealer");
+    assert.equal(entry.verified, true);
+    // ...and an RFQ inviting only them is visible to them.
+    const created = await call(env, "POST", "/api/rfqs", { ...buyer,
+      body: { gpu: "H100", quantity: 1, grade_minimum: "C",
+        warranty_min_months: 0, max_lead_days: 60,
+        delivery_city: "Austin", delivery_state: "TX",
+        delivery_street: "1 Main St", invited_dealers: [pid] } });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.deepEqual(created.body.rfq.invited_dealers, [pid]);
+    const seen = await call(env, "GET",
+      `/api/rfqs/${created.body.rfq.id}`,
+      { role: "dealer", actor: pid });
+    assert.equal(seen.status, 200, JSON.stringify(seen.body));
+    // Picker is dynamic: fetched directory, no hardcoded sample
+    // roster, no client id->name map; sample logins untouched.
+    const html = readFileSync(new URL("../web/index.html",
+      import.meta.url), "utf8");
+    assert.ok(html.includes('id="inviteOptions"'));
+    assert.ok(html.includes('api("/api/participants")'));
+    assert.ok(!html.includes('["dealer-a","dealer"'),
+      "hardcoded invite roster removed");
+    assert.ok(!html.includes("function participantName"),
+      "client id->name map removed");
+    assert.ok(html.includes("Buyer1-Sample-2026!"));
+    assert.ok(html.includes("DealerE-Sample-2026!"));
   });

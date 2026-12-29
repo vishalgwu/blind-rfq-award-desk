@@ -111,8 +111,10 @@ redacted extracted text, exactly like every other source.
    deterministic result with `llm_error` recorded. The key is read
    from the environment, never logged, stored or returned.
 6. **Hardcore validation** — catalog pinning, quantity/warranty/lead
-   ranges, price sanity against cited market observations (unit price
-   >3× or <0.2× the cited reference median is flagged
+   ranges, price sanity against one cited lane (same GPU + condition
+   + `usd_per_node`, non-sample, median asks preferred over
+   appraisal/reference values — never blended; unit price
+   >3× or <0.2× that lane's median is flagged
    `price_far_above/below_market`), SHA-256 duplicate detection per
    actor, schema errors listed explicitly.
 7. **Confidence + questions, no invention** — per-field confidence and

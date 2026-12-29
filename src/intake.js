@@ -686,7 +686,8 @@ export function extractDeterministic(text, sourceType, intent) {
     set("warranty_months", unit.startsWith("y") ? n * 12 : n, 0.9);
   }
   m = text.match(/(?:max\s+)?lead\s*(?:time)?\s*[:=]?\s*(\d{1,3})\s*(days?|weeks?)/i) ||
-    text.match(/(?:delivery|ship(?:s|ping)?|available)\s+(?:in|within)\s+(\d{1,3})\s*(days?|weeks?)/i) ||
+    text.match(/(?:delivery|delivered|ship(?:s|ping)?|available)\b[^.\n]{0,60}?\b(?:in|within)\s+(\d{1,3})\s*(days?|weeks?)/i) ||
+    text.match(/\bwithin\s+(\d{1,3})\s*(days?|weeks?)\b/i) ||
     text.match(/(\d{1,3})[-\s]day\s+lead/i) ||
     text.match(/(\d{1,3})\s*days?\s+ke\s+andar/i) ||
     text.match(/delivery\b[^.\n]{0,40}?(\d{1,3})\s*(days?|weeks?)\b/i);
@@ -729,10 +730,16 @@ export function extractDeterministic(text, sourceType, intent) {
     // "deliver to Austin, TX", "ship to San Jose, CA", "delivery TX",
     // "pickup in Ohio", "delivery Texas mein" — code or name, anywhere
     // in a delivery/pickup/location context, then name fallback.
+    const cityM = text.match(
+      /(?:deliver\w*|ship\w*|pickup|located|delivery)\b[^.\n]{0,30}?\b(?:to|in|at)?\s*([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,2})\s*,?\s+([A-Z]{2})\b/);
     const codeM = text.match(/delivery_state\s*[:=]\s*([A-Z]{2})\b/i) ||
+      (cityM && US_STATES[cityM[2]] ? [cityM[0], cityM[2]] : null) ||
       text.match(/(?:deliver\w*|ship\w*|pickup|located|delivery)\b[^.\n]{0,50}?,\s*([A-Z]{2})\b/) ||
       text.match(/\bdelivery\s+([A-Z]{2})\b/) ||
       text.match(/,\s*([A-Z]{2})\b(?=[.\s]|$)/);
+    if (cityM && US_STATES[cityM[2]] &&
+        !/^(?:deliver\w*|ship\w*|delivery|pickup|located)$/i.test(cityM[1]))
+      set("delivery_city", cityM[1].trim(), 0.88);
     if (codeM && US_STATES[codeM[1]]) set("delivery_state", codeM[1], 0.88);
     else if (!fields.delivery_state) {
       const names = Object.entries(US_STATES)
@@ -775,6 +782,16 @@ export function extractDeterministic(text, sourceType, intent) {
     else kind = "unknown";
   }
   if (kind === "inventory" && !fields.side) set("side", "sell", 0.7);
+  // Canonical RFQ aliases so review/confirm never show duplicates:
+  // extraction speaks grade/warranty_months/max_lead_days, the RFQ
+  // schema speaks grade_minimum/warranty_min_months/max_lead_days.
+  if (kind === "rfq") {
+    if (fields.grade !== undefined) set("grade_minimum", fields.grade, confidence.grade || 0.8);
+    if (fields.warranty_months !== undefined)
+      set("warranty_min_months", fields.warranty_months, confidence.warranty_months || 0.8);
+  }
+  if (fields.max_lead_days !== undefined && fields.lead_days === undefined)
+    fields.lead_days = fields.max_lead_days;
   return { kind, fields, confidence, review_flags: reviewFlags,
     ocr_normalized: ocrNormalized, schema_errors: schemaErrors };
 }
@@ -960,8 +977,12 @@ export async function llmExtract(env, redactedText) {
 }
 
 const INTAKE_REQUIRED = {
+  // delivery_street is required to create the RFQ on confirm, and a
+  // street in the source text is PII-redacted before extraction, so
+  // it is normally missing here and must be asked for in review
+  // (e.g. the phone-note sample: "street address to follow").
   rfq: ["side", "gpu", "quantity", "grade", "warranty_months",
-    "max_lead_days", "delivery_state"],
+    "max_lead_days", "delivery_state", "delivery_street"],
   quote: ["gpu", "unit_cents", "grade", "max_lead_days", "warranty_months"],
   inventory: ["gpu", "quantity", "grade"],
   unknown: ["gpu", "quantity"],
@@ -978,6 +999,8 @@ const INTAKE_QUESTIONS = {
   delivery_country: "Which country is delivery/pickup in (ISO code)?",
   delivery_region: "Which state/province/territory (region) is " +
     "delivery/pickup in?",
+  delivery_street: "What is the delivery street address? " +
+    "(Kept private until award; required to confirm.)",
   unit_cents: "What is the unit price per node?",
   rfq_id: "Which open RFQ is this quote for?",
 };
@@ -1026,29 +1049,52 @@ export async function validateExtraction(db, extraction) {
     schemaErrors.push("currency_invalid");
 
   let priceSanity = null;
-  if (fields.gpu && fields.unit_cents) {
+  // One cited lane only, mirroring the quote price collar: same GPU +
+  // condition + unit, non-sample, and one metric class (median asks
+  // preferred, else appraisal/reference values). Blending every cited
+  // row for the GPU would mix e.g. the A100 used appraisal
+  // (reference_value) with the A100 used median ask, and new with
+  // used. No condition -> no lane is picked (grade is already a
+  // missing-field question, so the intake still needs review).
+  const sanityCondition = normalizeCondition(fields.grade ||
+    fields.grade_minimum || fields.condition_minimum);
+  if (fields.gpu && fields.unit_cents && sanityCondition) {
     const rows = (await db.prepare(
-      "SELECT value_cents, value_low_cents, value_high_cents FROM " +
-      "market_observations WHERE kind = 'cited' AND gpu = ? " +
-      "AND unit = 'usd_per_node'").bind(fields.gpu).all()).results;
-    const refs = rows.map((r) => r.value_cents ??
-      (r.value_low_cents && r.value_high_cents
-        ? Math.round((r.value_low_cents + r.value_high_cents) / 2) : null))
-      .filter(Boolean);
+      "SELECT metric, value_cents, value_low_cents, value_high_cents " +
+      "FROM market_observations WHERE kind = 'cited' " +
+      "AND is_sample = 0 AND gpu = ? AND unit = 'usd_per_node' " +
+      "AND condition = ? " +
+      "AND metric IN ('median_ask','reference_value')")
+      .bind(fields.gpu, sanityCondition.toLowerCase()).all()).results;
+    const metric = rows.some((r) => r.metric === "median_ask")
+      ? "median_ask" : "reference_value";
+    const refs = rows.filter((r) => r.metric === metric)
+      .map((r) => r.value_cents ??
+        (r.value_low_cents !== null && r.value_high_cents !== null
+          ? Math.round((r.value_low_cents + r.value_high_cents) / 2)
+          : r.value_low_cents ?? r.value_high_cents))
+      .filter((v) => Number.isInteger(v) && v > 0);
     if (refs.length) {
       const ref = medianCents(refs);
       const ratio = fields.unit_cents / ref;
       if (ratio > 3 || ratio < 0.2)
         priceSanity = { flag: ratio > 3 ? "price_far_above_market"
             : "price_far_below_market",
+          reference_cents: ref, reference_n: refs.length,
+          reference_metric: metric,
+          reference_condition: sanityCondition,
           detail: "unit price is " + ratio.toFixed(2) +
-            "x the cited " + fields.gpu + " reference median (" +
-            ref + " cents); verify before confirming" };
+            "x the cited " + fields.gpu + " " + sanityCondition +
+            " " + (metric === "median_ask" ? "median-ask"
+              : "appraisal/reference") + " median (" + ref +
+            " cents, n=" + refs.length +
+            "); verify before confirming" };
     }
   }
   const required = INTAKE_REQUIRED[kind] || INTAKE_REQUIRED.unknown;
   const missing = required.filter((f) => fields[f] === undefined ||
-    fields[f] === null);
+    fields[f] === null ||
+    (typeof fields[f] === "string" && !fields[f].trim()));
   // Non-US delivery satisfies the location requirement with
   // country + region; region alone missing is asked for by name.
   if (fields.delivery_country && fields.delivery_country !== "US") {

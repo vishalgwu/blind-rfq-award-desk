@@ -1,6 +1,6 @@
 // RED-TEAM tests: hostile dealer / CTO reviewer against src/worker.js.
 // Assertions encode the SECURE behaviour. A failing test is a finding
-// (see docs/private/REDTEAM.md) — do not weaken assertions to go green.
+// Do not weaken assertions to go green.
 // Run: node --test tests/test_redteam.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -516,8 +516,6 @@ test("RT intake: oversize/binary/empty rejected without 500", async (t) => {
 });
 
 // ---------------------------------------------- data-leak cross-verify
-// (2026-12-26) Leaks found by red-team probe and fixed; these tests
-// pin the secure behaviour.
 const buyer2 = { role: "buyer", actor: "buyer-2" };
 test("RT leak: escrow/reconciliation scoped to own trades only", async () => {
   const env = makeEnv();

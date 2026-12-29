@@ -1255,6 +1255,34 @@
         "missing_fields": [],
         "guardrails": {}
       }
+    },
+    {
+      "id": "phone-note-builtin-sample",
+      "category": "phone_note",
+      "source_type": "phone_note",
+      "intent": "rfq",
+      "actor": {
+        "role": "buyer",
+        "actor": "buyer-1"
+      },
+      "input": "Phone note 12/26 - spoke w/ ops lead at a neocloud (call back 415-555-0132, ops@example.com). They need 4x H100 8-GPU nodes, USED or better, 12 months warranty min, delivered Austin TX within 45 days. Budget around $210k/node landed. Street address to follow after award.",
+      "expected": {
+        "kind": "rfq",
+        "fields": {
+          "side": "buy",
+          "gpu": "H100",
+          "quantity": 4,
+          "grade": "USED",
+          "grade_minimum": "USED",
+          "warranty_months": 12,
+          "warranty_min_months": 12,
+          "max_lead_days": 45,
+          "delivery_city": "Austin",
+          "delivery_state": "TX"
+        },
+        "missing_fields": ["delivery_street"],
+        "guardrails": {}
+      }
     }
   ]
 }

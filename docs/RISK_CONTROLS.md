@@ -66,9 +66,11 @@ pre-request via `POST /api/rfqs/:id/award-approvals`.
 - `approver_id` in the award/request body designates a verified
   participant — never the creator, never the winning bidder, and
   never any invited/actual bidder on the RFQ (a rival approver
-  would see the winning total and could undercut it pre-award). Only
-  that participant (or the owner) can decide, and only they and the
-  creator see the approval total, so rival blindness is preserved.
+  would learn the award is above threshold and could undercut it
+  pre-award). Only that participant (or the owner) can decide.
+  Participant approval views withhold creator/approver ids and the
+  total (`requested_by_you` / `approver_is_you` / threshold only);
+  the full row is owner-only, so blindness is preserved.
   Approval views carry `quote_id` only, never dealer identity, and
   every ineligible approver gets the same generic
   `invalid_approver` error (no probing oracle for the anonymised

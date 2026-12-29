@@ -80,10 +80,15 @@ test("owner: login role owner, not a participant, sees whole company",
     const me = await call(env, "GET", "/api/auth/me",
       { headers: owner.headers });
     assert.equal(me.body.user.role, "owner");
-    // Owner is not in the participant directory / counts.
-    const parts = await call(env, "GET", "/api/participants");
+    // Owner is not in the participant directory / counts, and the
+    // directory itself is not public (anonymous gets 401, no roster).
+    const anonParts = await call(env, "GET", "/api/participants");
+    assert.equal(anonParts.status, 401);
+    const parts = await call(env, "GET", "/api/owner/participants",
+      { headers: owner.headers });
     assert.equal(parts.body.participants.length, 8);
-    assert.ok(!JSON.stringify(parts.body).includes("owner"));
+    assert.ok(!parts.body.participants.some((x) =>
+      x.id === "owner-1" || x.role === "owner"));
 
     for (const path of OWNER_GETS) {
       const r = await call(env, "GET", path, { headers: owner.headers });
@@ -244,11 +249,14 @@ test("leak: anon/market surface, malformed cookie, apply enumeration",
           "/api/market", "/api/market/history", "/api/participants",
           "/api/bootstrap"]) {
         const r = await call(env, "GET", path, { headers });
-        assert.equal(r.status, 200, path);
+        // Participant directory is authenticated-only now.
+        assert.equal(r.status,
+          path === "/api/participants" ? 401 : 200, path);
         const text = JSON.stringify(r.body);
         for (const marker of ["adm-marker", "sk-marker",
             "password_hash", "token_hash", "secret_hash",
-            "1200 Sample Industrial", "contact_email"])
+            "1200 Sample Industrial", "contact_email",
+            "Northwind AI", "Apex Silicon"])
           assert.ok(!text.includes(marker), path + " leaked " + marker);
       }
       // Health/risk disclose no global activity counts to anon.
@@ -346,4 +354,78 @@ test("owner UI: sample login stays public/prefilled; auth race guards",
     assert.match(html, /visibilitychange/);
     assert.match(html, /addEventListener\("storage"/);
     assert.match(html, /revalidateIdentity/);
+  });
+
+test("cited lanes + range fields + notif badge/cache freshness",
+  async () => {
+    const env = makeEnv();
+    const owner = await login(env, OWNER);
+    // API: cited rows carry value_low/high_cents; range-only rows
+    // exist (value_cents null) and lanes cover appraisal/ask/rental.
+    const market = await call(env, "GET", "/api/owner/market",
+      { headers: owner.headers });
+    assert.equal(market.status, 200);
+    const obs = market.body.observations;
+    assert.equal(obs.length, market.body.cited_count);
+    const laneOf = (r) => r.metric === "reference_value" ? "appraisal"
+      : r.metric === "median_ask" ? "ask"
+      : String(r.metric).startsWith("rental") ? "rental" : "other";
+    const lanes = {};
+    for (const r of obs) lanes[laneOf(r)] = (lanes[laneOf(r)] || 0) + 1;
+    assert.ok(lanes.appraisal > 0 && lanes.ask > 0 && lanes.rental > 0,
+      JSON.stringify(lanes));
+    assert.equal(Object.values(lanes).reduce((a, b) => a + b, 0),
+      obs.length);
+    const rangeOnly = obs.filter((r) => r.value_cents === null);
+    assert.ok(rangeOnly.length > 0);
+    assert.ok(rangeOnly.every((r) =>
+      Number.isInteger(r.value_low_cents) &&
+      Number.isInteger(r.value_high_cents) &&
+      r.value_low_cents <= r.value_high_cents));
+    assert.ok(obs.filter((r) => r.unit === "usd_per_gpu_hour")
+      .every((r) => laneOf(r) === "rental"));
+
+    // Whole-table failed count: seed beyond any page derivation.
+    const ins = env.DB._sqlite.prepare(
+      "INSERT INTO notifications (recipient_id, event_type, rfq_id," +
+      " detail_json, created_at, channel, status, attempts," +
+      " last_error) VALUES ('buyer-1','award',NULL,'{}'," +
+      " '2026-12-28T00:00:00.000Z',?,?,1,'boom')");
+    ins.run("email", "failed"); ins.run("webhook", "failed");
+    ins.run("email", "pending");
+    const notifs = await call(env, "GET",
+      "/api/owner/notifications?limit=1", { headers: owner.headers });
+    assert.equal(notifs.status, 200);
+    assert.equal(notifs.body.notifications.length, 1); // page truncated
+    assert.equal(notifs.body.totals.failed, 2); // totals are not
+    assert.equal(notifs.body.totals.pending, 1);
+    assert.ok(notifs.body.totals.total >= 3);
+    assert.ok(notifs.body.totals.unread >= 3);
+    const ov = await call(env, "GET", "/api/owner/overview",
+      { headers: owner.headers });
+    assert.equal(ov.body.kpis.notifications_failed, 2);
+
+    // Owner UI: lane-separated cited tables, range-only rendering,
+    // failed badge, stale-while-revalidate cache.
+    const ownerHtml = readFileSync(
+      new URL("../owner/index.html", import.meta.url), "utf8");
+    for (const text of ["Appraisal / reference values", "Median asks",
+        "Rental list prices", "range only — no point value",
+        "value_low_cents", "value_high_cents", "data-notif-badge",
+        "updateNotifBadgeFrom", "sectionSeq", "cached.html",
+        "data-kyb-dismiss"])
+      assert.ok(ownerHtml.includes(text), "owner missing " + text);
+    assert.ok(!ownerHtml.includes("range_low_cents"));
+    // Sample owner password stays plain/prefilled by design.
+    assert.ok(ownerHtml.includes('value="Owner-Sample-2026!"'));
+    assert.ok(ownerHtml.includes('type="text"'));
+
+    // Main UI: cited range uses the API's value_* field names.
+    const webHtml = readFileSync(
+      new URL("../web/index.html", import.meta.url), "utf8");
+    assert.ok(webHtml.includes("o.value_low_cents"));
+    assert.ok(webHtml.includes("o.value_high_cents"));
+    assert.ok(!webHtml.includes("range_low_cents"));
+    assert.ok(!webHtml.includes("range_high_cents"));
+    assert.ok(webHtml.includes("range only — no point value"));
   });

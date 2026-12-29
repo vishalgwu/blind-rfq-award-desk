@@ -130,9 +130,9 @@ visible on the board.
 | Endpoint | Who | Notes |
 |---|---|---|
 | `GET /api/health` | anyone | `{ok, db, version, started_at, uptime_seconds, counts, reconciliation}`; 503 if books don't reconcile |
-| `GET /api/participants` | anyone | directory `{id, name, role, verified, joined}` — no private fields |
+| `GET /api/participants` | buyer/dealer (logged in) | verified directory `{id, name, role, verified, joined}` for invite/approver pickers — anonymous 401, Market 403; never public (id→company roster) |
 | `GET /api/activity?limit=` | buyer/dealer | recent audit events, role-filtered; rival `quote_submitted` events and winning amounts never shown to non-parties |
-| `GET /api/bootstrap` | any role | `{participants, rfqs:[detail…], market}` role-filtered |
+| `GET /api/bootstrap` | any role | `{participants: [], rfqs:[detail…], market}` role-filtered; no participant roster (directory is the authenticated endpoint above) |
 | `GET /api/rfqs?status=&side=&gpu=&limit=&offset=` | buyer/dealer | own + open + involved, blind-filtered details; `{rfqs, total, limit, offset}` (limit 1–100, default 50) |
 | `POST /api/rfqs` | buyer (buy) / any verified (sell) | `{side?, gpu?, catalog_sku?, asset_type?, ram_gb_min?, nic_gbps?, cooling?, quote_deadline_at?, quantity, grade_minimum, warranty_min_months, max_lead_days, delivery_city, delivery_state?, delivery_country?, delivery_region?, delivery_street}` → 201. Delivery: `delivery_country` ISO2 (default `US`) + `delivery_region` text; US requires USPS `delivery_state`, non-US requires region and returns `delivery_state: null` (Frankfurt DE is Germany, never Delaware). Dealers/bidders see country + region/state only; city/street creator-only pre-award, all countries. `catalog_sku` (slug from `src/catalog.json`, bare/node/rack incl. AMD/Intel) derives gpu+asset_type; contradictions 422, never remapped. gpu-only stays backward compatible (asset_type defaults `node`). Config axes validated: ram 0–8192, nic ∈ 25/50/100/200/400/800/1600, cooling air/liquid_direct/liquid_rear_door/hybrid. `quote_deadline_at` defaults created+48h |
 | `GET /api/dealer/inbox?limit=` | buyer/dealer | open RFQs the actor can still bid on, soonest quote deadline first: `{inbox:[{rfq, time_remaining_seconds, own_quote, can_bid}]}`. Blind: own quote only, no rival quotes/counts/prices, delivery state only |

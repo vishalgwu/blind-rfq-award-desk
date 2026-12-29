@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Award Desk — Owner Dashboard</title>
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.3">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.4">
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
@@ -29,6 +29,7 @@
   .nav button.on{background:var(--c-9);font-weight:700;
     box-shadow:0 1px 6px rgba(38,38,38,.08)}
   .rail .sp{flex:1}
+  .nav button .pill{margin-left:auto}
   .who{font-size:12px;color:var(--c-12);padding:8px;line-height:1.5}
   main{flex:1;padding:18px 18px 40px 4px;min-width:0}
   .card{background:var(--c-9);border-radius:28px;padding:26px 28px;
@@ -195,10 +196,84 @@ function table(cols, rows, emptyText) {
 // captured an older gen must not render or repopulate the cache.
 const state = { user: null, section: "overview", cache: {}, error: "",
   gen: 0, loginBusy: false, logoutBusy: false,
-  revalidating: false, lastRevalidate: 0 };
+  revalidating: false, lastRevalidate: 0,
+  notifFailed: null, sectionSeq: {} };
 function invalidateSession(message) {
   state.gen++; state.user = null; state.cache = {};
+  state.notifFailed = null; state.sectionSeq = {};
   renderLogin(message || "");
+}
+// Nav badge = whole-table FAILED notification count (not the
+// limit-50 page, not pending: in-app sends immediately and queued
+// webhook rows are expected). Hidden at zero/unknown.
+function paintNotifBadge() {
+  const el = document.querySelector("[data-notif-badge]");
+  if (!el) return;
+  const n = state.notifFailed;
+  el.hidden = !(typeof n === "number" && n > 0);
+  el.textContent = n > 99 ? "99+" : String(n || "");
+  el.title = (n || 0) + " failed notification(s)";
+}
+function updateNotifBadgeFrom(id, data) {
+  let n = null;
+  if (id === "overview" && data && data.kpis)
+    n = data.kpis.notifications_failed;
+  else if (id === "notifications" && data)
+    n = data.totals ? data.totals.failed
+      : (data.counts || []).filter((r) => r.status === "failed")
+          .reduce((a, r) => a + (r.n || 0), 0);
+  if (typeof n === "number" && Number.isFinite(n)) {
+    state.notifFailed = n; paintNotifBadge();
+  }
+}
+// Cited-price lanes: appraisal, ask and rental are different kinds
+// of number (and different units) — never one mixed table.
+const CITED_LANES = [
+  ["appraisal", "Appraisal / reference values",
+    "Opinion of value from the named source — not an ask, not a " +
+    "settled trade. Range-only rows have no point value."],
+  ["ask", "Median asks",
+    "Median seller asking price — what sellers hope for, not what " +
+    "anyone paid. Range is the listing spread around the median."],
+  ["rental", "Rental list prices",
+    "Per GPU-hour rental list medians/lows — not a hardware value " +
+    "and never averaged with node/GPU/rack prices."],
+  ["other", "Other cited metrics",
+    "Any cited metric outside the lanes above, kept separate."],
+];
+const citedLaneOf = (r) =>
+  r.metric === "reference_value" ? "appraisal"
+  : r.metric === "median_ask" ? "ask"
+  : (String(r.metric || "").startsWith("rental") ||
+     r.unit === "usd_per_gpu_hour") ? "rental" : "other";
+const citedMetricLabel = (m) => ({
+  reference_value: "Appraisal / reference", median_ask: "Median ask",
+  rental_median: "Rental median", rental_low: "Rental low",
+}[m] || String(m || "—").replace(/_/g, " "));
+const citedUnitLabel = (u) => ({
+  usd_per_node: "per node", usd_per_gpu: "per GPU",
+  usd_per_rack: "per rack", usd_per_gpu_hour: "per GPU-hour",
+}[u] || u || "—");
+// Point value and/or value_low_cents–value_high_cents range. A
+// range-only row (value_cents null) shows the range as the value,
+// never a dash and never an invented midpoint.
+function citedValueHtml(r) {
+  const suffix = r.unit === "usd_per_gpu_hour" ? "/GPU-hr" : "";
+  const hasLow = r.value_low_cents !== null &&
+    r.value_low_cents !== undefined;
+  const hasHigh = r.value_high_cents !== null &&
+    r.value_high_cents !== undefined;
+  const range = hasLow && hasHigh
+    ? money(r.value_low_cents) + "–" + money(r.value_high_cents) + suffix
+    : hasLow ? "from " + money(r.value_low_cents) + suffix
+    : hasHigh ? "up to " + money(r.value_high_cents) + suffix : null;
+  if (r.value_cents !== null && r.value_cents !== undefined)
+    return "<b>" + money(r.value_cents) + suffix + "</b>" +
+      (range ? `<br><span class="muted">range ${range}</span>` : "");
+  if (range)
+    return "<b>" + range + "</b>" +
+      `<br><span class="muted">range only — no point value</span>`;
+  return "—";
 }
 // Tell other tabs to revalidate (best-effort; focus also does).
 function pingOtherTabs() {
@@ -260,7 +335,7 @@ const ENDPOINTS = {
 function renderLogin(error) {
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.3" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.4" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     <h1>Log in as Owner</h1>
     <p class="sub">Company control room — separate from the buyer
@@ -307,6 +382,7 @@ function renderLogin(error) {
         return;
       }
       state.gen++; state.user = r.user; state.cache = {};
+      state.notifFailed = null; state.sectionSeq = {};
       pingOtherTabs();
       renderShell(); loadSection("overview");
     } catch (e) { renderLogin(e.message); }
@@ -317,11 +393,13 @@ function renderLogin(error) {
 function renderShell() {
   $("#app").innerHTML = `<div class="shell">
     <aside class="rail">
-      <div class="brand"><img src="logo.svg?v=1.2.3" alt="Award Desk logo">
+      <div class="brand"><img src="logo.svg?v=1.2.4" alt="Award Desk logo">
         <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
       <nav class="nav">${SECTIONS.map(([id, label]) =>
         `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">
-          ${esc(label)}</button>`).join("")}</nav>
+          ${esc(label)}${id === "notifications"
+            ? `<span class="pill bad" data-notif-badge hidden></span>`
+            : ""}</button>`).join("")}</nav>
       <div class="sp"></div>
       <div class="who">${esc(state.user.name || "Company Owner")}<br>
         ${esc(state.user.email)}<br>
@@ -331,6 +409,7 @@ function renderShell() {
     </aside>
     <main><div class="card" id="content">
       <p class="muted">Loading…</p></div></main></div>`;
+  paintNotifBadge();
   document.querySelectorAll("[data-sec]").forEach((b) => {
     b.onclick = () => loadSection(b.dataset.sec);
   });
@@ -357,6 +436,7 @@ function renderShell() {
     }
     state.logoutBusy = false;
     state.gen++; state.user = null; state.cache = {};
+    state.notifFailed = null; state.sectionSeq = {};
     pingOtherTabs();
     renderLogin("");
   };
@@ -370,19 +450,33 @@ async function loadSection(id, force) {
     b.classList.toggle("on", b.dataset.sec === id));
   const el = $("#content");
   if (!el) return;
-  if (!force && state.cache[id]) { el.innerHTML = state.cache[id]; wire(); return; }
-  el.innerHTML = `<p class="muted">Loading…</p>`;
+  // Cache is paint-only, never truth: a cached section renders
+  // instantly, then always revalidates so revisiting a section
+  // (overview failed-count, notifications, market…) cannot show
+  // indefinitely stale data. sectionSeq makes the latest load of
+  // a section win if fetches resolve out of order.
+  const seq = state.sectionSeq[id] = (state.sectionSeq[id] || 0) + 1;
+  const cached = !force && state.cache[id];
+  if (cached) { el.innerHTML = cached.html; wire(); }
+  else el.innerHTML = `<p class="muted">Loading…</p>`;
   try {
     const data = await api(ENDPOINTS[id]);
     if (gen !== state.gen || !state.user) return;
+    if (seq !== state.sectionSeq[id]) return; // newer load won
+    updateNotifBadgeFrom(id, data);
     const html = VIEWS[id](data);
-    state.cache[id] = html;
+    state.cache[id] = { html, at: Date.now() };
     if (state.section !== id) return; // a newer navigation won
+    // Never wipe the one-time KYB temporary-password panel with a
+    // background revalidate; dismissing it force-reloads people.
+    if (document.querySelector("[data-kyb-dismiss]")) return;
     el.innerHTML = html; wire();
   } catch (e) {
     if (gen !== state.gen || !state.user) return;
     if (e.status === 401) { invalidateSession(e.message); return; }
+    if (seq !== state.sectionSeq[id]) return;
     if (state.section !== id) return;
+    if (cached) return; // keep last good view; next visit retries
     el.innerHTML = `<h1>${esc(SECTIONS.find((s) => s[0] === id)[1])}</h1>
       <div class="err">Could not load: ${esc(e.message)}</div>
       <button class="btn" id="retry">Retry</button>`;
@@ -858,17 +952,34 @@ const VIEWS = {
           num(r.window_days || 90) + "-day receipts</span>"],
         ["Kind", (r) => r.sample ? pill("Sample") : pill("Real", "good")]],
         lanes, "No settled trades yet, so no mark is published.") +
-      `<h2>Cited public data (${num(d.cited_count)})</h2>` +
-      table([["GPU", (r) => esc(r.gpu)],
-        ["Configuration", (r) => esc(r.configuration)],
-        ["Metric", (r) => esc(r.metric)],
-        ["Condition", (r) => esc(conditionLabel(r.condition))],
-        ["Value", (r) => r.unit === "usd_per_gpu_hour"
-          ? money(r.value_cents) + "/GPU-hr" : money(r.value_cents)],
-        ["Source", (r) => r.source_url
-          ? `<a href="${esc(r.source_url)}" target="_blank"
-               rel="noreferrer">${esc(r.source)}</a>` : esc(r.source)],
-        ["Observed", (r) => esc(r.observed_date)]], d.observations);
+      `<h2>Cited public data (${num(d.cited_count)})</h2>
+      <p class="muted">Appraisals, median asks and rental list
+        prices are separate lanes below — different meanings and
+        units, never mixed or averaged together.</p>` +
+      CITED_LANES.map(([lane, title, blurb]) => {
+        const rows = (d.observations || [])
+          .filter((r) => citedLaneOf(r) === lane)
+          .slice().sort((a, b) =>
+            String(a.gpu).localeCompare(String(b.gpu)) ||
+            String(a.configuration).localeCompare(
+              String(b.configuration)));
+        if (!rows.length) return "";
+        return `<h2>${esc(title)} (${num(rows.length)})</h2>
+          <p class="muted">${esc(blurb)}</p>` +
+          table([["GPU", (r) => esc(r.gpu)],
+            ["Configuration", (r) => esc(r.configuration)],
+            ["Metric", (r) => esc(citedMetricLabel(r.metric))],
+            ["Condition", (r) => esc(conditionLabel(r.condition))],
+            ["Value", (r) => citedValueHtml(r)],
+            ["Unit", (r) => esc(citedUnitLabel(r.unit))],
+            ["Source", (r) => r.source_url
+              ? `<a href="${esc(r.source_url)}" target="_blank"
+                   rel="noreferrer">${esc(r.source)}</a>`
+              : esc(r.source)],
+            ["Observed", (r) => esc(r.observed_date)],
+            ["Note", (r) => `<span class="muted">${
+              esc(r.note || "—")}</span>`]], rows);
+      }).join("");
   },
   ledger(d) {
     const rec = d.reconciliation;
@@ -909,8 +1020,22 @@ const VIEWS = {
         d.audit);
   },
   notifications(d) {
-    return head("Notifications", "In-app notifications are sent immediately. No email/SMS service is connected; webhook deliveries remain queued separately.") +
-      `<h2>By channel &amp; status</h2>
+    const t = d.totals || {};
+    const failed = t.failed !== undefined ? t.failed
+      : (d.counts || []).filter((r) => r.status === "failed")
+          .reduce((a, r) => a + (r.n || 0), 0);
+    return head("Notifications", "Newest first. In-app notifications are sent immediately. No email/SMS service is connected; webhook deliveries remain queued separately.") +
+      `<div class="kpis">
+        <div class="kpi ${failed ? "hot" : ""}"><div class="n">${num(failed)}</div>
+          <div class="l"><b>Failed</b><br>whole table, all channels</div></div>
+        <div class="kpi"><div class="n">${num(t.pending)}</div>
+          <div class="l"><b>Pending</b><br>queued non-in-app only</div></div>
+        <div class="kpi"><div class="n">${num(t.unread)}</div>
+          <div class="l"><b>Unread</b><br>by recipients</div></div>
+        <div class="kpi"><div class="n">${num(t.total)}</div>
+          <div class="l"><b>Total</b><br>recent ${num((d.notifications || []).length)} shown below</div></div>
+      </div>
+      <h2>By channel &amp; status</h2>
       ${table([["Channel", (r) => esc(r.channel)],
         ["Status", (r) => statusPill(r.status)],
         ["Count", (r) => num(r.n)]], d.counts)}
@@ -922,6 +1047,7 @@ const VIEWS = {
         ["Request", (r) => esc(r.rfq_id || "—")],
         ["Channel", (r) => esc(r.channel)],
         ["Status", (r) => statusPill(r.status)],
+        ["Read", (r) => r.read_at ? "read" : "unread"],
         ["Attempts", (r) => num(r.attempts)]], d.notifications)}`;
   },
   workspace(d) {

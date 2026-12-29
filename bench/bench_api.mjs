@@ -160,7 +160,7 @@ const CASES = [
   ["GET /api/activity?limit=50", "/api/activity?limit=50", buyer],
   ["GET /api/market", "/api/market", {}],
   ["GET /api/market/history", "/api/market/history", {}],
-  ["GET /api/participants", "/api/participants", {}],
+  ["GET /api/participants (buyer)", "/api/participants", buyer],
   ["GET /api/ledger/balances", "/api/ledger/balances", buyer],
   ["GET /api/intake?limit=50", "/api/intake?limit=50", buyer],
   ["GET /api/review-queue", "/api/review-queue", buyer],

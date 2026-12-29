@@ -85,8 +85,11 @@ unique per company. `GET /api/fleet`, `GET /api/fleet/:id`,
 `POST /api/fleet/:id/update|delete`.
 
 Valuation is the **cited median** of real public observations for
-the gpu/condition/unit lane (range observations contribute their
-midpoint; rental medians never count), returned with `n`, sources
+the gpu/condition/unit lane and one metric class — median asks
+preferred, appraisal/reference values only when no median ask
+exists; the two are never blended (same for watchlist cited-price
+alerts). Range observations contribute their midpoint; rental
+medians and Sample rows never count. Returned with `metric`, `n`, sources
 and observed dates, and labelled "not a settled trade price".
 Where no cited lane exists (for example refurbished or `as_is`),
 the value is `null` — no number is invented.
