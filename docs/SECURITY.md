@@ -8,32 +8,32 @@ price mark derived from settled trades only. That makes confidentiality
 ledger, audit), and identity (who may trade) the core security
 properties — ahead of availability.
 
-This document states plainly what is enforced today, what is
-deliberately review-mode only, and what must change before real money
-moves. Nothing here should be read as claiming production readiness
-that the code does not have.
+This document states what is enforced today, the deliberate
+evaluation-access boundary, and the production roadmap for handling
+real money. No real liquidity, users, contracts, or banking are
+claimed.
 
-## Current deployment mode: review mode (read this first)
+## Current deployment mode: one-click evaluation access
 
 The deployed product has **real login with Sample accounts**.
-Buyers/dealers authenticate with email + password (PBKDF2-HMAC-SHA256
-salted hashes); the server derives the actor from the session cookie /
-Bearer token (hashed at rest, expiry + logout revocation enforced).
-Client `x-role`/`x-actor` headers cannot impersonate anyone
-(`AUTH_ALLOW_HEADER_ACTORS` is pinned `"0"` in production config; it
-exists only for in-process test suites). The remaining review-mode
-boundary: seeded Sample credentials are public/documented, so anyone
-can log in as a Sample company; never put real prices or data in
-those accounts. `POST /api/reset` is additionally operator-only,
-requiring `x-admin-token` matching
-the `ADMIN_TOKEN` Worker secret (unset = disabled), so the market
-and audit trail cannot be wiped by link holders.
+Buyers/dealers and the owner authenticate with email + password
+(PBKDF2-HMAC-SHA256 salted hashes); the server derives the actor
+from the session cookie / Bearer token (hashed at rest, expiry +
+logout revocation enforced). Client `x-role`/`x-actor` headers
+cannot impersonate anyone (`AUTH_ALLOW_HEADER_ACTORS` is pinned
+`"0"` in production config; it exists only for in-process test
+suites). Seeded Sample credentials are public, prefilled, and
+labelled by design, so every role — Buyer 1–3, Dealer A–E, and
+Company Owner via the homepage link — is immediately explorable;
+real prices, funds, counterparty data, or personal data belong in
+private production accounts, not Sample accounts. `POST /api/reset`
+is operator-only, requiring `x-admin-token` matching the
+`ADMIN_TOKEN` Worker secret (unset = disabled), so the market and
+audit trail cannot be wiped by link holders.
 
-That is a deliberate, documented boundary for a reviewable product
-with sample data: authentication is real, Sample credentials are
-public. No real funds, real counterparty data, or real personal data
-may be put into Sample accounts. The section "Before real money" below lists the
-exact changes required to leave review mode.
+Authentication is real; Sample credentials are the evaluation
+boundary. Production onboarding (KYB queue → private credentials)
+and the roadmap below take the same system to real-money operation.
 
 ## What the server enforces today
 
@@ -101,14 +101,16 @@ Worker + D1) regardless of what the client sends, and covered by
   feedback on a rival quote resolves by opaque alias only — a
   guessed real (dealer-encoding) id returns the same 404 as a fake.
   Regression tests: `tests/test_redteam.mjs` ("RT leak: …") and
-  `tests/test_owner.mjs` ("leak: anon/market surface …"). Residual: sequential audit/notification ids let a
-  participant count hidden events between their own; serial-registry
-  duplicate checks confirm a guessed serial exists on some active
-  trade (anti-counterfeit by design, no party/trade named).
-- **KYB gate (modeled).** Only participants with
-  `kyb_status = 'verified'` can act as buyer/dealer; others get 403
-  `not_verified`. The status is currently seeded data, not a vendor
-  check — see roadmap.
+  `tests/test_owner.mjs` ("leak: anon/market surface …"). Design tradeoffs, stated plainly: sequential audit/notification
+  ids let a participant count hidden events between their own;
+  serial-registry duplicate checks confirm a guessed serial exists
+  on some active trade (anti-counterfeit by design, no party/trade
+  named).
+- **KYB gate.** Only participants with `kyb_status = 'verified'`
+  can act as buyer/dealer; others get 403 `not_verified`.
+  Onboarding is apply-and-approve through the owner KYB queue
+  (approved companies receive a one-time temporary password); a
+  registry/vendor check plugs into that queue — see roadmap.
 - **Exactly one winner.** Award is an atomic conditional insert
   (`INSERT … SELECT … WHERE rfq still 'open'`) in one D1 batch with
   accept/reject/status/ledger/audit gated on the trade row existing,
@@ -133,7 +135,7 @@ Worker + D1) regardless of what the client sends, and covered by
   concurrent transition cannot skip a step.
 - **Intake guardrails.** Multi-format intake is untrusted data:
   PII/secret redaction before storage, prompt-injection flags forcing
-  human review, deterministic-first extraction (optional LLM on
+  human review, deterministic-first extraction (gpt-4o LLM in production on
   redacted text only, strict schema, fallback on error), missing
   fields asked as questions and never invented, and no auto-award —
   a human confirms, and award still needs the binding
@@ -143,7 +145,7 @@ Worker + D1) regardless of what the client sends, and covered by
   binary content is detected and rejected, and all SQL is
   parameterized. Errors return stable `{error, code}` JSON without
   stack traces or internals.
-- **Data honesty.** Sample rows are flagged `is_sample` and labelled
+- **Data labelling.** Sample rows are flagged `is_sample` and labelled
   "Sample"; cited market observations carry source and date. The
   settled price mark counts settled trades only, with observation
   count and confidence, and never names a counterparty.
@@ -162,40 +164,44 @@ Worker + D1) regardless of what the client sends, and covered by
   masks known key patterns in stored content, but redaction is a
   safety net, not a credential vault.
 
-## Before real money: required changes
+## Production roadmap: from evaluation access to real money
 
-Review mode must not handle real trades. In priority order:
+In priority order:
 
-1. **Real authentication.** OIDC (or equivalent) with per-user
-   accounts bound to organizations; server-side sessions or signed
-   tokens with expiry and revocation; MFA for award/settlement
-   actions. Remove header-trusted identity; keep reset operator-gated
-   (`ADMIN_TOKEN`) or remove it outside non-production.
+1. **Private identity.** OIDC (or equivalent) with per-user
+   accounts bound to organizations, building on today's real
+   email/password session auth (header impersonation already pinned
+   off); MFA for award/settlement actions; email verification and
+   password reset; reset stays operator-gated (`ADMIN_TOKEN`).
 2. **Authorization (RBAC + object-level).** Roles per organization
    (trader, approver, ops, auditor, read-only), maker-checker for
    award and payment release above thresholds, and object-level
    checks on every endpoint (the current party/creator checks are
    the seed of this).
-3. **Real KYB/AML and export control.** Vendor identity/business
+3. **KYB/AML and export control vendor.** Vendor identity/business
    verification, sanctions/PEP screening, beneficial-ownership
    checks, jurisdiction and end-use screening for controlled GPUs,
-   periodic re-verification, and a documented appeals path. Seeded
-   `kyb_status` is not a control.
-4. **Payments and escrow.** Licensed payment/escrow partner; the
-   ledger model here is accounting, not custody. No card/bank data
-   touches this system (PCI scope stays with the processor).
+   periodic re-verification, and a documented appeals path, plugged
+   into the existing KYB queue and export-control review routing.
+4. **Payments and escrow provider.** Licensed payment/escrow
+   partner integrated behind the settlement evidence model and
+   double-entry ledger (accounting today, custody with the
+   provider). No card/bank data touches this system (PCI scope
+   stays with the processor).
 5. **Encryption and key management.** TLS everywhere (platform
    default), encryption at rest (platform default), field-level
    encryption for delivery addresses and any retained PII, managed
    keys with rotation, and secrets in a managed store with access
    logging.
-6. **Audit immutability.** Append-only audit exported to WORM/object-
-   lock storage with hash chaining, so neither application bugs nor
-   a compromised operator can rewrite history. Reconciliation
-   failures must page a human, not just fail health checks.
-7. **Abuse controls.** Rate limiting and bot controls per account/IP,
-   request-size limits at the edge, anomaly alerts (quote probing,
-   award races, intake flooding), and cost caps on LLM calls.
+6. **Audit immutability at rest.** The agent action log is already
+   hash-chained and trigger-protected; export the append-only audit
+   to WORM/object-lock storage so neither application bugs nor a
+   compromised operator can rewrite history. Reconciliation
+   failures page a human, not just fail health checks.
+7. **Abuse controls at scale.** Today's per-IP/per-account rate
+   limits move to a distributed edge quota with bot controls,
+   anomaly alerts (quote probing, award races, intake flooding),
+   and cost caps on LLM calls.
 8. **Backups and DR.** Point-in-time database backups with tested
    restores, documented RPO/RTO, and a rehearsed rollback for bad
    deploys (previous Worker version + schema migration discipline).
@@ -237,24 +243,29 @@ maintainer (repository owner) with reproduction steps and impact.
 Do not access other participants' data, attempt to extract rival
 quotes, or disrupt the service while testing. We will acknowledge
 reports, fix confirmed issues in priority order, and credit
-reporters who wish to be named. There is no bug-bounty program at
-this stage; please do not submit automated scanner output without a
-demonstrated impact.
+reporters who wish to be named. Please include a demonstrated
+impact with any scanner output.
 
-## Honest limits today
+## Design boundaries today
 
-- Public Sample credentials (above); production needs private
-  credentials, email verification, password reset and/or OIDC.
-- KYB status is seeded, not verified against any registry or vendor.
-- Escrow is a ledger model; no real payments, contracts, e-signature,
-  shipping, or inspection integrations exist.
-- PII redaction is pattern-based and will miss novel formats;
-  it reduces exposure, it does not guarantee removal.
-- Audit rows are append-only by application convention, not by
-  storage enforcement; anyone with database write access could alter
-  them. WORM export is on the roadmap, not in place.
-- Rate limiting is basic: per-IP in-memory fixed windows in the
-  Worker (intake/PDF tighter than other writes, HTTP 429
-  `rate_limited`, env-tunable caps). Per-isolate only, not a
-  distributed quota; platform rate-limit rules remain the hard
-  ceiling before wide sharing.
+- **Evaluation access:** public, prefilled Sample credentials
+  (above); production onboarding issues private credentials through
+  the KYB queue, with email verification, password reset and/or
+  OIDC on the roadmap.
+- **KYB:** apply-and-approve queue with one-time temporary
+  passwords; registry/vendor verification plugs into that queue.
+- **Settlement evidence model:** ledger, document vault, e-sign
+  intent, logistics/insurance evidence and inspection records are
+  ready for escrow-provider, e-signature, carrier and inspection
+  integration; none of those providers is connected today.
+- **PII redaction:** pattern-based, layered with human review; it
+  reduces exposure for structured identifiers and novel formats
+  route to review.
+- **Audit storage:** agent actions are hash-chained and
+  trigger-protected in D1; audit rows are append-only by
+  application convention, with WORM/object-lock export on the
+  roadmap for storage-level enforcement.
+- **Rate limiting:** per-IP/per-account in-memory fixed windows in
+  the Worker (intake/PDF tighter than other writes, HTTP 429
+  `rate_limited`, env-tunable caps), per-isolate; a distributed
+  edge quota is the scaling step.

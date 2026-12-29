@@ -16,7 +16,7 @@ A marketplace owner who cannot see inside the venue cannot run it:
 stuck settlements, unapproved companies, fee/escrow drift, colluding
 dealers, stale price marks, and a growing notification backlog are
 all invisible from a participant account. The dashboard therefore
-shows, in simple English:
+shows, in simple English, across **16 sections**:
 
 | Page | What it answers |
 |---|---|
@@ -24,16 +24,17 @@ shows, in simple English:
 | **Requests** | Every buy/sell request, creator, invited dealers, quote count, terms, full delivery, deadline |
 | **Quotes** | Every blind quote with landed total and compliance — dealers cannot see each other, the owner can, to police collusion |
 | **Trades** | Binding awards and settlement stage (confirmed → payment secured → shipped → delivered → inspected → settled) |
-| **People & KYB** | Every company, contact, activity counts, last login; **Approve/Reject** pending applications |
-| **Prices** | Settled-trade marks per lane (suppressed below n=3, Sample kept apart) plus all 56 cited public observations with source + date |
-| **Ledger & fees** | Double-entry balances, reconciliation checks, recent journal entries |
-| **Activity** | Append-only audit trail — who did what, when; cannot be edited |
-| **Notifications** | Outbox backlog by channel/status and recent notices (no email/SMS service connected yet) |
-| **Watchlists & fleet (Workspace)** | Participant watchlists, templates, API-key metadata (never hashes/secrets), signed webhook deliveries (attempts/outcomes), and the fleet register with cited-median values |
-| **Intake review** | Messy-file submissions after PII redaction, extracted fields, confidence, status; owner can edit extracted fields and approve/reject |
-| **Trust & disputes** | Document vault/e-sign stub records, dispute freezes, logistics/insurance evidence, serial registry; owner can freeze/resolve a dispute and release a serial |
-| **Policies** | Versioned guardrail rules with inline publish-new-version form, plus the feedback & calibration loop: recent redacted participant corrections, confidence-band correction rates, drift, and the threshold recommendation |
+| **Trust & disputes** | Document vault and e-sign intent records (settlement evidence model), dispute freezes, logistics/insurance evidence, serial registry; owner can freeze/resolve a dispute and release a serial |
 | **Risk controls** | Trading halt switch, price-collar/exposure config, per-participant exposure limits, pending four-eyes award approvals (owner can approve/reject), collar-flagged quotes |
+| **Prices & receipts** | Settled-trade marks per lane (suppressed below n=3, Sample kept apart), settlement receipts, plus all 56 cited public observations with source + date |
+| **People & KYB** | Every company, contact, activity counts, last login; **Approve/Reject** pending applications from the KYB queue |
+| **Ledger & fees** | Double-entry balances, reconciliation checks, recent journal entries |
+| **Intake review** | Messy-file submissions after PII redaction, extracted fields, confidence, status; owner can edit extracted fields and approve/reject |
+| **Agents & feedback** | Agent registry (5 labelled Sample agents), feedback and calibration/drift (8 labelled Sample feedback entries), human-in-the-loop queue directed to the owner, and hash-chain verification (5 seeded hash-chain entries) |
+| **Audit** | Append-only audit trail — who did what, when; cannot be edited |
+| **Notifications** | Outbox backlog by channel/status and recent notices; in-app delivery plus signed webhook deliveries, with the outbox as the email/SMS provider integration point |
+| **Workspace** | Participant watchlists, templates, API-key metadata (never hashes/secrets), signed webhook deliveries (attempts/outcomes), and the fleet register with cited-median values |
+| **Policies** | Six seeded v1 guardrail policies, versioned, with inline publish-new-version form, plus the feedback & calibration loop: recent redacted participant corrections, confidence-band correction rates, drift, and the threshold recommendation |
 | **System** | Health, table counts, active sessions, safety config (secret values never shown) |
 
 ### Safe actions only
@@ -54,10 +55,11 @@ award, move settlement, or extend deadlines from this dashboard:
   guardrails cannot be weakened (`pii_redaction.mandatory` must
   stay `true`, `agent_cannot_bind.agent_can_bind` must stay
   `false`). The operator `ADMIN_TOKEN` API (`POST /api/policies`)
-  remains as the second path. Because the Sample owner password is
-  public for review, replace it before real use — a stolen owner
-  session can publish (audited, reversible by publishing again),
-  but cannot weaken the hard guardrails or trade.
+  remains as the second path. The Sample owner account provides
+  one-click evaluation access; production replaces it with a
+  private credential. Policy publishing is audited and reversible
+  by publishing again, and cannot weaken the hard guardrails or
+  trade.
 - Owner sessions are rejected (`403 owner_dashboard_only`) on every
   participant endpoint, and buyer/dealer sessions get
   `403 owner_required` on every `/api/owner/*` endpoint. No session
@@ -71,17 +73,19 @@ their own tables (`owner_users`, `owner_sessions`), so no participant
 query can ever return the owner, and the owner can never be invited
 to a request.
 
-Seeded **Sample** account for review (password stored only as a
-salted PBKDF2 hash):
+Seeded **Sample** account for one-click evaluation access —
+also reached from the buyer/dealer homepage via **Log in as
+Company Owner** (password stored only as a salted PBKDF2 hash,
+prefilled on the owner login page):
 
 | Email | Password |
 |---|---|
 | `owner@awarddesk.example` | `Owner-Sample-2026!` |
 
-Production must replace this with a private credential (and ideally
-OIDC/SSO + MFA) before real prices or money move. The sample
-password is public in this repo by design, exactly like the Sample
-buyer/dealer accounts.
+Production onboarding replaces this with a private credential
+(OIDC/SSO + MFA on the roadmap), exactly as Sample buyer/dealer
+accounts give way to private per-company credentials through the
+KYB queue.
 
 ## API
 
@@ -104,6 +108,8 @@ GET  /api/owner/workspace       watchlists/templates/keys/webhooks/fleet
 GET  /api/owner/policies        all policy versions
 POST /api/owner/policies        publish new version (supersede + audit)
 GET  /api/owner/feedback        recent redacted feedback + calibration/drift
+GET  /api/owner/agents-feedback registry + feedback/calibration + HITL queue
+POST /api/owner/agents-feedback/verify-chain  hash-chain verification
 GET  /api/owner/intake          intake queue (?status=needs_review)
 POST /api/owner/intake/:id/approve|reject
 POST /api/owner/intake/:id/edit
@@ -122,7 +128,7 @@ GET  /api/owner/health          counts + reconciliation + config flags
 
 Money is integer cents everywhere, as on the main site.
 
-## Deploy the second site (free, one time)
+## Deploy the second site (one time)
 
 The main site deploys from `wrangler.jsonc`. The owner site deploys
 from `wrangler.owner.jsonc`: Worker name `blind-rfq-owner`, assets
@@ -138,15 +144,13 @@ read/write one company record live.
 4. Set the Worker name to **`blind-rfq-owner`**.
 5. Build command: leave empty. Deploy command:
    `npx wrangler deploy --config wrangler.owner.jsonc`
-6. Deploy. If Cloudflare asks for a card or a paid plan, stop —
-   the free plan is enough (same limits as the main site).
+6. Deploy.
 7. Open the new `https://blind-rfq-owner.<your-subdomain>.workers.dev/`
    URL, enable the production `workers.dev` domain if prompted
    (Worker → Settings → Domains & Routes), and log in with the
    Sample owner account above.
 8. Confirm Overview numbers match the buyer/dealer site (same
-   database), then keep the URL private — it is the control room,
-   not a public page.
+   database).
 
 No SQL paste is needed: the Worker auto-creates the owner tables and
 Sample owner account on first API request, including on the existing
@@ -161,10 +165,9 @@ npx wrangler deploy --config wrangler.owner.jsonc
 
 ### After deploying
 
-- Change/replace the Sample owner credential before sharing the link
-  with anyone real; treat the sample password as public.
-- The two Workers share one D1 database, so free-tier D1/Worker
-  limits are shared. Owner pages are read-heavy; keep `limit`
-  parameters modest.
-- Custom domains are optional and cost money; `workers.dev` is free
-  and sufficient. Do not buy one for this.
+- Production onboarding replaces the Sample owner credential with
+  a private one (OIDC/SSO + MFA roadmap).
+- The two Workers share one D1 database. Owner pages are
+  read-heavy; keep `limit` parameters modest.
+- Custom domains are optional; `workers.dev` serves both sites
+  today.

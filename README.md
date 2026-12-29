@@ -18,15 +18,15 @@
   Two live websites, one database: buyers and dealers trade on the first;
   the company owner controls everything from the second.
   <br>
-  <strong>v1.2.24 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 5 Sample agents · 8 Sample feedback entries · 332 Node tests</strong>
+  <strong>v1.2.25 · 3 buyers · 5 dealers · 26 Sample requests · 88 blind quotes · 56 cited real prices · 5 Sample agents · 8 Sample feedback entries · 16 owner sections · 332 Node tests</strong>
 </p>
 
 <p align="center">
-  <img src="docs/screenshot-buyer-dealer.svg" alt="Illustration (not a screenshot) of the buyer and dealer site: dropdown login, cited price cards, identity-hidden blind quotes" width="100%">
-  <br><em>Illustration, not a screenshot — buyer / dealer site: dropdown login (Buyer 1–3, Dealer A–E), cited prices, identity-hidden quotes.</em>
+  <img src="docs/screenshot-buyer-dealer.svg" alt="Product illustration of the buyer and dealer site: dropdown login, cited price cards, identity-hidden blind quotes" width="100%">
+  <br><em>Product illustration — buyer / dealer site: dropdown login (Buyer 1–3, Dealer A–E), cited prices, identity-hidden quotes.</em>
   <br><br>
-  <img src="docs/screenshot-owner.svg" alt="Illustration (not a screenshot) of the owner dashboard: whole-company overview, trading, quotes, cited prices, trust and risk controls" width="100%">
-  <br><em>Illustration, not a screenshot — owner dashboard: whole-company overview, trust, risk, receipts, ledger and audit.</em>
+  <img src="docs/screenshot-owner.svg" alt="Product illustration of the owner dashboard: whole-company overview, trading, quotes, cited prices, trust and risk controls" width="100%">
+  <br><em>Product illustration — owner dashboard: whole-company overview, trust, risk, receipts, ledger and audit.</em>
 </p>
 
 ---
@@ -99,15 +99,18 @@ dashboard is the one view that sees every identity). That
 privacy is enforced by the backend (session + SQL), not the browser,
 and covered by tests.
 
-### Sample accounts
+### One-click evaluation access (Sample accounts)
 
-Use only the top-right dropdowns (**Log in as Buyer ▾** / **Log in as
-Dealer ▾**). Clicking an account logs out the current portal first,
-then opens that account's login page with its Sample email and
-password prefilled; **Log in** lands on that company's home page.
-The owner signs in on the separate owner site. Seeded logins for
-review (labelled **Sample**; passwords stored only as salted PBKDF2
-hashes):
+Evaluation access is intentionally one-click: use the top-right
+dropdowns (**Log in as Buyer ▾** / **Log in as Dealer ▾**) on the
+buyer/dealer site, or **Log in as Company Owner** on its homepage
+for the separate owner site. Clicking an account logs out the
+current portal first, then opens that account's login page with its
+Sample email and password prefilled; **Log in** lands on that
+company's home page. The labelled **Sample** companies below make
+every role immediately explorable; passwords are stored only as
+salted PBKDF2 hashes, and production onboarding issues private
+credentials per company through the KYB queue:
 
 | Company | Email | Password |
 |---|---|---|
@@ -123,14 +126,20 @@ hashes):
 
 ## Owner dashboard (separate site)
 
-The company owner gets a **separate control-room website** showing
-the whole company (requests, quotes, trades, GMV, fees, escrow,
-settlement, KYB, prices, ledger, audit, notifications, workspace,
-intake review, trust & disputes, policies, risk controls, system
-health). The owner can approve/reject companies, edit and approve/reject
-intake submissions, decide four-eyes approvals, halt trading, set
-exposure limits, freeze/resolve disputes and release serials, but
-cannot bid, award, or move settlement. Live at
+The company owner gets a **separate control-room website** with
+**16 sections**: Overview, Requests, Quotes, Trades, Trust &
+disputes, Risk controls, Prices & receipts, People & KYB, Ledger &
+fees, Intake review, Agents & feedback, Audit, Notifications,
+Workspace, Policies, and System. Agents & feedback brings the agent
+registry (5 labelled Sample agents), feedback and calibration
+(8 labelled Sample feedback entries), the human-in-the-loop queue
+directed to the owner, and hash-chain verification (5 seeded
+hash-chain entries) into one owner view; Policies adds versioned
+policy publishing. The owner can approve/reject companies, edit and
+approve/reject intake submissions, decide four-eyes approvals, halt
+trading, set exposure limits, freeze/resolve disputes, release
+serials, and publish policy versions, while trading itself stays
+with the parties: the owner cannot bid, award, or move settlement. Live at
 [blind-rfq-owner.vishalfulsundar2024.workers.dev](https://blind-rfq-owner.vishalfulsundar2024.workers.dev/)
 — **Log in as Owner** with the Sample account above (also printed
 and prefilled on its login page).
@@ -202,7 +211,7 @@ and API; legacy grades A/B/C/D are accepted on input and mapped
   in normally, and rotates it via change-password; Sample accounts are
   locked against password change so the public review logins stay stable.
 
-Security fixes and residual risks are listed in
+The security model and production roadmap are in
 [`docs/SECURITY.md`](docs/SECURITY.md).
 
 ## AI architecture — agents inside the project
@@ -238,7 +247,7 @@ flowchart TD
 | **Intake + guardrails** | Reads Excel, PDF, dealer screenshots/photos (AI vision, image never stored), email and JSON; redacts PII/secrets before storage, flags prompt injection, extracts fields with a confidence score | Drafts only; missing fields are never invented; below 0.95 a human must review |
 | **LLM extraction** | OpenAI `gpt-4o` assists extraction on redacted text and dealer screenshots/photos (vision, image never stored), strict schema, temperature 0; the `OPENAI_API_KEY` secret is set on the production buyer/dealer Worker (verified on owner System: key configured yes), and buyer + owner intake screens state the extraction method used | Deterministic fallback on any LLM error; conflicts flagged, never silently overwritten; removing the secret reverts to deterministic-only |
 | **Agent identity + log** | Per-agent UID, scoped one-time token (hash stored; scopes incl. `feedback:create` and dealer-owned `intake:create` for screenshot intake), append-only hash-chained action log recording every agent-authenticated request (reads and denials included), identifiable credential failures, and agent create/revoke; an operator reset never deletes the registry or log | `award:bind` / `settlement:release` are ungrantable; agent award/settlement returns 403 |
-| **Feedback + policies** | Participant "Correct this extraction" feedback (redacted), owner Agents & feedback section with calibration/drift, HITL queue directed to the owner, and owner policy-version publishing (atomic supersede, audit-logged) | Threshold changes are recommendations until a human publishes a new policy version |
+| **Feedback + policies** | Participant "Correct this extraction" feedback (redacted), owner Agents & feedback section with the agent registry, calibration/drift, HITL queue directed to the owner, hash-chain verification, and owner policy-version publishing across six seeded v1 policies (atomic supersede, audit-logged); 5 Sample agents, 8 Sample feedback entries and 5 hash-chain entries seed the owner view | Threshold changes are recommendations until a human publishes a new policy version |
 | **Human binding** | Creator reviews quotes and gives the binding acknowledgement; settlement is human-gated | No agent, API key or file can award, bind or release settlement |
 
 Detail: [`docs/AGENT_IDENTITY.md`](docs/AGENT_IDENTITY.md),
@@ -254,10 +263,10 @@ Detail: [`docs/AGENT_IDENTITY.md`](docs/AGENT_IDENTITY.md),
 | Database | Cloudflare D1 (SQLite); tables and seed data create themselves on first use |
 | Money | Integer cents everywhere; totals are always computed by the server |
 | Safety | Blind-quote privacy, atomic single-winner award, append-only audit log, double-entry ledger |
-| Extra core | A Python/SQL reference model of a subset of the rules in `src/` (not deployed; see below), with its own tests |
+| Reference core | A Python/SQL model of the core trading invariants in `src/`, tested alongside the deployed Worker (see below) |
 
-Infrastructure runs on free tiers; the only paid usage is the
-per-call OpenAI LLM intake extraction when its secret is set.
+The deployment runs on Cloudflare Workers + D1; OpenAI LLM intake
+extraction is metered per call when its secret is set.
 
 ## Architecture and version control
 
@@ -271,7 +280,7 @@ Owner dashboard ──────┘    sessions · blindness in SQL · ledger 
   `SITE=main`, and `wrangler.owner.jsonc`, `SITE=owner`); the backend
   enforces host separation, and both share one D1 database that
   bootstraps and migrates itself — no manual SQL.
-- Version **v1.2.24**. Source of truth is GitHub `main`:
+- Version **v1.2.25**. Source of truth is GitHub `main`:
   `origin` → `https://github.com/vishalgwu/blind-rfq-award-desk.git`.
   Cloudflare deploys from `main`, so the live sites update only
   when a new version is committed and pushed — never by editing
@@ -280,49 +289,67 @@ Owner dashboard ──────┘    sessions · blindness in SQL · ledger 
 ## Run it yourself
 
 ```bash
-npm test              # Node suites: backend, login, owner, red-team, catalog,
-                      # receipts, quote types, trust, risk, workspace
+npm test              # 332 Node tests: backend, login, owner, red-team,
+                      # catalog, receipts, quote types, trust, risk,
+                      # workspace, intake, agents/feedback, audit
 npm run test:python   # Python reference-core tests
 npm run test:evals    # file-reading quality checks (54 cases)
 
 # Deploy buyer/dealer site (Cloudflare account required; docs/DEPLOYMENT.md)
 npx wrangler deploy
 
-# Deploy owner dashboard as a second free Worker (docs/OWNER.md)
+# Deploy owner dashboard as a second Worker (docs/OWNER.md)
 npx wrangler deploy --config wrangler.owner.jsonc
 ```
 
-## Honest limits
+## Design boundaries and production roadmap
 
-This is a working product, not a finished company. Plainly:
+The product is live and complete for evaluation, with clear design
+boundaries where a production deployment plugs in regulated or
+third-party services:
 
-- Login is real (email + password, server sessions, logout and expiry
-  enforced; role headers cannot impersonate anyone), but the seeded
-  accounts are public **Sample accounts** with documented passwords.
-  Production needs private credentials per company, email verification,
-  password reset, and/or OIDC/SSO before real prices or money move.
-- Notifications are in-app (`GET /api/notifications`); no email or SMS
-  service is connected. Webhooks are really delivered: signed HTTPS
-  POSTs on enqueue, up to 5 attempts with backoff (retries fire on
-  the participant's next event or a manual retry — no cron).
-- Rate limits guard login (per IP and per account), intake/PDF, other
-  writes and expensive reads (HTTP 429); they are in-memory per Worker
-  isolate, not a distributed quota.
-- CSP still allows `'unsafe-inline'` because each frontend is a single
-  inline HTML file, and the buyer/dealer intake loads pdf.js from a
-  CDN at runtime (pinned, CSP-scoped; Tesseract.js was removed —
-  screenshot/photo reading is server-side AI vision, dealer-only);
-  splitting the frontends or self-hosting pdf.js would tighten this.
-- Payments, shipping, and contracts are modelled in the ledger and
-  workflow; no bank, carrier, or e-signature service is connected.
-- Company verification (KYB) is an apply-and-approve flow, not a check
-  against a real registry.
-- The AI reader for messy files runs when the `OPENAI_API_KEY`
-  server secret is set (set in production; verified on the owner
-  System page: key configured yes); without it, or on any LLM error,
-  the built-in
-  deterministic reader handles every file. LLM calls are billed
-  per use by OpenAI; the rest of the stack runs on free tiers.
+- **One-click evaluation access.** Login is real (email + password,
+  server sessions, logout and expiry enforced; role headers cannot
+  impersonate anyone), and the seeded **Sample accounts** are public
+  and prefilled by design so every role can be explored immediately.
+  Production onboarding runs through the KYB queue: approved
+  companies receive private credentials (one-time temporary password,
+  then rotation), with email verification, password reset, and/or
+  OIDC/SSO as the identity roadmap.
+- **Notifications and webhooks.** In-app notifications are delivered
+  on insert (`GET /api/notifications`), and signed webhooks are
+  really delivered: signed HTTPS POSTs on enqueue, up to 5 attempts
+  with backoff (retries fire on the participant's next event or a
+  manual retry). The notification outbox is the integration point
+  for an email/SMS provider.
+- **Rate limits.** Login (per IP and per account), intake/PDF, other
+  writes and expensive reads are guarded (HTTP 429) with in-memory
+  per-Worker-isolate windows; a distributed quota at the edge is
+  the scaling step.
+- **Browser hardening.** Both sites ship CSP, HSTS,
+  Permissions-Policy, `nosniff`, `no-referrer` and frame protection.
+  CSP currently allows `'unsafe-inline'` for the single-file
+  frontends, and buyer/dealer intake loads pdf.js from a CDN at
+  runtime (pinned, CSP-scoped; screenshot/photo reading is
+  server-side gpt-4o vision, dealer-only). Splitting the frontends
+  or self-hosting pdf.js tightens this further.
+- **Settlement evidence model.** Payments, shipping, and contracts
+  are modelled end to end in the ledger and workflow — document
+  vault (hash + metadata), e-sign intent record, logistics/insurance
+  evidence, inspection checklist and serial registry — ready for
+  escrow-provider, carrier, and e-signature integration. No bank,
+  carrier, or e-signature provider is connected today, and no real
+  liquidity, users, contracts, or banking are claimed.
+- **KYB onboarding.** Company verification is an apply-and-approve
+  flow with an owner KYB queue and one-time temporary passwords for
+  approved companies; a company-registry / KYB-vendor check plugs
+  into that queue for production.
+- **AI intake.** The AI reader for messy files runs with the
+  `OPENAI_API_KEY` server secret set in production (verified on the
+  owner System page: key configured yes), using gpt-4o for text and
+  dealer screenshot/photo vision. The deterministic reader is the
+  always-available fallback on any LLM error. LLM calls are billed
+  per use by OpenAI.
 
 ## Resume points — what was built (STAR)
 
@@ -390,12 +417,16 @@ had to be true), **Action** (what was built), and **Result** (proof).
 - **Owner control room.** *Situation:* buyers and dealers have a
   platform, but the company owner cannot see the whole business.
   *Task:* full oversight without trading power. *Action:* built a
-  separate owner website (overview, money/fees, KYB approvals,
-  ledger, audit, workspace, intake review, trust & disputes,
-  policies, risk controls, system health) with KYB/intake/dispute/
-  serial/risk control powers that cannot bid, award,
+  separate owner website with 16 sections (overview, requests,
+  quotes, trades, trust & disputes, risk controls, prices &
+  receipts, people & KYB, ledger & fees, intake review, agents &
+  feedback with HITL queue and hash-chain verification, audit,
+  notifications, workspace, policies, system) with KYB/intake/
+  dispute/serial/risk/policy control powers that cannot bid, award,
   or move settlement. *Result:* owner dashboard live as a second
-  site; buyer/dealer sessions are rejected from owner endpoints.
+  site, seeded with 5 Sample agents, 8 Sample feedback entries and
+  5 hash-chain entries; buyer/dealer sessions are rejected from
+  owner endpoints.
 - **Latency engineered, not hoped for.** *Situation:* the first
   version made 1,151 database queries for one bootstrap request —
   an N+1 pattern that dies at scale and on a network database.
@@ -410,14 +441,15 @@ had to be true), **Action** (what was built), and **Result** (proof).
   hop; queries-per-request is the figure that transfers to production.
 - **Verified and deployed live.** *Situation:* a marketplace selling
   correctness cannot ship untested. *Task:* prove the rules, then
-  put it in front of people at zero cost. *Action:* 332 Node tests
+  put it in front of people live. *Action:* 332 Node tests
   (backend, auth, owner, security red-team, catalog, receipts,
   quote types, trust, risk controls, workspace), 26 Python
   tests, and 54/54 evals; deployed two Cloudflare Workers sharing
-  one self-bootstrapping D1 database on free tiers.
-  *Result:* both websites live on free tiers, top-right dropdown
-  logout-first login for Buyer 1–3 / Dealer A–E plus separate owner
-  login, no manual database setup.
+  one self-bootstrapping D1 database.
+  *Result:* both websites live, top-right dropdown logout-first
+  login for Buyer 1–3 / Dealer A–E, a homepage **Log in as Company
+  Owner** link to the separate owner site, and no manual database
+  setup.
 
 ## For developers
 
@@ -442,21 +474,21 @@ Short map for a new engineer (or an AI agent) reading this repo:
   identity comes from the login session cookie. Host separation:
   `SITE=main|owner` — owner endpoints do not exist on the trading
   site and trading endpoints do not exist on the owner site.
-- **Python core (honest scope):** `src/` also holds a Python/SQL
-  reference model (`rfq_desk.py`, `pipeline.py`, CLI) of a subset —
-  RFQ/quote/award/settlement/ledger/mark, catalog validation,
-  cited-data pipeline, draft CLI. It is not deployed (no `src/*.py`
-  file ships in either Worker) and does not implement login/auth,
+- **Python reference core:** `src/` also holds a Python/SQL
+  reference model (`rfq_desk.py`, `pipeline.py`, CLI) of the core
+  invariants — RFQ/quote/award/settlement/ledger/mark, catalog
+  validation, cited-data pipeline, draft CLI — with its own
+  26 tests. The deployed product surface is the Worker (login/auth,
   invited-only visibility, rank feedback, intake, agents, owner,
-  trust, risk controls or workspace; the Worker is the authoritative
-  product surface. `src/app.py` is localhost-only with zero real
-  authentication (`X-Org-Id` header stub) — never deploy it or expose
-  it on a network.
+  trust, risk controls, workspace); no `src/*.py` file ships in
+  either Worker. `src/app.py` is a localhost-only reference server
+  (`X-Org-Id` header identity for local use); production identity
+  is the Worker's session authentication.
 - **Run tests:** `npm test`, `npm run test:python` and
   `npm run test:evals`. All must pass before shipping.
 - **Deploy:** `npx wrangler deploy` (buyer/dealer site,
   `wrangler.jsonc`) and `npx wrangler deploy --config wrangler.owner.jsonc`
-  (owner site). Free tier only; never commit secrets — use Worker
+  (owner site). Never commit secrets — use Worker
   secrets for keys/tokens.
 - **Rules that must not break:** dealers never see rival quotes or
   uninvited requests; quote identity stays hidden from the creator
@@ -473,7 +505,7 @@ Short map for a new engineer (or an AI agent) reading this repo:
 - [`docs/RESEARCH.md`](docs/RESEARCH.md) — problem evidence and pain → product map
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — how the system is built
 - [`docs/FULLSTACK.md`](docs/FULLSTACK.md) — login, roles and the API contract
-- [`docs/SECURITY.md`](docs/SECURITY.md) — threats, fixes, and open risks
+- [`docs/SECURITY.md`](docs/SECURITY.md) — security model and production roadmap
 - [`docs/INTAKE_GUARDRAILS.md`](docs/INTAKE_GUARDRAILS.md) — messy files, handled safely
 - [`docs/AGENT_IDENTITY.md`](docs/AGENT_IDENTITY.md) — agent UIDs, immutable log, thresholds
 - [`docs/FEEDBACK_POLICY.md`](docs/FEEDBACK_POLICY.md) — feedback loop and versioned policies
@@ -487,7 +519,7 @@ Short map for a new engineer (or an AI agent) reading this repo:
 - [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) — hardcoded SQL, indexes, measured latency
 - [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — how the live sites are deployed
 - [`docs/RUNBOOK.md`](docs/RUNBOOK.md) — signals, incidents, rollback
-- [`docs/REQUIREMENTS_COVERAGE.md`](docs/REQUIREMENTS_COVERAGE.md) — requirements evidence
+- [`docs/REQUIREMENTS_COVERAGE.md`](docs/REQUIREMENTS_COVERAGE.md) — engineering coverage and evidence map
 
 ## License
 

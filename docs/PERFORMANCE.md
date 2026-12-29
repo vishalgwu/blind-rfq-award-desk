@@ -13,9 +13,10 @@ trades, 200 intake rows, 72 market observations. Harness: real
 `src/worker.js` + real `db/schema.sql` on in-memory SQLite
 (`node:sqlite`), 30 iterations after warmup.
 
-**Caveat:** local SQLite has no network hop. D1 adds a round trip per
-query/batch, so **queries per request** is the number that transfers
-to production; local ms measure CPU + serialization only.
+**Measurement note:** local SQLite has no network hop. D1 adds a
+round trip per query/batch, so **queries per request** is the
+number that transfers to production; local ms measure CPU +
+serialization.
 
 ### Before → after (queries/req, p50 local ms)
 
@@ -89,7 +90,7 @@ statements server-side per SQL text, so stable hardcoded SQL is also
 the fastest path. Keep it that way: new endpoints get one named,
 reviewable query, not composed fragments.
 
-## Next levers (not done)
+## Scaling roadmap
 
 - D1 read replication / sessions API when traffic justifies it.
 - Materialized settled-mark table if observation count grows large.

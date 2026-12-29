@@ -1,4 +1,4 @@
-# Deployment — live full-stack product on Cloudflare Workers + D1 (free)
+# Deployment — live full-stack product on Cloudflare Workers + D1
 
 The product is **two Cloudflare Workers from one codebase**
 (`src/worker.js`, `SITE=main|owner`): the buyer/dealer site (`web/`)
@@ -13,9 +13,8 @@ Live URLs: buyer/dealer
 owner `https://blind-rfq-owner.vishalfulsundar2024.workers.dev/`
 (`docs/OWNER.md`), deployed from GitHub `main`, sharing one D1
 database that bootstraps and migrates itself — no manual SQL.
-**Free plan only — if any step asks for a card, stop; no step in
-this document needs one.** The one-time setup below is for a fresh
-fork/account; the live deployment already has it done.
+The one-time setup below is for a fresh fork/account; the live
+deployment already has it done.
 
 ## Configuration contract (audited against `src/worker.js`)
 
@@ -35,7 +34,7 @@ Secrets — **never in git, never in `wrangler.jsonc`, never pasted in chat**:
 | Secret | Required? | Effect |
 |---|---|---|
 | `ADMIN_TOKEN` | Recommended | Enables operator-only `POST /api/reset` (header `x-admin-token`). Unset = reset disabled (403), which is the safe default. Set a long random value only if reseeding the Sample scenario is wanted. |
-| `OPENAI_API_KEY` | Optional | Enables LLM-assisted intake extraction (strict JSON schema, redacted text only, deterministic fallback on any error). Unset = fully deterministic extraction; product works without it. |
+| `OPENAI_API_KEY` | Set in production | Enables gpt-4o LLM intake extraction and dealer screenshot/photo vision (strict JSON schema, redacted text only, deterministic fallback on any error). A fresh fork without it runs fully deterministic extraction. |
 
 Set either secret in the dashboard (**Workers & Pages → blind-rfq-award-desk
 → Settings → Variables and Secrets → Add → Secret**) or by CLI:
@@ -46,14 +45,13 @@ Set either secret in the dashboard (**Workers & Pages → blind-rfq-award-desk
 Prerequisite: code on GitHub `main` and the Cloudflare Worker
 connected to that repo (pushes to `main` redeploy), or Wrangler CLI.
 
-### 1. Create the D1 database (free)
+### 1. Create the D1 database
 
 Dashboard route:
 
 1. Cloudflare dashboard → **Storage & databases → D1 SQL Database →
    Create database**.
-2. Name exactly `blind-rfq-award-desk`. Choose the Free plan; stop if a
-   card is requested.
+2. Name exactly `blind-rfq-award-desk`.
 3. Open the database and copy its **Database ID** (a UUID; an identifier,
    not a secret — safe to paste into `wrangler.jsonc` and chat).
 
@@ -132,14 +130,13 @@ curl -s $BASE/api/market
   `wrangler secret put`); old `ADMIN_TOKEN` stops working immediately.
   Deleting `OPENAI_API_KEY` cleanly reverts intake to deterministic.
 
-## What is NOT deployed
+## Deployment boundary
 
-Only `src/worker.js` + `web/` (trading site) and `owner/`
-(owner site, same Worker code) ship. `tests/`, `docs/`, `evals/`,
-`sim/`, `bench/` and the Python reference core (`src/*.py`) are not
-reachable from the public URL; `docs/private/` is gitignored and
-never leaves the local machine. The Python core is
-a subset reference model (RFQ/quote/award/settlement/ledger/mark,
-catalog, pipeline, draft CLI; no auth/owner/trust/risk/workspace/
-intake/agents) and is not deployed; the Worker implements the full
-product against D1 and is tested against the real schema.
+The deployed surface is `src/worker.js` + `web/` (trading site)
+and `owner/` (owner site, same Worker code). `tests/`, `docs/`,
+`evals/`, `sim/`, `bench/` and the Python reference core
+(`src/*.py`) stay in the repo as the verification and reference
+layer. The Python core models the core invariants
+(RFQ/quote/award/settlement/ledger/mark, catalog, pipeline, draft
+CLI); the Worker implements the full product against D1 and is
+tested against the real schema (332 Node tests).

@@ -65,7 +65,7 @@ counterparty's price. A quote is an opinion; a settled trade is a receipt.
 
 | Pain | Product answer | Where |
 |---|---|---|
-| Phone/spreadsheet trading, incomparable specs | Messy intake (email, Excel, PDF, phone note, screenshot text) extracted, PII-redacted, injection-screened, pinned to one RFQ schema; human confirms | `#/intake`, docs/INTAKE_GUARDRAILS.md |
+| Phone/spreadsheet trading, incomparable specs | Messy intake (email, Excel, PDF, phone note, dealer screenshot/photo via gpt-4o vision) extracted, PII-redacted, injection-screened, pinned to one RFQ schema; human confirms | `#/intake`, docs/INTAKE_GUARDRAILS.md |
 | Indicative quotes, cheapest headline hides bad terms | Blind firm quotes, server-side landed-cost ranking, non-compliant flagged with reasons | `#/rfqs` |
 | No reference price; ask/appraisal/rental confused | Settled-only mark with n/confidence, n<3 suppression; cited data labelled by lane, never mixed | `#/market`, `#/research` |
 | Collateral marked by appraisal | Fleet valuation from live cited marks with advance-rate haircut (arithmetic, not a lending offer) | `#/research` |
@@ -73,4 +73,4 @@ counterparty's price. A quote is an opinion; a settled trade is a receipt.
 | Identity/inventory leakage | Dealers see delivery state only pre-award, never rival prices; verified participants | docs/SECURITY.md |
 | Agents acting without accountability | Agent UID + scoped token, immutable hash-chained action log, 95/90 confidence threshold routing to human review, agents can never bind | docs/AGENT_IDENTITY.md |
 
-Data-honesty rules: `docs/PRODUCT.md`. Sources and exclusions: `docs/DATA_SOURCES.md`.
+Data labelling rules: `docs/PRODUCT.md`. Sources and exclusions: `docs/DATA_SOURCES.md`.

@@ -1,6 +1,6 @@
 # Architecture — Blind RFQ Award Desk
 
-One deployed product, plus a Python reference model of a subset:
+One deployed product, plus a Python reference model of the core invariants:
 
 1. **Deployed product** — one Cloudflare Worker (`src/worker.js`)
    serving the console UI (`web/index.html`) and a JSON API (`/api/*`)
@@ -8,18 +8,17 @@ One deployed product, plus a Python reference model of a subset:
    server-side; the server enforces blindness, compliance, award
    atomicity and settlement legality. Contract: `docs/FULLSTACK.md`.
 2. **Python reference core** (`src/rfq_desk.py` + `src/app.py`) —
-   standard library + SQLite, zero installs. A subset model:
-   RFQ/quote/award/settlement/ledger/mark, hardware-catalog and
-   config-axis validation, data pipeline, internal draft CLI,
-   metrics/runbook surface; 22 tests. It is not deployed and does
-   not implement login/auth, invited-only visibility, rank
-   feedback, intake, agents, owner, trust, risk controls or
-   workspace — the Worker above is the authoritative surface, and
-   where the two differ the Worker wins. `src/app.py` is a
-   localhost-only reference server with zero real authentication
-   (identity is just an `X-Org-Id` header): never deploy it or
-   expose it on a network. No `src/*.py` file is part of either
-   deployed Worker.
+   standard library + SQLite, zero installs. It models the core
+   invariants (RFQ/quote/award/settlement/ledger/mark,
+   hardware-catalog and config-axis validation, data pipeline,
+   internal draft CLI, metrics/runbook surface) with 26 tests. The
+   deployed, authoritative product surface is the Worker above
+   (login/auth, invited-only visibility, rank feedback, intake,
+   agents, owner, trust, risk controls, workspace); where the two
+   differ the Worker wins. `src/app.py` is a localhost-only
+   reference server (`X-Org-Id` header identity for local use);
+   production identity is Worker session auth, and no `src/*.py`
+   file ships in either deployed Worker.
 
 Product spec: `docs/PRODUCT.md`. Workflow: `docs/WORKFLOW.md`.
 Intake: `docs/INTAKE_GUARDRAILS.md`. This document describes what
@@ -47,7 +46,7 @@ flowchart LR
   end
   Views -->|"fetch /api/*"| API --> DB
   Views -.-> Assets
-  Desk -. "subset invariants, tested" .-> API
+  Desk -. "core invariants, tested" .-> API
 ```
 
 ## Components
@@ -56,20 +55,20 @@ flowchart LR
 |---|---|---|
 | Sites | `web/index.html`, `owner/index.html` | Buyer/dealer site and separate owner dashboard, one file each, no build step. No domain decisions client-side beyond display |
 | Worker API | `src/worker.js` | `/api/*` REST API on D1: role enforcement, buy/sell RFQs, blind quotes, landed-cost ranking, compliance, atomic award, settlement, ledger, audit redaction, settled mark, market history, participants, activity, trade confirmation, reset, health reconciliation |
-| D1 schema + seed | `db/schema.sql` | Tables, CHECK/UNIQUE constraints, seeded Sample scenario (26 RFQs, 88 quotes, 8 participants) and 56 cited market observations; safe to run twice. `src/schema_sql.js` is generated from it (`node scripts/generate_schema_sql.mjs`; `--check` fails if stale) — never edit the generated file by hand |
-| Deploy config | `wrangler.jsonc`, `wrangler.owner.jsonc` | Worker names, assets bindings (`./web`, `./owner`), D1 binding `DB`; database ID filled at one-time setup. These are the only deploy configs — the former Netlify/Vercel/Render static-host files were removed as stale |
+| D1 schema + seed | `db/schema.sql` | Tables, CHECK/UNIQUE constraints, seeded Sample scenario (26 RFQs, 88 quotes, 8 participants, 6 seeded v1 policies) and 56 cited market observations; the Worker also seeds 5 Sample agents, 8 Sample feedback entries and 5 hash-chain entries for the owner Agents & feedback section; safe to run twice. `src/schema_sql.js` is generated from it (`node scripts/generate_schema_sql.mjs`; `--check` fails if stale) — never edit the generated file by hand |
+| Deploy config | `wrangler.jsonc`, `wrangler.owner.jsonc` | Worker names, assets bindings (`./web`, `./owner`), D1 binding `DB`; database ID filled at one-time setup. These are the only deploy configs |
 | Domain core | `src/rfq_desk.py` | Reference rules: KYB gating, RFQ + hardware-catalog validation, config-axis compliance, blind quotes, atomic award, settlement machine, double-entry ledger, reconciliation, metrics, audit, SQL settled-only mark, idempotency |
 | Core schema | `src/schema.sql` | Single source loaded by core and pipeline; constraints as second line of defence |
-| Core HTTP API | `src/app.py` | Reference only, not deployed: localhost (`127.0.0.1`) thin JSON layer with zero real auth (`X-Org-Id` identity stub — never expose on a network); `/health` (reconciliation), `/metrics`, `/ledger/balances`; structured JSON log per request; `--demo` walkthrough |
+| Core HTTP API | `src/app.py` | Localhost (`127.0.0.1`) reference JSON layer (`X-Org-Id` header identity for local use; production identity is Worker session auth); `/health` (reconciliation), `/metrics`, `/ledger/balances`; structured JSON log per request; `--demo` walkthrough |
 | Data pipeline | `src/pipeline.py` + `src/market_seed.json` | Cited public market data: validate (schema/range/unit/staleness/duplicates) → idempotent load → cross-source reconciliation flagging disagreement |
-| Internal tool | `src/rfq_cli.py` | Messy text → validated RFQ draft; never invents fields (asks questions); dry-run default; human binding acknowledgement to submit; no award command; optional model adapter interface (shipped adapter is a labelled no-key stub) |
+| Internal tool | `src/rfq_cli.py` | Messy text → validated RFQ draft; never invents fields (asks questions); dry-run default; human binding acknowledgement to submit; no award command; optional model adapter interface (deterministic no-network adapter by default; the deployed Worker runs gpt-4o extraction behind the same validation gate) |
 | Tests | `tests/test_*.mjs`, `tests/test_*.py`, `evals/` | `npm test` runs the real Worker + real `db/schema.sql` against an in-memory D1-shaped fake; `npm run test:python`; `npm run test:evals`. Python tests cover invariants, threaded concurrency, ledger, pipeline, CLI, catalog |
 
 ## Roles and privacy (enforced server-side)
 
 Identity comes from the login session (email/password, salted PBKDF2
-hashes, hashed session tokens; seeded Sample accounts are public for
-review — see `docs/SECURITY.md`). Client role headers cannot
+hashes, hashed session tokens; seeded Sample accounts provide
+one-click evaluation access — see `docs/SECURITY.md`). Client role headers cannot
 impersonate anyone. Regardless of what the client requests:
 
 - **Creator** (buyer on a buy RFQ, holder on a sell listing) sees all
@@ -245,13 +244,14 @@ database not configured / books do not reconcile.
 
 ## Security / deployment
 
-Enforcement and honest limits: `docs/SECURITY.md`. Deployment,
-rollback and free-tier fit: `docs/DEPLOYMENT.md`; owner site:
-`docs/OWNER.md`; incidents: `docs/RUNBOOK.md`.
+Security model and production roadmap: `docs/SECURITY.md`.
+Deployment and rollback: `docs/DEPLOYMENT.md`; owner site
+(16 sections): `docs/OWNER.md`; incidents: `docs/RUNBOOK.md`.
 
-Production gaps, in priority order: private credentials/OIDC and a
-real KYB vendor (Sample accounts are public today); payments/escrow
-banking, contracts/e-signature, shipping and inspection integrations
-behind the settlement states; external notification delivery
-(outbox exists, no email/SMS service connected); hosted alerting,
-backups and distributed rate limiting.
+Production roadmap, in priority order: private credentials/OIDC
+and a KYB-vendor check behind the KYB queue (Sample accounts provide
+one-click evaluation access today); escrow-provider, contract/
+e-signature, carrier and inspection integrations behind the
+settlement evidence model; email/SMS delivery behind the
+notification outbox (signed webhooks already deliver); hosted
+alerting, backups and distributed rate limiting.

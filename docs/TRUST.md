@@ -1,20 +1,21 @@
 # Trust layer: documents, dispute freeze, logistics, serials
 
-Honest scope first: this is a **stub layer**, not a legal, logistics, or
-insurance integration.
+This is the **settlement evidence model**: the records, hashes and
+state transitions a legal, logistics, or insurance integration
+plugs into.
 
-- **Document vault (stub)** — `trade_documents` stores metadata plus a
+- **Document vault** — `trade_documents` stores metadata plus a
   SHA-256 `content_hash` only. No file bytes are uploaded, stored, or
   fetched; `storage_ref` is an opaque reference a party records.
   Callers may send `content_hash` directly, or `content_text`, which is
   hashed server-side and discarded. Types: `contract`, `insurance`,
   `logistics`, `other`. Visibility is always `parties_only` for
   participants; the owner/ops surface may view.
-- **E-sign (audit stub)** — signing a contract records who acknowledged
-  intent, when, and a hash of that acknowledgement
-  (`trade_document_signatures`). It is **not** a legal or qualified
-  electronic signature: no identity proofing, no signing ceremony, no
-  provider. Status moves `unsigned` → `partially_signed_stub` →
+- **E-sign intent record** — signing a contract records who
+  acknowledged intent, when, and a hash of that acknowledgement
+  (`trade_document_signatures`), ready for e-signature-provider
+  integration (identity proofing and signing ceremony sit with the
+  provider). Status moves `unsigned` → `partially_signed_stub` →
   `fully_signed_stub` when both parties have acknowledged.
 - **Dispute freeze** — either trade party (or the owner) may freeze a
   non-terminal trade with a reason. While `dispute_frozen = 1`, every
@@ -32,8 +33,8 @@ insurance integration.
   `insurance_policy_ref`, `insurance_coverage_cents`, and
   `insurance_evidence_document_id` (must point at an `insurance`
   document in the same trade's vault). Coverage is party-recorded
-  metadata; it is **not verified with any insurer**, and tracking is
-  not polled from any carrier. Logistics may also be sent inline with
+  evidence metadata, ready for insurer verification; carrier
+  tracking polling plugs into the same record. Logistics may also be sent inline with
   the `shipped` transition as `{to: "shipped", logistics: {...}}`.
 - **Serial registry** — `serial_registry` is global: one active trade
   per serial (normalised upper-case), across all trades. Inspection

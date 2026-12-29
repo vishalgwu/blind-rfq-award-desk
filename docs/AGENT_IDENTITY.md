@@ -109,8 +109,13 @@ Extraction confidence routes work, configured by environment:
   evidence for a human, never a decision.
 
 Intake responses carry `threshold: {auto, floor, decision,
-agent_confirm_allowed}`. `GET /api/review-queue` returns the owner's
-`needs_review` intakes plus agent actions pending human review. A human
+agent_confirm_allowed}`. `GET /api/review-queue` returns the
+participant's own `needs_review` intakes plus agent actions pending
+human review, and the owner dashboard's **Agents & feedback**
+section presents the company-wide human-in-the-loop queue directed
+to the owner (registry, feedback/calibration, chain verification;
+seeded with 5 labelled Sample agents, 8 Sample feedback entries and
+5 hash-chain entries). A human
 participant can always confirm after review — the threshold gates
 automation, not people. Binding acknowledgement for award is separate
 and always human, at any confidence.

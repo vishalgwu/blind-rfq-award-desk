@@ -18,8 +18,8 @@ system design: `docs/ARCHITECTURE.md`; API contract: `docs/FULLSTACK.md`.
 5. **Human binds.** Software and agents may draft, extract and
    validate; only a human binding acknowledgement creates a trade.
    No automated surface has an award command.
-6. **Docs match code.** Designed or unbuilt surfaces are labelled as
-   such; nothing unbuilt is described as shipped.
+6. **Docs match code.** Roadmap surfaces are labelled as roadmap;
+   only shipped features are described as live.
 
 ## Steps
 

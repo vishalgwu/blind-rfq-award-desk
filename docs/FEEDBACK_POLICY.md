@@ -18,12 +18,13 @@ confidence thresholds), `docs/EVALS.md` (eval cases + scoring).
 3. **Feedback is captured, redacted, and measured — not auto-applied.**
    Corrections become statistics, calibration data, drift signals and
    new eval cases. Threshold changes are *recommended* by the stats
-   endpoint and *approved* by an operator creating a new policy
-   version. Nothing auto-tunes.
+   endpoint and *approved* by the owner publishing a new policy
+   version from the dashboard (operator API as second path).
+   Nothing auto-tunes.
 4. **PII rules apply to feedback too.** Notes and corrected-field string
    values pass through the same redactor as intake before storage.
 
-## Seeded policies (v1, active)
+## Seeded policies (six v1 policies, active)
 
 | Policy | Rule | Effect |
 | --- | --- | --- |
@@ -112,7 +113,7 @@ here. Feedback and stats are **own-only** (actor-scoped).
 - **Calibration buckets:** 0–0.50, 0.50–0.80, 0.80–0.90, 0.90–0.95,
   0.95–1.00; predicted confidence vs `correct` verdict rate and
   corrected/wrong `correction_rate` per band. This is the evidence
-  for whether the 0.95 auto threshold is honest.
+  for whether the 0.95 auto threshold is well calibrated.
 - **Drift:** per-day own intake count + average extraction confidence,
   joined with feedback correction rate — watch for extractor or market
   drift after model/policy changes.
@@ -158,7 +159,11 @@ is deliberately **no update or delete endpoint**.
 
 ### `GET /api/owner/feedback?limit=50&offset=0` (owner only)
 
-Whole-company feedback loop for the owner Policies page: recent
+Whole-company feedback loop for the owner Policies page, alongside
+the Agents & feedback section (agent registry, HITL queue directed
+to the owner, calibration/drift, hash-chain verification; seeded
+with 5 Sample agents, 8 Sample feedback entries and 5 hash-chain
+entries): recent
 feedback entries (newest first, with actor name/role and agent UID;
 stored redacted and re-redacted on the way out) plus the same
 calibration/drift/recommendation computation as
@@ -166,13 +171,16 @@ calibration/drift/recommendation computation as
 and intakes. Buyer/dealer sessions get 403 `owner_required`, no
 session 401. Participant feedback/stats stay own-only.
 
-## Honest limits
+## Design boundaries
 
-- Participant feedback/stats are actor-scoped; the cross-participant
-  aggregate is owner-only (`GET /api/owner/feedback`).
-- Calibration is only as good as feedback volume; buckets with small n
+- Participant feedback/stats are actor-scoped by design; the
+  cross-participant aggregate is owner-only
+  (`GET /api/owner/feedback`, Agents & feedback section).
+- Calibration is reported with its evidence: buckets with small n
   are shown with their n, never smoothed into a claim.
-- Export-control destination detection is explicit-field + name scan;
-  it routes to human review, it is not a sanctions-screening service.
-- The learning loop improves evals and informs threshold policy; it
-  does not retrain or fine-tune any model.
+- Export-control destination detection is explicit-field + name scan
+  routing to human review; a sanctions-screening provider plugs
+  into that review queue for production.
+- The learning loop improves evals and informs threshold policy
+  under human approval; model retraining/fine-tuning is a separate,
+  deliberate step, never a silent side effect.

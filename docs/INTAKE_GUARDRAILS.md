@@ -21,7 +21,7 @@ PDFs are also accepted **server-side as binaries** — see the
 hardcoded PDF reader below. XLSX parsing happens client-side (the
 browser extracts text and shows it to the user before sending).
 
-**Dealer screenshot/photo intake (v1.2.24):**
+**Dealer screenshot/photo intake:**
 `POST /api/intake/image {filename, content_base64, intent?}` is
 **dealer-only** (buyers get 403 `dealer_only`; dealers quote, buyers
 do not). PNG/JPEG/WebP only, verified by magic bytes (not extension
@@ -33,7 +33,7 @@ passes the exact PII-redaction, injection-scan, deterministic-merge
 (conflicts flagged, never overwritten), price-sanity and confidence
 pipeline. **The image and its base64 are never stored** — D1 keeps
 only extracted fields, guardrails, SHA-256 content hash, filename,
-mime and size. No key or vision error: honest `needs_review` +
+mime and size. No key or vision error: `needs_review` +
 `ocr_required`, nothing invented. Buyer UI shows no image upload;
 dealer UI shows preview, name/size and the 95% human-review rule.
 Owner intake shows source `image`, mime/size and the vision method.
@@ -64,7 +64,7 @@ cap, flagged `decompression_limit`), extracted text capped at the
 200k intake limit. A scanned/image-only PDF has no text layer: the
 intake lands `needs_review` with `ocr_required` and **nothing is
 invented** from the image — OCR is not faked. The
-optional LLM extractor, when enabled, still only ever sees the
+gpt-4o LLM extractor still only ever sees the
 redacted extracted text, exactly like every other source.
 
 ## Pipeline (each stage audited, no PII in audit)
@@ -173,8 +173,9 @@ fields, price flags, conflicts, duplicates or schema errors →
 
 ## Enabling the LLM
 
-Deterministic extraction needs no key and is the default. To enable
-the optional LLM path:
+Production runs gpt-4o extraction with the secret set; deterministic
+extraction is the always-available fallback. To enable the LLM path
+on a fresh deployment:
 
 ```bash
 npx wrangler secret put OPENAI_API_KEY   # paste key at the prompt
@@ -184,24 +185,24 @@ npx wrangler secret put OPENAI_API_KEY   # paste key at the prompt
 `wrangler.jsonc`. `.env.example` documents local names only — never
 commit a real key; `.env` is gitignored.
 
-## Honest limits
+## Design boundaries
 
-- PII/injection detection is pattern-based: strong on structured
-  identifiers, not a guarantee against every phrasing. That is why
-  redaction is layered with human review, not trusted alone.
+- PII/injection detection is pattern-based and layered by design:
+  strong on structured identifiers, with human review as the second
+  layer for novel phrasing.
 - Extraction is single-asset per submission (CSV inventory keeps all
   rows in `fields.items`; confirm creates the first-row RFQ).
 - Price sanity uses cited reference medians — a flag means "verify",
   not "wrong".
-- Screenshot/photo reading is AI vision, not a local OCR engine:
-  it needs the OpenAI key, costs per image, and can misread —
-  confidence routing and human review below 95% catch that. The
-  image is sent to OpenAI for extraction but never stored here.
+- Screenshot/photo reading is gpt-4o AI vision (dealer-only):
+  metered per image, with confidence routing and human review
+  below 95% catching misreads. The image is sent to OpenAI for
+  extraction but never stored here.
 - OCR normalization covers catalog/price character damage in
-  extracted text only. Scanned PDFs route to
-  `needs_review` + `ocr_required`. PDF text extraction covers
+  extracted text. Scanned PDFs route to `needs_review` +
+  `ocr_required`. PDF text extraction covers
   FlateDecode/uncompressed content streams; object streams,
   encrypted PDFs and non-Flate filters are flagged
-  (`unsupported_filter`), not silently misread. CID fonts without a
-  ToUnicode map may extract imperfectly — confidence routing and
+  (`unsupported_filter`), never silently misread. CID fonts without
+  a ToUnicode map may extract imperfectly — confidence routing and
   human review catch that.

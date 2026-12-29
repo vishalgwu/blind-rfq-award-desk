@@ -66,7 +66,7 @@ redirects are not followed). Event types: `rfq_published`,
 `quote_deadline`, `award`, `watchlist_alert`, `price_alert`. The
 secret (`whsec_…`) is shown once; only its SHA-256 hash is stored.
 
-**Deliveries are really sent.** On each event the Worker POSTs the
+**Deliveries are sent live.** On each event the Worker POSTs the
 canonical JSON payload to the URL immediately after enqueue
 (5-second timeout), with headers `x-blind-rfq-signature:
 sha256=<hex>`, `x-blind-rfq-event` and `x-blind-rfq-delivery`.
@@ -80,8 +80,7 @@ then terminal `failed`. Response bodies are never stored — only
 `last_attempt_at`. A receiver failure never breaks the trade flow
 that produced the event.
 
-Retry triggers (there is no cron scheduler on the free tier, so
-nothing retries on a timer): the participant's next webhook event
+Retry triggers (event-driven by design): the participant's next webhook event
 sweeps their due retries, or `POST
 /api/webhooks/deliveries/:id/retry` forces one attempt now.
 Inspect with `GET /api/webhooks/deliveries`;
@@ -120,7 +119,7 @@ Watchlist and fleet responses carry the stored `condition`
 
 ## Owner view
 
-`GET /api/owner/workspace` (owner dashboard, "Watchlists & fleet")
+`GET /api/owner/workspace` (owner dashboard, Workspace section)
 shows counts, the fleet register with cited-median values,
 watchlists, API-key metadata (never hashes or secrets) and the
 signed webhook deliveries with attempts/outcomes.

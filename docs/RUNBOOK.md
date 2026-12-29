@@ -19,7 +19,7 @@ Owner controls: `docs/OWNER.md`. Security posture: `docs/SECURITY.md`.
 1. `curl /api/health` — if 503, read which check failed;
    `db_not_configured` means the D1 binding, not the code.
 2. Owner dashboard → System + Ledger: counts, reconciliation, escrow.
-3. Owner → Activity: last audit events for the RFQ/trade in question.
+3. Owner → Audit: last audit events for the RFQ/trade in question.
 4. Cloudflare dashboard → Worker → Logs for 5xx / CPU-limit errors.
 5. Market-data disagreement: check source dates and definitions
    (appraisal vs ask vs rental) in `docs/DATA_SOURCES.md` before
@@ -35,7 +35,7 @@ Owner controls: `docs/OWNER.md`. Security posture: `docs/SECURITY.md`.
 - **Inspection failed / dispute freeze:** settlement is blocked by
   design. Owner resolves the freeze (`docs/TRUST.md`); never force a
   transition in the database.
-- **Stuck settlement:** owner → Trades + Activity for the last
+- **Stuck settlement:** owner → Trades + Audit for the last
   transition; escalate to the counterparty, then dispute.
 - **Suspected leak or abuse:** halt trading first (owner → Risk
   controls; reads and settlement continue), preserve audit/logs,

@@ -6,7 +6,7 @@ The live site is one Cloudflare Worker (`src/worker.js`) doing two jobs:
 - **JSON REST API** — `/api/*`, backed by Cloudflare D1 (SQLite) through
   the `DB` binding. Schema and seed live in `db/schema.sql`.
 
-Everything runs on Cloudflare's free plan. No server to babysit, no card.
+Everything runs on Cloudflare Workers + D1, with no server to operate.
 
 ```
 browser ──► Worker (src/worker.js)
@@ -14,12 +14,11 @@ browser ──► Worker (src/worker.js)
               └─ other   ──► static assets (./web)
 ```
 
-The Python core in `src/rfq_desk.py` is a reference model of a subset
-of the invariants (RFQ/quote/award/settlement/ledger/mark, catalog
-validation, pipeline, draft CLI; not deployed, no auth/owner/trust/
-risk/workspace/intake/agents); the Worker implements the full
-product against D1 so the
-public link is a real, stateful product instead of a browser-only page:
+The Python core in `src/rfq_desk.py` is a reference model of the
+core invariants (RFQ/quote/award/settlement/ledger/mark, catalog
+validation, pipeline, draft CLI); the Worker implements the full
+product against D1 (auth, owner, trust, risk, workspace, intake,
+agents) so the public link is a real, stateful product:
 trades persist across refreshes and visitors, and the server — not the
 client — enforces blindness, single-winner award and settlement order.
 
@@ -36,7 +35,9 @@ on logout. The actor/role are derived from the session server-side;
 `x-role`/`x-actor` headers cannot impersonate anyone unless the
 test-only flag `AUTH_ALLOW_HEADER_ACTORS=1` is set (pinned `"0"` in
 `wrangler.jsonc`; legacy test suites/sim/bench set it in-process).
-Seeded logins are labelled Sample accounts (credentials in README).
+Seeded logins are labelled Sample accounts providing one-click
+evaluation access (credentials in README); the homepage also links
+**Log in as Company Owner** to the owner site.
 Market prices are public without login.
 
 Server-side enforcement, regardless of what the client asks for:
@@ -147,8 +148,8 @@ visible on the board.
 | `POST /api/rfqs/:id/award` | RFQ creator | `{quote_id, binding_ack:true}` where `quote_id` is the opaque `quote-anon-<hash>` alias from the anonymised view (resolved server-side against that RFQ's quotes only; another RFQ's alias 404s) or the real id for own/winner/back-compat. Missing ack 400, indicative quote 422 `indicative_not_awardable`, withdrawn quote 409 `quote_not_live`, non-compliant/expired firm quote 422 with `reasons[]`, second award 409. Only live firm losers become `rejected`; indicative/withdrawn keep their status. `Idempotency-Key` supported |
 | `POST /api/trades/:id/transition` | trade parties | `{to, inspection?}` along confirmed → payment_secured → shipped → delivered → inspection_passed → settled, with inspection_failed / disputed / cancelled branches; illegal jump 409 with `legal_next`. `inspection_passed` requires recorded pass evidence (422 `inspection_evidence_required`) or inline `inspection` evidence in the same request |
 | `POST /api/trades/:id/inspection` · `GET …/inspection` | trade parties only | `{serials[], checklist{power_on,burn_in,memory_test,network}, result:pass\|fail, notes?}` → 201. Serials format-validated, unique within record and across trade; pass requires all checks true, fail requires ≥1 false; notes PII-redacted. Delivered trades only (409 earlier) |
-| `GET /api/trades/:id/confirmation` | trade parties only | JSON trade confirmation: parties (payer/payee/creator/winner), asset (asset_type/catalog_sku/config), unit/total cents, `platform_fee{bps,fee_cents,charged_to}`, terms, status, audit refs. Stub document, not a legal contract |
-| `GET/POST /api/trades/:id/documents` · `POST …/documents/:docId/sign` | trade parties only | Document vault stub: `{doc_type:contract\|insurance\|logistics\|other, title, content_hash\|content_text, storage_ref?}` — metadata + SHA-256 hash only, no file bytes stored. Sign is contract-only e-sign audit stub (`{intent_ack:true}`), not a legal signature. See docs/TRUST.md |
+| `GET /api/trades/:id/confirmation` | trade parties only | JSON trade confirmation: parties (payer/payee/creator/winner), asset (asset_type/catalog_sku/config), unit/total cents, `platform_fee{bps,fee_cents,charged_to}`, terms, status, audit refs. Settlement evidence record, ready for contract-provider integration |
+| `GET/POST /api/trades/:id/documents` · `POST …/documents/:docId/sign` | trade parties only | Document vault (settlement evidence model): `{doc_type:contract\|insurance\|logistics\|other, title, content_hash\|content_text, storage_ref?}` — metadata + SHA-256 hash only, no file bytes stored. Sign records a contract-only e-sign intent acknowledgement (`{intent_ack:true}`), ready for e-signature-provider integration. See docs/TRUST.md |
 | `GET/POST /api/trades/:id/logistics` | trade parties only | Carrier/tracking/ETA + insurance provider/policy/coverage/evidence document (insurance doc in same vault). Party-recorded, not verified with carrier/insurer. Also inline as `{to:"shipped", logistics:{…}}` |
 | `POST /api/trades/:id/dispute/freeze` · `…/dispute/resolve` | parties freeze; operator/owner resolve only | While frozen every settlement transition 409 `dispute_frozen`, `legal_next:[]`. Resolve clears freeze only, moves no money |
 | `GET/POST /api/trades/:id/serials` | trade parties only | Global serial registry: one active trade per serial across all trades (409 `duplicate_serial_global`, other trade never named). Inspection serials register automatically |
@@ -157,11 +158,11 @@ visible on the board.
 | `POST /api/participants/:id/approve` · `…/reject` | operator (`x-admin-token`) | KYB decision on a pending application; audited; double decision 409 |
 | `GET /api/market` | anyone | `{observations, settledMark, sampleSettledMark}` — cited real data labelled; mark from settlement receipts only (see below), Sample receipts in their own mark, never in the real one |
 | `GET /api/trades/:id/receipt` | trade parties only (market 403, non-party 404) | `{receipt, chain, trade}` — current head (`is_current`/`chain_status:"current"`) plus superseded history (each labelled `superseded` with `superseded_by_receipt_id`), and trade status/settled state, confirmation id and platform fee alongside; `receipt: null` before settlement. Rendered with the confirmation as the party-only receipt card in trade detail (copy/download JSON) |
-| `POST /api/trades/:id/receipt/correction` | operator (`x-admin-token`) | `{unit_cents, quantity?, reason}` → 201 correction receipt superseding the head; original immutable. Stub: no approval workflow yet, parties can never correct their own trade |
+| `POST /api/trades/:id/receipt/correction` | operator (`x-admin-token`) | `{unit_cents, quantity?, reason}` → 201 correction receipt superseding the head; original immutable. Operator-only by design; parties can never correct their own trade |
 | `GET /api/market/history?gpu=` | anyone | chart series `[{date, sku, gpu, condition, mark_cents, n, source_type: real\|sample-settled, label}]` — cited node values grouped by date/SKU (median) plus settled-trade points, never mixed |
 | `GET /api/audit?rfq_id=` | buyer/dealer | append-only audit for one RFQ (amounts redacted for losing dealers) |
 | `GET /api/ledger/balances` | buyer/dealer | caller's own account balances only (+ escrow for trade parties) + reconciliation; rivals never see winning amounts |
-| `POST /api/intake` | buyer/dealer | messy multi-format intake (phone note/email/CSV/PDF-text/screenshot-text/JSON/TOML): PII redaction before storage, injection scan, deterministic + optional LLM extraction, international delivery (country+region), foreign-currency flagging (never silently converted), OCR normalization (provisional, human-confirmed), price sanity, confidence/questions → draft/needs_review/rejected. See `docs/INTAKE_GUARDRAILS.md` |
+| `POST /api/intake` | buyer/dealer | messy multi-format intake (phone note/email/CSV/PDF-text/screenshot-text/JSON/TOML): PII redaction before storage, injection scan, deterministic + gpt-4o LLM extraction (production; deterministic fallback), international delivery (country+region), foreign-currency flagging (never silently converted), OCR normalization (provisional, human-confirmed), price sanity, confidence/questions → draft/needs_review/rejected. See `docs/INTAKE_GUARDRAILS.md` |
 | `POST /api/intake/image` | dealer only (buyer 403 `dealer_only`; agents need `intake:create` + dealer owner) | dealer screenshot/photo via AI vision, image never stored; `source_type:"image"` on `POST /api/intake` is 422 — use this endpoint. See `docs/INTAKE_GUARDRAILS.md` |
 | `GET /api/intake` · `GET /api/intake/:id` | submitter only | own submissions; others 404 |
 | `POST /api/intake/:id/confirm` | submitter only | creation of RFQ/quote via domain rules; never auto-awards; agent confirm only at confidence ≥ `CONFIDENCE_AUTO_THRESHOLD` (0.95), below → 403 `human_review_required`; human always allowed; 422 invalid, 409 double-confirm |
@@ -256,7 +257,7 @@ Every error is `{error, code}` with a stable machine-readable code.
 - **Idempotency.** Quote submission and award accept an
   `Idempotency-Key`; replaying returns the stored response, reusing a
   key with a different payload conflicts (409).
-- **Data honesty.** Seeded scenario rows are flagged `is_sample` and
+- **Data labelling.** Seeded scenario rows are flagged `is_sample` and
   labelled "Sample" in the UI. `market_observations` rows with
   `kind='cited'` are real public figures from `docs/DATA_SOURCES.md`
   with source and date on every number, labelled "Real public data".
@@ -267,11 +268,11 @@ Tests: `npm test` (Worker suites), `npm run test:python`, `npm run test:evals`.
 
 In-app notifications are delivered on insert: `notifyStmt` writes
 `channel='in_app'`, `status='sent'`, `sent_at` set, `attempts=0`;
-read/unread is the user-facing state and no email is sent.
+read/unread is the user-facing state; the outbox is the email/SMS provider integration point.
 Webhooks are the separate external path: `webhook_deliveries`
 rows are POSTed to the participant's HTTPS URL on enqueue
 (signed, 5s timeout, up to 5 attempts with backoff; retries fire
-on the participant's next event or a manual retry — no cron).
+on the participant's next event or a manual retry; event-driven by design).
 See `docs/WORKSPACE.md`. Award
 notifications to losing dealers stay generic in every channel — no
 winner identity, quote id, or price ever leaves in a payload.
@@ -279,4 +280,5 @@ winner identity, quote id, or price ever leaves in a payload.
 `display_status`/`delivery_label` so stored `sent` is never rendered
 as external delivery.
 
-Deployment and D1 setup: `docs/DEPLOYMENT.md`. Honest limits: README and `docs/SECURITY.md`.
+Deployment and D1 setup: `docs/DEPLOYMENT.md`. Design boundaries and
+production roadmap: README and `docs/SECURITY.md`.

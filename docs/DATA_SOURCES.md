@@ -125,7 +125,7 @@ GPUs depending on generation; NVL72 is a 72-GPU rack-scale system, not a
 node. Full catalog with per-SKU sources: `src/catalog.json`,
 `docs/CATALOG.md` (unknown fields are `null`, never invented).
 
-## Sample data (seeded, not real)
+## Sample data (seeded and labelled)
 
 The seeded board (26 Sample requests, 88 blind quotes across
 3 buyers and 5 dealers) is labelled "Sample" in the UI. Its anchor
@@ -144,7 +144,7 @@ These Sample prices were chosen to exercise the compliance logic. They are
 in a plausible range relative to the public data above, but they are not
 quotes from any real dealer and must not be cited as market data.
 
-## Exclusions — deliberately not used
+## Source discipline — what stays out, and why
 
 - **Observation counts** behind any published index mark: not shown on the
   fetched index page, so none are claimed anywhere in this project.
