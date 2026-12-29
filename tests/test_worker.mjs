@@ -504,12 +504,18 @@ test("participants directory + health version", async () => {
   const res = await call(env, "GET", "/api/participants", buyer);
   assert.equal(res.status, 200);
   assert.equal(res.body.participants.length, 8);
+  assert.deepEqual(res.body.counts, { buyers: 3, dealers: 5, total: 8 });
+  assert.equal(res.body.self.name, "Northwind AI");
   for (const p of res.body.participants) {
-    assert.deepEqual(Object.keys(p).sort(),
-      ["id", "joined", "kyb_status", "name", "role", "verified"]);
     assert.equal(p.verified, true);
-    assert.ok(p.joined);
+    // Blindness: only self / post-award counterparties carry a name.
+    if (!p.is_self && !p.is_counterparty)
+      assert.ok(!("name" in p), "roster name leak for " + p.id);
   }
+  const blob = JSON.stringify(res.body);
+  for (const name of ["Helios", "Vertex", "Apex", "Meridian",
+      "Cobalt", "Ironpeak", "Solstice"])
+    assert.ok(!blob.includes(name), "roster leak: " + name);
   const health = await call(env, "GET", "/api/health", buyer);
   assert.ok(health.body.version);
   assert.ok(health.body.started_at);
@@ -2949,8 +2955,10 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
     d.rfq.sample && d.rfq.status === "open");
   assert.ok(openSample.length > 0);
   const detail = boot.body.rfqs.find((d) => d.rfq.id === "rfq-sample-1");
-  assert.deepEqual(detail.rfq.invited_participants.map((p) => p.name),
-    ["Apex Silicon", "Meridian Hardware", "Cobalt Systems"]);
+  assert.deepEqual(detail.rfq.invited_participants.map((p) => p.label),
+    ["Verified dealer 1", "Verified dealer 2", "Verified dealer 3"]);
+  assert.ok(detail.rfq.invited_participants.every((p) => !("name" in p)),
+    "creator invite list must not reconstruct the named roster");
   assert.ok(detail.audit.every((a) =>
     !/^(buyer|dealer)-/.test(a.actor_label)),
     "activity actor labels are company/Quote names, not raw ids");
@@ -2973,15 +2981,15 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
   assert.ok(!/fmtCents\(q\.|fmtCents\(total|fmtCents\(quote/.test(html),
     "no raw cents in buyer/dealer UI");
   assert.ok(html.includes("r.sample ? '<span class=\"badge b-sample\">Sample scenario</span>'"));
-  assert.ok(html.includes("logo.svg?v=1.2.10"));
+  assert.ok(html.includes("logo.svg?v=1.2.11"));
   assert.ok(owner.includes("detailText(r.detail)"));
-  assert.ok(owner.includes("r.actor_name || r.actor_id"));
+  assert.ok(owner.includes("actorHtml(r.actor_name, r.actor_id, r.actor_role)"));
   assert.ok(owner.includes("invited_participants"));
   for (const f of ["../web/_headers", "../owner/_headers"])
     assert.match(readFileSync(new URL(f, import.meta.url), "utf8"),
       /Cache-Control: no-store/);
   const workerSrc = readFileSync(new URL("../src/worker.js", import.meta.url), "utf8");
-  assert.ok(workerSrc.includes("batch-v9"));
+  assert.ok(workerSrc.includes("batch-v11"));
   assert.ok(workerSrc.includes("is_sample = 1 AND status = 'open'"));
 });
 
@@ -3107,7 +3115,7 @@ test("v1.2.4 residuals: blindness allowlist, intake, sell, invite, collar, reset
   // Sample passwords stay plain/prefilled by instruction.
   assert.ok(html.includes("Buyer1-Sample-2026!"));
   assert.ok(owner.includes("Owner-Sample-2026!"));
-  assert.ok(html.includes("logo.svg?v=1.2.10"));
+  assert.ok(html.includes("logo.svg?v=1.2.11"));
 });
 
 test("post-award disclosure, People emails, owner totals", async () => {

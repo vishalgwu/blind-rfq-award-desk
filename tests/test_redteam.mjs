@@ -163,7 +163,8 @@ test("RT auth: market cannot reach any private surface", async () => {
 test("RT auth: unverified participant blocked even with correct headers", async () => {
   const env = makeEnv();
   env.DB._sqlite.prepare(
-    "INSERT INTO participants VALUES ('dealer-x','X','dealer','pending','2026-01-01')").run();
+    "INSERT INTO participants (id, name, role, kyb_status, joined_at) " +
+    "VALUES ('dealer-x','X','dealer','pending','2026-01-01')").run();
   const r = await call(env, "GET", RFQ, { role: "dealer", actor: "dealer-x" });
   assert.equal(r.status, 403);
 });

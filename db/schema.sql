@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS participants (
     name       TEXT NOT NULL,
     role       TEXT NOT NULL CHECK (role IN ('buyer','dealer')),
     kyb_status TEXT NOT NULL CHECK (kyb_status IN ('verified','pending','rejected')),
+    region     TEXT CHECK (region IS NULL OR length(region) BETWEEN 2 AND 60),
     joined_at  TEXT NOT NULL DEFAULT '2026-12-26T00:00:00.000Z'
 );
 
@@ -200,7 +201,14 @@ CREATE TABLE IF NOT EXISTS trades (
     insurance_policy_ref TEXT,
     insurance_coverage_cents INTEGER CHECK (insurance_coverage_cents IS NULL
                                      OR insurance_coverage_cents >= 0),
-    insurance_evidence_document_id TEXT
+    insurance_evidence_document_id TEXT,
+    -- Payment/escrow evidence recorded by the payer when entering
+    -- payment_secured. Required for non-Sample trades; party-recorded
+    -- metadata, never verified with a bank/escrow provider.
+    payment_reference TEXT,
+    payment_evidence_document_id TEXT,
+    payment_evidence_at TEXT,
+    payment_evidence_by TEXT
 );
 
 -- Inspection evidence: serial manifest + checklist recorded by a trade
@@ -472,20 +480,38 @@ CREATE INDEX IF NOT EXISTS idx_notifications_recipient
   ON notifications(recipient_id, id);
 CREATE INDEX IF NOT EXISTS idx_notifications_outbox
   ON notifications(status, next_attempt_at, id);
+-- One invite notification per recipient + RFQ. Deadline reminders and
+-- other event types may legitimately repeat, so the unique guard is
+-- scoped to rfq_published only. Preserve a read stamp from any
+-- duplicate before deleting it, then enforce the guard going forward.
+UPDATE notifications SET read_at = COALESCE(read_at,
+  (SELECT MAX(n2.read_at) FROM notifications n2
+   WHERE n2.recipient_id = notifications.recipient_id
+     AND n2.event_type = 'rfq_published'
+     AND n2.rfq_id = notifications.rfq_id))
+WHERE event_type = 'rfq_published' AND rfq_id IS NOT NULL;
+DELETE FROM notifications WHERE event_type = 'rfq_published'
+  AND rfq_id IS NOT NULL AND id NOT IN
+  (SELECT MIN(id) FROM notifications
+   WHERE event_type = 'rfq_published' AND rfq_id IS NOT NULL
+   GROUP BY recipient_id, rfq_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_invite_unique
+  ON notifications(recipient_id, rfq_id)
+  WHERE event_type = 'rfq_published' AND rfq_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_observations_cited_unique
   ON market_observations (source, metric, gpu, configuration, condition,
     observed_date, unit) WHERE kind = 'cited';
 
 -- ------------------------------------------------------------ seed: people
-INSERT OR IGNORE INTO participants (id, name, role, kyb_status, joined_at) VALUES
-  ('buyer-1',  'Northwind AI', 'buyer',  'verified', '2026-11-02T00:00:00.000Z'),
-  ('buyer-2',  'Helios Compute', 'buyer', 'verified', '2026-11-03T00:00:00.000Z'),
-  ('buyer-3',  'Vertex Labs',    'buyer', 'verified', '2026-11-04T00:00:00.000Z'),
-  ('dealer-a', 'Apex Silicon',     'dealer', 'verified', '2026-11-05T00:00:00.000Z'),
-  ('dealer-b', 'Meridian Hardware',     'dealer', 'verified', '2026-11-09T00:00:00.000Z'),
-  ('dealer-c', 'Cobalt Systems',     'dealer', 'verified', '2026-11-16T00:00:00.000Z'),
-  ('dealer-d', 'Ironpeak Trading',     'dealer', 'verified', '2026-11-20T00:00:00.000Z'),
-  ('dealer-e', 'Solstice Compute',     'dealer', 'verified', '2026-11-24T00:00:00.000Z');
+INSERT OR IGNORE INTO participants (id, name, role, kyb_status, region, joined_at) VALUES
+  ('buyer-1',  'Northwind AI', 'buyer',  'verified', 'US-TX', '2026-11-02T00:00:00.000Z'),
+  ('buyer-2',  'Helios Compute', 'buyer', 'verified', 'US-VA', '2026-11-03T00:00:00.000Z'),
+  ('buyer-3',  'Vertex Labs',    'buyer', 'verified', 'US-CA', '2026-11-04T00:00:00.000Z'),
+  ('dealer-a', 'Apex Silicon',     'dealer', 'verified', 'US-TX', '2026-11-05T00:00:00.000Z'),
+  ('dealer-b', 'Meridian Hardware',     'dealer', 'verified', 'US-WA', '2026-11-09T00:00:00.000Z'),
+  ('dealer-c', 'Cobalt Systems',     'dealer', 'verified', 'HK', '2026-11-16T00:00:00.000Z'),
+  ('dealer-d', 'Ironpeak Trading',     'dealer', 'verified', 'SG', '2026-11-20T00:00:00.000Z'),
+  ('dealer-e', 'Solstice Compute',     'dealer', 'verified', 'DE', '2026-11-24T00:00:00.000Z');
 
 -- Seed: Sample login accounts (passwords documented in README/login
 -- screen for review only; hashes below, never plaintext in the DB).
@@ -534,8 +560,9 @@ INSERT OR IGNORE INTO audit_events (rfq_id, entity_type, entity_id, actor_id,
 
 -- Sell-side Sample: Dealer A offers a fleet of 8 x A100 nodes (REFURBISHED);
 -- verified participants bid blind to buy it. Dealer B $92k/node and
--- Dealer C $95k/node are live compliant bids; Northwind's $90k bid is
--- cheapest but expired 2026-12-20, so it is non-compliant ('expired').
+-- Dealer C $95k/node are live compliant bids; Northwind's $90k bid was
+-- placed after the request opened and expired 2026-12-27, so that one
+-- bid is non-compliant ('expired') while the request stays open.
 INSERT OR IGNORE INTO rfqs (id, buyer_id, side, gpu, quantity, grade_minimum,
   warranty_min_months, max_lead_days, delivery_city, delivery_state,
   delivery_street, status, is_sample, created_at, quote_deadline_at,
@@ -554,8 +581,8 @@ INSERT OR IGNORE INTO quotes (id, rfq_id, dealer_id, unit_cents,
   ('quote-sample-sell-c', 'rfq-sample-sell-1', 'dealer-c', 9500000, 0, 'B',
    21, 12, 'submitted', 1, '2026-12-26T01:00:00.000Z', NULL),
   ('quote-sample-sell-buyer', 'rfq-sample-sell-1', 'buyer-1', 9000000, 0, 'B',
-   10, 6, 'submitted', 1, '2026-12-18T01:00:00.000Z',
-   '2026-12-20T00:00:00.000Z');
+   10, 6, 'submitted', 1, '2026-12-26T01:30:00.000Z',
+   '2026-12-27T01:30:00.000Z');
 
 INSERT OR IGNORE INTO audit_events (rfq_id, entity_type, entity_id, actor_id,
   event, detail_json, created_at) VALUES
@@ -1178,3 +1205,38 @@ CREATE TABLE IF NOT EXISTS fleet_assets (
 );
 CREATE INDEX IF NOT EXISTS idx_fleet_participant
   ON fleet_assets(participant_id, status);
+
+-- P2 sample timeline/region repair (idempotent; Sample rows only, so
+-- re-running this file on an existing database never rewrites a real
+-- quote, participant, or audit row). A Sample quote cannot predate its
+-- request, and the seeded expired sell bid expires after it was placed.
+UPDATE quotes SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ',
+  (SELECT r.created_at FROM rfqs r WHERE r.id = quotes.rfq_id),
+  '+30 minutes')
+WHERE is_sample = 1 AND created_at <
+  (SELECT r.created_at FROM rfqs r WHERE r.id = quotes.rfq_id);
+UPDATE quotes SET expires_at = strftime('%Y-%m-%dT%H:%M:%fZ',
+  created_at, '+24 hours')
+WHERE is_sample = 1 AND expires_at IS NOT NULL
+  AND expires_at <= created_at;
+UPDATE audit_events SET created_at =
+  (SELECT q.created_at FROM quotes q WHERE q.id = audit_events.entity_id)
+WHERE entity_type = 'quote' AND event = 'quote_submitted'
+  AND entity_id LIKE 'quote-sample-%'
+  AND EXISTS (SELECT 1 FROM quotes q JOIN rfqs r ON r.id = q.rfq_id
+    WHERE q.id = audit_events.entity_id AND q.is_sample = 1
+      AND audit_events.created_at < r.created_at);
+UPDATE participants SET region = CASE id
+  WHEN 'buyer-1' THEN 'US-TX' WHEN 'buyer-2' THEN 'US-VA'
+  WHEN 'buyer-3' THEN 'US-CA' WHEN 'dealer-a' THEN 'US-TX'
+  WHEN 'dealer-b' THEN 'US-WA' WHEN 'dealer-c' THEN 'HK'
+  WHEN 'dealer-d' THEN 'SG' WHEN 'dealer-e' THEN 'DE' ELSE region END
+WHERE id IN ('buyer-1','buyer-2','buyer-3','dealer-a','dealer-b',
+  'dealer-c','dealer-d','dealer-e')
+  AND (region IS NULL OR region = '');
+UPDATE participants SET region =
+  (SELECT a.region FROM participant_applications a
+   WHERE a.participant_id = participants.id)
+WHERE (region IS NULL OR region = '')
+  AND EXISTS (SELECT 1 FROM participant_applications a
+    WHERE a.participant_id = participants.id AND a.region <> '');

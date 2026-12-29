@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.10">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.11">
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
@@ -652,6 +652,8 @@
     padding:10px 12px;border-radius:10px;cursor:pointer;font:inherit;color:var(--c-ink)}
   .login-menu button:hover,.login-menu button:focus{background:var(--c-bg)}
   .login-menu button small{display:block;color:var(--c-grey);font-size:12px}
+  .login-menu-head{padding:8px 12px 4px;font-size:11px;font-weight:800;
+    letter-spacing:.06em;text-transform:uppercase;color:var(--c-grey)}
 
   /* ===== Fit layer: simple + mobile ===== */
   .shell{height:calc(100vh - 40px)}
@@ -696,7 +698,7 @@
 <body>
 <div class="shell">
 <aside class="side">
-  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.10" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
+  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.11" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
     <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>
@@ -711,6 +713,7 @@
     <div class="nav-section">Workspace</div>
     <a href="#/workspace" data-route="workspace"><span class="ic">◉</span>Watch + fleet <span class="badge b-warn" id="notifBadge" hidden></span><span class="fcode">WS</span></a>
     <a href="#/participants" data-route="participants"><span class="ic">◎</span>People<span class="fcode">KYB</span></a>
+    <a href="#/apply" data-route="apply"><span class="ic">✎</span>Request access<span class="fcode">JOIN</span></a>
     <a href="#/settings" data-route="settings"><span class="ic">⚙</span>Settings<span class="fcode">SET</span></a>
   </nav>
   <div class="side-foot">
@@ -728,6 +731,7 @@
       <span class="avatar" id="acctAvatar" aria-hidden="true">B</span>
       <span id="acctLabel" class="muted">Market · public prices</span>
       <a class="btn secondary small" href="#/market">View Market prices</a>
+      <a class="btn secondary small" href="#/apply">Request access</a>
       <span class="login-menu-wrap"><button class="btn small" id="loginBuyerBtn" type="button" disabled aria-haspopup="menu" aria-expanded="false">Log in as Buyer ▾</button><span class="login-menu" id="buyerMenu" role="menu" hidden></span></span>
       <span class="login-menu-wrap"><button class="btn secondary small" id="loginDealerBtn" type="button" disabled aria-haspopup="menu" aria-expanded="false">Log in as Dealer ▾</button><span class="login-menu" id="dealerMenu" role="menu" hidden></span></span>
       <button class="btn secondary small" id="logoutBtn" type="button" disabled hidden>Log out</button>
@@ -1085,7 +1089,7 @@ function roleBannerHtml(){
     '<p>Logged in as ' + esc(label) + ' — requests you are invited to only, ' +
     'your own quote only, rivals hidden. Bid on invited requests below.</p></div>' +
     '<div class="role-actions"><a class="btn" href="#/rfqs">Bid on open requests</a>' +
-    '<a class="btn secondary" href="#/rfqs">My quotes</a>' +
+    '<a class="btn secondary" href="#/rfqs?quoted=1">My quotes</a>' +
     '<button class="btn secondary" type="button" data-logout>Log out</button></div></div>';
   return '<div class="role-banner role-market">' +
     '<div><span class="role-chip"><span class="role-dot"></span>Market · public</span>' +
@@ -1492,23 +1496,60 @@ function myResultChip(r){
   var cls = r.outcome === "won" ? "b-good" : r.rank ? "b-warn" : "b-bad";
   var text = r.outcome === "won" ? "You won"
     : r.compliant && r.rank ? "Rank " + r.rank +
-        (r.rank === 2 ? " · cover" : "")
+        (r.rank === 2 ? " · cover" : "") + " · not awarded"
     : r.ranked ? "Rank withheld" : "Unranked";
   return '<div>' + badge(cls, text) + '</div>';
 }
-function myResultCard(r){
+function myResultCard(r, ctx){
   if (!r) return "";
-  var cls = r.outcome === "won" ? "b-good" : r.rank ? "b-warn" : "b-bad";
-  var head = r.outcome === "won" ? "You won this award"
+  ctx = ctx || {};
+  /* Cancellation signal, in order of authority: an explicit
+     trade_status/trade_cancelled on my_result (backend), the
+     trade object (parties only), or a visible trade_cancelled
+     audit event. Losers get none of these today, so the generic
+     not-awarded copy below must stand on its own; it never
+     names the creator or the winning price. */
+  var cancelled = r.trade_status === "cancelled" ||
+    r.trade_cancelled === true || ctx.tradeStatus === "cancelled" ||
+    ctx.tradeCancelled === true;
+  var cls = cancelled ? "b-bad"
+    : r.outcome === "won" ? "b-good" : r.rank ? "b-warn" : "b-bad";
+  var head = cancelled
+    ? (r.outcome === "won"
+        ? "You won this award — the trade was later cancelled"
+        : "Award result — your rank (trade cancelled)")
+    : r.outcome === "won" ? "You won this award"
     : "Award result — your rank";
+  var note;
+  if (cancelled && r.outcome !== "won")
+    note = "The creator awarded a different quote and that trade " +
+      "was later cancelled, so there is no settlement to join and " +
+      "nothing for you to do. Your rank above is feedback only: " +
+      "the creator, the winner and the winning price stay hidden " +
+      "from you, including after cancellation.";
+  else if (cancelled)
+    note = "This trade is cancelled: no payment, shipment or " +
+      "settlement will follow from it. Rival prices and " +
+      "identities stay hidden.";
+  else if (r.outcome === "won")
+    note = "Counterparty, contact and delivery are revealed to " +
+      "you as winner; rival prices and identities stay hidden.";
+  else if (r.rank === 1)
+    note = "You ranked first on price, but the creator awarded a " +
+      "different quote — ranking first does not guarantee the " +
+      "award. Rank only: the creator, the winner and the winning " +
+      "price stay hidden from you.";
+  else
+    note = "Rank only, by " +
+      (r.basis === "highest_landed_bid"
+        ? "highest landed bid" : "lowest landed cost") +
+      ": rival prices, identities and the winning bid stay hidden.";
   return '<div class="card"><h3 style="margin-top:0">' + esc(head) +
     ' <span class="badge ' + cls + '">' +
-    esc(r.outcome === "won" ? "Won" : "Not awarded") + '</span></h3>' +
+    esc(cancelled ? "Cancelled"
+      : r.outcome === "won" ? "Won" : "Not awarded") + '</span></h3>' +
     '<p class="lead" style="margin:0">' + esc(myResultText(r)) + '</p>' +
-    '<p class="muted">' + (r.outcome === "won"
-      ? "Counterparty, contact and delivery are revealed to you as winner; rival prices and identities stay hidden."
-      : "Rank only, by " + (r.basis === "highest_landed_bid" ? "highest landed bid" : "lowest landed cost") +
-        ": rival prices, identities and the winning bid stay hidden.") + '</p></div>';
+    '<p class="muted">' + esc(note) + '</p></div>';
 }
 function markOf(market){
   var m = market && (market.settledMark || market.settled_mark);
@@ -1674,6 +1715,9 @@ function initPalette(){
 }
 function tapeTable(events){
   if (!events.length) return emptyHtml("No events visible for this role yet.");
+  /* Newest first by event time, whatever order the caller/API
+     used; stable for equal timestamps. */
+  events = sortAuditNewest(events);
   var rows = events.map(function(x){
     var a = x.a || x, when = String(auditWhen(a)).slice(0,19).replace("T"," ");
     return '<tr><td class="when">' + esc(when) + (when ? " UTC" : "") + '</td>' +
@@ -1772,7 +1816,7 @@ function dashboardView(){
         ' quote(s) from you. ' +
         'Rival prices stay hidden; you only ever see your own quote.</p>' +
         '<div class="row"><a class="btn" href="#/rfqs">Bid on open requests</a>' +
-        '<a class="btn secondary" href="#/rfqs">My quotes (' + myQuotes.length + ')</a></div></div>'
+        '<a class="btn secondary" href="#/rfqs?quoted=1">My quotes (' + myQuotes.length + ')</a></div></div>'
       : ''; /* signed out: clean market home, login via top-bar menus */
     var loopStrip =
       '<nav class="loop-strip" aria-label="How the desk works">' +
@@ -1989,6 +2033,27 @@ function settlementStepsFor(trade){
   return {legal:legal, mine:mine, waiting:waiting,
     isPayer:!!isPayer, isPayee:!!isPayee};
 }
+function settlementNextText(trade, steps){
+  /* Terminal states have no move; "cancelled"/"disputed" as legal
+     next steps are exit actions, not progression, so they are
+     worded as verbs ("Cancel trade"), never "Your move:
+     Cancelled". */
+  if (trade.status === "cancelled") return "No move — trade cancelled";
+  if (trade.status === "settled") return "No move — trade settled";
+  steps = steps || settlementStepsFor(trade);
+  var label = function(n){
+    return n === "cancelled" ? "Cancel trade"
+      : n === "disputed" ? "Open dispute"
+      : SETTLEMENT_LABELS[n] || n; };
+  if (steps.mine.length)
+    return "Your move: " + steps.mine.map(label).join(" / ");
+  if (steps.waiting.length)
+    return "Waiting on the other party: " +
+      steps.waiting.map(label).join(" / ");
+  if (trade.dispute_frozen)
+    return "No move — settlement is dispute-frozen";
+  return "No move available";
+}
 function settlementQueueCard(details){
   var open = (details || []).filter(function(d){
     return d && d.trade && ["settled","cancelled"].indexOf(d.trade.status) === -1; });
@@ -1998,12 +2063,7 @@ function settlementQueueCard(details){
   var rows = open.map(function(d){
     var t = d.trade;
     var age = t.created_at ? Math.max(0, Math.floor((Date.now() - Date.parse(t.created_at)) / 3600000)) : null;
-    var mine = settlementStepsFor(t);
-    var next = mine.mine.length
-      ? "Your move: " + mine.mine.map(function(n){ return SETTLEMENT_LABELS[n] || n; }).join(" / ")
-      : mine.waiting.length
-        ? "Waiting on the other party: " + mine.waiting.map(function(n){ return SETTLEMENT_LABELS[n] || n; }).join(" / ")
-        : "—";
+    var next = settlementNextText(t);
     return '<tr><td><a href="#/rfqs/' + encodeURIComponent(t.rfq_id) + '"><b>' + esc(t.id) + '</b></a></td>' +
       '<td>' + statusBadge(t.status) + '</td>' +
       '<td class="num">' + (age === null ? "—" : age + "h") + '</td>' +
@@ -2016,56 +2076,123 @@ function settlementQueueCard(details){
 }
 
 /* ---------- RFQ list ---------- */
-function rfqListView(){
-  setView(loadingHtml());
-  return api("/api/rfqs?limit=100").then(function(data){
-    var rfqs = unwrapRfqs(Array.isArray(data) ? data : data.rfqs);
-    var totalVisible = (data && data.total) || rfqs.length;
-    setView(
-      '<div class="spread"><h1 style="margin-bottom:0">Requests</h1>' +
-      (session.user ? '<a class="btn" href="#/rfqs/new">New request</a>' : '<span class="muted">Log in to create a request.</span>') +
-      '</div>' +
-      '<p class="lead">Every RFQ below is stored in the backend database. ' +
-      "On requests you created you see the anonymised quote ladder; on requests you were invited to, only your own quote. " +
-      (session.role === "market"
-        ? "Individual RFQs are private to participants; public prices are in Prices."
-        : "Delivery city/street stay hidden until award, then go to trade parties only.") + '</p>' +
-      '<div class="card">' +
-      '<div class="toolbar">' +
-        '<div class="grow"><label for="rfqSearch">Search</label>' +
-        '<input id="rfqSearch" type="search" placeholder="Search by RFQ id, GPU, delivery…"></div>' +
-        '<div><label for="rfqStatusF">Status</label><select id="rfqStatusF">' +
-        '<option value="">All statuses</option><option value="open">Open</option>' +
-        '<option value="awarded">Awarded</option><option value="expired">Deadline passed</option>' +
-        '<option value="cancelled">Cancelled</option></select></div>' +
-        '<div><label for="rfqSideF">Side</label><select id="rfqSideF">' +
-        '<option value="">Buy + Sell</option><option value="buy">Buy</option>' +
-        '<option value="sell">Sell</option></select></div>' +
-      '</div><div id="rfqListBody"></div></div>'
-    );
-    function applyFilters(){
-      var q = (document.getElementById("rfqSearch").value || "").toLowerCase();
-      var st = document.getElementById("rfqStatusF").value;
-      var sd = document.getElementById("rfqSideF").value;
-      var rows = rfqs.filter(function(r){
-        var expired = r.status==="open" && r.quote_deadline_at && Date.parse(r.quote_deadline_at)<=Date.now();
-        if (st==="expired" ? !expired : st && r.status !== st) return false;
-        if (sd && String(r.side || "buy").toLowerCase() !== sd) return false;
-        if (q && JSON.stringify(r).toLowerCase().indexOf(q) === -1) return false;
-        return true;
-      });
-      document.getElementById("rfqListBody").innerHTML = '<p class="muted">Showing '+rows.length+' of '+totalVisible+' visible request(s)'+(totalVisible>rfqs.length?' — filters apply to the newest loaded page of '+rfqs.length:'')+'.</p>' + (rows.length ? rfqTable(rows)
+function rfqListView(route){
+  var quotedOnly = !!(route && route.quoted);
+  var PAGE = 25, offset = 0, rfqs = [], totalVisible = 0;
+  /* One synchronous paint with its own in-body loading row; a
+     preceding full-view loading paint only flashed over it. */
+  setView(
+    '<div class="spread"><h1 style="margin-bottom:0">' +
+    (quotedOnly ? "My quotes" : "Requests") + '</h1>' +
+    (session.user ? '<a class="btn" href="#/rfqs/new">New request</a>' : '<span class="muted">Log in to create a request.</span>') +
+    '</div>' +
+    (quotedOnly
+      ? '<p><span class="badge b-info">Filter: requests you quoted on</span> ' +
+        '<a href="#/rfqs">Clear filter — show all requests</a></p>'
+      : "") +
+    '<p class="lead">' + (quotedOnly
+      ? "Only requests where you submitted a quote. Open one to " +
+        "see your quote and, " +
+        "after award, your rank. "
+      : "") + 'Your requests are the ones you created — you see ' +
+    'the anonymised quote ladder on those. Invited to bid lists ' +
+    'requests other participants invited you to quote on; there you ' +
+    'see only your own quote. ' +
+    (session.role === "market"
+      ? "Individual RFQs are private to participants; public prices are in Prices."
+      : "Delivery city/street stay hidden until award, then go to trade parties only.") + '</p>' +
+    '<div class="card">' +
+    '<div class="toolbar">' +
+      '<div class="grow"><label for="rfqSearch">Search this page</label>' +
+      '<input id="rfqSearch" type="search" placeholder="Search by RFQ id, GPU, delivery…"></div>' +
+      '<div><label for="rfqStatusF">Status</label><select id="rfqStatusF">' +
+      '<option value="">All statuses</option><option value="open">Open</option>' +
+      '<option value="awarded">Awarded</option><option value="expired">Deadline passed</option>' +
+      '<option value="cancelled">Cancelled</option></select></div>' +
+      '<div><label for="rfqSideF">Side</label><select id="rfqSideF">' +
+      '<option value="">Buy + Sell</option><option value="buy">Buy</option>' +
+      '<option value="sell">Sell</option></select></div>' +
+    '</div><div id="rfqListBody"><p class="muted">Loading…</p></div>' +
+    '<div class="row" style="margin-top:12px">' +
+    '<button class="btn secondary small" id="rfqPrev" type="button">← Previous</button>' +
+    '<span class="muted" id="rfqPageInfo"></span>' +
+    '<button class="btn secondary small" id="rfqNext" type="button">Next →</button>' +
+    '</div></div>'
+  );
+  function section(title, rows, emptyText){
+    return '<h3 style="margin:16px 0 8px">' + esc(title) + ' (' +
+      rows.length + ')</h3>' +
+      (rows.length ? rfqTable(rows) : emptyHtml(emptyText));
+  }
+  function applyFilters(){
+    var q = (document.getElementById("rfqSearch").value || "").toLowerCase();
+    var st = document.getElementById("rfqStatusF").value;
+    var sd = document.getElementById("rfqSideF").value;
+    var rows = rfqs.filter(function(r){
+      var expired = r.status==="open" && r.quote_deadline_at && Date.parse(r.quote_deadline_at)<=Date.now();
+      if (st==="expired" ? !expired : st && r.status !== st) return false;
+      if (sd && String(r.side || "buy").toLowerCase() !== sd) return false;
+      if (q && JSON.stringify(r).toLowerCase().indexOf(q) === -1) return false;
+      return true;
+    });
+    var own = rows.filter(function(r){ return r.is_creator; });
+    var invited = rows.filter(function(r){ return !r.is_creator; });
+    document.getElementById("rfqListBody").innerHTML =
+      '<p class="muted">Showing ' + rows.length + ' of ' + totalVisible +
+      (quotedOnly ? ' request(s) you quoted on' : ' visible request(s)') +
+      ' on this page; search and filters apply to this page.</p>' +
+      (rows.length
+        ? quotedOnly
+          ? section("Requests you quoted on", rows,
+              "None on this page.")
+          : section("Your requests — created by you", own,
+              "None of your own requests on this page.") +
+            section("Invited to bid", invited,
+              "No invited requests on this page.")
         : emptyHtml(rfqs.length ? "No RFQs match the current search and filters."
-          : session.role === "market"
+          : quotedOnly
+            ? "You have not quoted on any requests yet."
+            : session.role === "market"
             ? "Individual RFQs are private to participants. Public prices are in the Market view."
             : "No RFQs yet." + (session.user ? " Create the first one." : "")));
-    }
-    ["rfqSearch","rfqStatusF","rfqSideF"].forEach(function(id){
-      document.getElementById(id).addEventListener("input", applyFilters);
-      document.getElementById(id).addEventListener("change", applyFilters);
+    var prev = document.getElementById("rfqPrev");
+    var next = document.getElementById("rfqNext");
+    var info = document.getElementById("rfqPageInfo");
+    if (prev) prev.disabled = offset <= 0;
+    if (next) next.disabled = offset + rfqs.length >= totalVisible;
+    if (info) info.textContent = totalVisible
+      ? "Page " + (Math.floor(offset / PAGE) + 1) + " of " +
+        Math.max(1, Math.ceil(totalVisible / PAGE)) + " · " +
+        totalVisible + (quotedOnly
+          ? " quoted request(s)" : " visible request(s)")
+      : "";
+  }
+  function loadPage(){
+    var bodyEl = document.getElementById("rfqListBody");
+    if (bodyEl) bodyEl.innerHTML = '<p class="muted">Loading…</p>';
+    /* quoted=1: server filters to RFQs the actor quoted on, so
+       total/pagination below are the filtered counts. */
+    return api("/api/rfqs?limit=" + PAGE + "&offset=" + offset +
+        (quotedOnly ? "&quoted=1" : ""))
+      .then(function(data){
+        rfqs = unwrapRfqs(Array.isArray(data) ? data : data.rfqs);
+        totalVisible = (data && data.total) || rfqs.length;
+        applyFilters();
+      }).catch(function(err){ setView(errorHtml(err)); });
+  }
+  ["rfqSearch","rfqStatusF","rfqSideF"].forEach(function(id){
+    document.getElementById(id).addEventListener("input", applyFilters);
+    document.getElementById(id).addEventListener("change", applyFilters);
+  });
+  document.getElementById("rfqPrev").addEventListener("click",
+    function(){ if (offset > 0){ offset -= PAGE; loadPage(); } });
+  document.getElementById("rfqNext").addEventListener("click",
+    function(){
+      if (offset + rfqs.length < totalVisible){
+        offset += PAGE; loadPage();
+      }
     });
-    applyFilters();
-  }).catch(function(err){ setView(errorHtml(err)); });
+  return loadPage();
 }
 
 /* ---------- Create RFQ ---------- */
@@ -2084,9 +2211,19 @@ function createRfqView(){
     'see the delivery state only; city and street stay private until award. ' +
     'Buy requests invite dealers only; Sell requests (highest bid wins) can invite buyers and dealers. ' +
     'Quotes close 48 hours after posting; after that quoting is closed but you may still award a submitted firm quote.</p>' +
+    (session.role === "dealer"
+      ? '<p class="muted">Dealers cannot post Buy requests — only ' +
+        'buyers ask dealers to quote, so the Buy option is disabled ' +
+        'for your account. As a dealer you can post a Sell request ' +
+        'below (highest bid wins), or bid on Buy requests you are ' +
+        'invited to.</p>'
+      : "") +
     '<form id="rfqForm" class="card" novalidate>' +
     '<div class="formgrid">' +
-      field("Side", '<select id="f-side"><option value="buy"' + (session.role==="dealer"?"":" selected") + '>Buy — I want to purchase (lowest landed cost wins)</option>' +
+      field("Side", '<select id="f-side"><option value="buy"' +
+        (session.role==="dealer" ? " disabled" : " selected") +
+        '>Buy — I want to purchase (lowest landed cost wins)' +
+        (session.role==="dealer" ? " (buyers only)" : "") + '</option>' +
         '<option value="sell"' + (session.role==="dealer"?" selected":"") + '>Sell — I want to sell / liquidate (highest bid wins)</option></select>') +
       field("GPU", '<select id="f-gpu">' + gpuOpts + '</select>') +
       field("Quantity (nodes)", '<input id="f-qty" type="number" min="1" max="1000" step="1" value="4">', "qty") +
@@ -2102,8 +2239,16 @@ function createRfqView(){
       field("Delivery street (required, private)", '<input id="f-street" type="text" placeholder="e.g. 1 Example Way — type your street" autocomplete="street-address">', "street") +
     '</div>' +
     '<fieldset class="invite-picker"><legend>Invite participants</legend>' +
-    '<p class="muted" style="margin:4px 0 8px">Only invited participants get this request. Buy requests invite dealers; Sell requests can invite buyers and dealers. You cannot invite yourself.</p>' +
-    '<div class="row" id="inviteOptions"><p class="muted">Loading verified participants…</p></div>' +
+    '<p class="muted" style="margin:4px 0 8px">Only invited participants get this request. Buy requests invite dealers; Sell requests can invite buyers and dealers. You cannot invite yourself. Nobody is invited by default — tick participants yourself, or deliberately turn on invite-all.</p>' +
+    '<label class="invite-opt"><input type="checkbox" id="inviteAll"> ' +
+    'Invite all verified participants eligible for this side</label>' +
+    '<p class="muted" id="inviteAllNote" style="margin:4px 0 8px">' +
+    'Off: only the participants you tick below are invited. ' +
+    'On: every eligible verified participant is invited ' +
+    '(Buy: dealers only; Sell: buyers and dealers, never you) ' +
+    'and the individual boxes are ignored.</p>' +
+    '<p class="muted" id="inviteLoading">Loading verified participants…</p>' +
+    '<div class="row" id="inviteOptions"></div>' +
     '<div class="field-err" id="err-invite"></div></fieldset>' +
     '<div class="row"><button class="btn" id="rfqSubmit" type="submit" disabled>Post request to invited participants</button>' +
     '<a class="btn secondary" href="#/rfqs">Cancel</a></div>' +
@@ -2115,18 +2260,25 @@ function createRfqView(){
     var sideEl = document.getElementById("f-side");
     if (!sideEl) return;
     var side = sideEl.value;
+    var allEl = document.getElementById("inviteAll");
+    var inviteAll = !!(allEl && allEl.checked);
+    /* Never pre-check anyone: eligibility only enables/disables.
+       Invite-all is the explicit deliberate alternative and
+       disables the individual boxes while it is on. */
     Array.prototype.forEach.call(document.querySelectorAll(".f-invite"),
       function(el){
         var ineligible = side === "buy" && el.getAttribute("data-role") !== "dealer";
-        el.disabled = ineligible;
+        el.disabled = ineligible || inviteAll;
         if (ineligible) el.checked = false;
-        else if (!el.checked) el.checked = true;
         var lab = el.closest ? el.closest(".invite-opt") : el.parentNode;
-        if (lab) lab.style.opacity = ineligible ? "0.45" : "";
+        if (lab) lab.style.opacity =
+          (ineligible || inviteAll) ? "0.45" : "";
       });
     checkField("invite", true, "");
   }
   document.getElementById("f-side").addEventListener("change", syncInvitePicker);
+  document.getElementById("inviteAll")
+    .addEventListener("change", syncInvitePicker);
   /* Invite options come from the authenticated directory, so a
      newly KYB-approved participant is invitable immediately —
      no hardcoded sample roster. Submit stays disabled until the
@@ -2134,6 +2286,8 @@ function createRfqView(){
   api("/api/participants").then(function(d){
     var box = document.getElementById("inviteOptions");
     if (!box) return; /* navigated away */
+    var loading = document.getElementById("inviteLoading");
+    if (loading) loading.remove(); /* clear before checkboxes paint */
     var list = ((d && d.participants) || []).filter(function(pt){
       return pt && pt.id && pt.id !== session.actor &&
         (pt.verified === true || pt.kyb_status === "verified") &&
@@ -2142,13 +2296,17 @@ function createRfqView(){
       box.innerHTML = '<p class="muted">No other verified participants to invite yet.</p>';
       return;
     }
+    var counters = {};
     box.innerHTML = list.map(function(pt){
-      var label = (pt.role === "dealer" ? "Dealer" : "Buyer") +
-        " · " + (pt.name || pt.id);
+      /* Anonymised labels only, synthesised here: the API names
+         post-award counterparties in pt.label/pt.name, and the
+         invite picker must not become a company roster. */
+      counters[pt.role] = (counters[pt.role] || 0) + 1;
+      var label = "Verified " + pt.role + " " + counters[pt.role];
       return '<label class="invite-opt" data-invite-role="' +
         esc(pt.role) + '"><input type="checkbox" class="f-invite" ' +
         'data-role="' + esc(pt.role) + '" value="' + esc(pt.id) +
-        '" checked> ' + esc(label) + '</label>';
+        '"> ' + esc(label) + '</label>';
     }).join("");
     var btn = document.getElementById("rfqSubmit");
     if (btn) btn.disabled = false;
@@ -2156,6 +2314,8 @@ function createRfqView(){
   }).catch(function(err){
     var box = document.getElementById("inviteOptions");
     if (!box) return;
+    var loading = document.getElementById("inviteLoading");
+    if (loading) loading.remove();
     box.innerHTML = '<p class="muted">Could not load verified participants (' +
       esc(err.message || "request failed") +
       '). Reload to try again — posting stays disabled so nobody is invited by mistake.</p>';
@@ -2176,6 +2336,13 @@ function createRfqView(){
         document.querySelectorAll(".f-invite:checked"),
         function(el){ return el.value; })
     };
+    var inviteAllEl = document.getElementById("inviteAll");
+    var inviteAll = !!(inviteAllEl && inviteAllEl.checked);
+    if (inviteAll)
+      /* Deliberate omission: server invites every eligible
+         verified participant. Without the toggle the explicit
+         ticked list above is always sent. */
+      delete body.invited_dealers;
     var valid = true;
     valid = checkField("qty", body.quantity >= 1, "Enter a quantity of at least 1.") && valid;
     valid = checkField("warranty", body.warranty_min_months >= 0, "Enter 0 or more months.") && valid;
@@ -2183,15 +2350,20 @@ function createRfqView(){
     valid = checkField("city", !!body.delivery_city, "Delivery city is required.") && valid;
     valid = checkField("state", /^[A-Z]{2}$/.test(body.delivery_state), "Use the 2-letter state code, e.g. TX.") && valid;
     valid = checkField("street", !!body.delivery_street, "Delivery street is required (kept private until award).") && valid;
-    valid = checkField("invite", body.invited_dealers.length >= 1,
+    valid = checkField("invite",
+      inviteAll || body.invited_dealers.length >= 1,
       body.side === "buy"
-        ? "Invite at least one dealer — Buy requests invite dealers only."
-        : "Invite at least one participant.") && valid;
+        ? "Invite at least one dealer, or turn on invite-all — Buy requests invite dealers only."
+        : "Invite at least one participant, or turn on invite-all.") && valid;
     if (body.side === "buy" && Array.prototype.some.call(
           document.querySelectorAll(".f-invite:checked"),
           function(el){ return el.getAttribute("data-role") !== "dealer"; }))
       valid = checkField("invite", false,
         "Buy requests can invite dealers only. Remove buyer invitees or switch the side to Sell.") && valid;
+    if (session.role === "dealer" && body.side === "buy")
+      valid = checkField("invite", false,
+        "Dealers cannot post Buy requests — only buyers can. " +
+        "Switch the side to Sell.") && valid;
     if (!valid) { toast("Fix the highlighted fields and try again.", true); return; }
     var btn = document.getElementById("rfqSubmit");
     btn.disabled = true; btn.textContent = "Posting…";
@@ -2263,7 +2435,7 @@ function rfqTermsCard(r){
     kv("Quote deadline", r.quote_deadline_at ? String(r.quote_deadline_at).slice(0,16).replace("T"," ")+" UTC · "+countdownText(r).text : "—") +
     (Array.isArray(r.invited_participants)
       ? kv("Invited", r.invited_participants.map(function(p){
-          return p.name; }).join(", ") || "—")
+          return p.label || p.name; }).join(", ") || "—")
       : Array.isArray(r.invited_dealers)
       ? kv("Invited", r.invited_dealers.length
           ? r.invited_dealers.length + " participant(s)" : "—")
@@ -2510,8 +2682,13 @@ function tradeCard(trade, rfq){
     kv("Carrier / tracking", ((trade.logistics || {}).carrier || "—") +
       " · " + ((trade.logistics || {}).tracking_number || "—")) +
     kv("ETA", (trade.logistics || {}).eta_at ||
-      (["settled","cancelled"].indexOf(trade.status) !== -1
-        ? "Not recorded" : "Not set yet — add carrier / ETA below")) +
+      (trade.expected_eta_at
+        ? String(trade.expected_eta_at).slice(0,10) +
+          " (expected from winner lead time" +
+          (trade.winner_lead_days ? ", " + trade.winner_lead_days +
+            " days" : "") + ")"
+        : ["settled","cancelled"].indexOf(trade.status) !== -1
+          ? "Not recorded" : "Not set yet — add carrier / ETA below")) +
     kv("Insurance", ((trade.insurance || {}).provider || "—") + " · " +
       ((trade.insurance || {}).policy_ref || "—")) +
     '</div>' +
@@ -2662,12 +2839,14 @@ function bindTrustEvents(id, trade){
   });
 }
 function auditCard(audit, title){
-  var items = (audit || []).map(function(a){
+  /* Chronological timeline: oldest first by event time,
+     whatever order the API returned. */
+  var items = sortAuditNewest(audit || [], true).map(function(a){
     var when = String(auditWhen(a)).slice(0, 19).replace("T", " ");
     return '<li><span class="muted">' + esc(when) + (when ? " UTC" : "") + '</span> · <b>' +
       esc(auditActor(a)) + '</b> — ' + esc(auditEvent(a)) + '</li>';
   }).join("");
-  return '<div class="card"><h3 style="margin-top:0">' + esc(title || "Audit timeline (append-only)") + '</h3>' +
+  return '<div class="card"><h3 style="margin-top:0">' + esc(title || "Audit timeline (append-only, oldest first)") + '</h3>' +
     (items ? '<ul class="timeline">' + items + '</ul>'
            : emptyHtml("No audit events yet.")) + '</div>';
 }
@@ -2724,11 +2903,21 @@ function renderRfqDetail(id, data, approvals){
     return q.status === "accepted"; })[0] || null;
   var mismatch = (rfq.id && rfq.id !== id) ||
     (trade && trade.rfq_id && trade.rfq_id !== id) ||
-    (trade && accepted && trade.quote_id &&
-      accepted.id === trade.quote_id &&
+    /* Quantity/total must agree across RFQ, accepted quote and
+       trade — any disagreement is crossed/corrupt data, and the
+       binding figures must not paint. */
+    (trade && rfq.quantity !== undefined &&
+      trade.quantity !== undefined &&
+      Number(trade.quantity) !== Number(rfq.quantity)) ||
+    (trade && accepted &&
       accepted.landed_total_cents !== undefined &&
       tradeTotalCents(trade) !== null &&
-      accepted.landed_total_cents !== tradeTotalCents(trade));
+      accepted.landed_total_cents !== tradeTotalCents(trade)) ||
+    (trade && tradeTotalCents(trade) !== null &&
+      tradeUnitCents(trade) && trade.quantity &&
+      tradeTotalCents(trade) !==
+        tradeUnitCents(trade) * trade.quantity &&
+      !(accepted && accepted.shipping_cents));
   if (mismatch){
     setView('<h1>Request</h1><div class="card">' +
       '<p><b>Data mismatch — not showing a binding trade.</b></p>' +
@@ -2756,7 +2945,11 @@ function renderRfqDetail(id, data, approvals){
   else if (session.user) body += dealerQuoteCard(rfq, quotes);
   else body += '<div class="card"><h3 style="margin-top:0">Quotes</h3>' +
     emptyHtml("Private while the RFQ is live. The Market view shows the settled-trade mark, never individual quotes.") + '</div>';
-  body += myResultCard(data.my_result) + approvalsCard(id, approvals) +
+  body += myResultCard(data.my_result, {
+      tradeStatus: trade && trade.status,
+      tradeCancelled: audit.some(function(a){
+        return (a.event || a.action) === "trade_cancelled"; })
+    }) + approvalsCard(id, approvals) +
     tradeCard(trade, rfq) + auditCard(audit);
   setView(body);
   bindDetailEvents(id, rfq, quotes, trade);
@@ -2819,6 +3012,18 @@ function bindDetailEvents(id, rfq, quotes, trade){
       if (to === "disputed" &&
           !window.confirm("Open a dispute on this trade? Settlement will pause.")) return;
       var body = {to:to};
+      if (to === "payment_secured" && !trade.sample){
+        /* Non-Sample trades need an external payment/escrow
+           reference; Sample trades stay one-click (modelled). */
+        var ref = window.prompt(
+          "External payment / escrow reference for this trade " +
+          "(recorded as evidence; not verified with a bank):");
+        if (!ref || ref.trim().length < 3){
+          toast("Payment reference required for a non-Sample trade.", true);
+          return;
+        }
+        body.payment_evidence = {reference: ref.trim()};
+      }
       if (to === "inspection_passed" || to === "inspection_failed"){
         var serialEl = document.getElementById("insp-serials");
         if (serialEl){
@@ -3358,11 +3563,65 @@ function auditView(){
         '<p class="lead">Append-only record of every RFQ, quote, award and settlement step, ' +
         'as stored by the backend. Logged in as <b>' + esc(actorLabel()) +
         '</b> — the API filters what each role may see.</p>' +
-        '<div class="card"><h3 style="margin-top:0">Audit timeline (append-only)</h3>' +
+        '<div class="card"><h3 style="margin-top:0">Audit timeline (append-only, oldest first)</h3>' +
         (items ? '<ul class="timeline">' + items + '</ul>'
                : emptyHtml("No audit events visible for this role yet.")) + '</div>');
     });
   }).catch(function(err){ setView(errorHtml(err)); });
+}
+
+/* ---------- Request access (public KYB application) ---------- */
+function applyView(){
+  setView('<h1>Request access</h1>' +
+    '<p class="lead">Apply for a company account. The desk owner ' +
+    'reviews every application (KYB) before trading is enabled — ' +
+    'no account is created until approval.</p>' +
+    '<div class="card"><form id="applyForm">' +
+    '<div class="formgrid">' +
+    '<div class="field"><label for="apply-org">Company name</label>' +
+    '<input id="apply-org" type="text" maxlength="120" required ' +
+    'autocomplete="organization" placeholder="e.g. Harbour Compute Ltd"></div>' +
+    '<div class="field"><label for="apply-type">Company type</label>' +
+    '<select id="apply-type"><option value="buyer">Buyer — I need hardware</option>' +
+    '<option value="dealer">Dealer — I supply hardware</option></select></div>' +
+    '<div class="field"><label for="apply-region">Region</label>' +
+    '<input id="apply-region" type="text" maxlength="60" required ' +
+    'placeholder="e.g. US-TX, HK, DE"></div>' +
+    '<div class="field"><label for="apply-email">Contact email</label>' +
+    '<input id="apply-email" type="email" maxlength="200" required ' +
+    'autocomplete="email" placeholder="ops@yourcompany.example"></div>' +
+    '</div>' +
+    '<div class="row"><button class="btn" id="applySubmit" type="submit">' +
+    'Submit application</button></div>' +
+    '<p class="muted" id="applyMsg" aria-live="polite"></p>' +
+    '</form></div>');
+  document.getElementById("applyForm").addEventListener("submit",
+    function(ev){
+      ev.preventDefault();
+      var btn = document.getElementById("applySubmit");
+      var msg = document.getElementById("applyMsg");
+      var body = {
+        org_name: document.getElementById("apply-org").value.trim(),
+        type: document.getElementById("apply-type").value,
+        region: document.getElementById("apply-region").value.trim(),
+        contact_email: document.getElementById("apply-email").value.trim()
+      };
+      btn.disabled = true; msg.textContent = "Submitting…";
+      api("/api/participants/apply", {method:"POST", body:body})
+        .then(function(){
+          /* Generic confirmation only: the response id is not a
+             tracking id (duplicates return an unstored id by
+             anti-enumeration design). */
+          msg.textContent = "Application received. KYB review is " +
+            "pending; trading stays disabled until the owner " +
+            "approves your company.";
+          toast("Application received — KYB review pending.");
+        }).catch(function(err){
+          btn.disabled = false;
+          msg.textContent = err.message || "Could not submit. Try again.";
+        });
+    });
+  return Promise.resolve();
 }
 
 /* ---------- Participants ---------- */
@@ -3375,25 +3634,34 @@ function participantsView(){
     return Promise.resolve();
   }
   setView(loadingHtml());
-  function render(list){
-    var rows = (list || []).map(function(pt){
+  function render(d){
+    var list = (d && d.participants) || [];
+    var counts = (d && d.counts) || {};
+    /* Blindness: the API names only your own company and post-award
+       trade counterparties. Everyone else is a role count. */
+    var named = list.filter(function(pt){
+      return pt.is_self || pt.is_counterparty; });
+    var rows = named.map(function(pt){
       var verified = pt.verified===true || /verified/i.test(String(pt.kyb_status || pt.status || ""));
-      return '<tr><td><b>' + esc(pt.name || "—") + '</b></td>' +
+      return '<tr><td><b>' + esc(pt.name || pt.label || "—") + '</b>' +
+        (pt.is_self ? ' <span class="badge">You</span>' : "") + '</td>' +
         '<td>' + esc(pt.role || "—") + '</td>' +
         '<td>' + (verified ? '<span class="badge b-good">✓ KYB verified</span>'
                            : '<span class="badge b-warn">' + esc(pt.kyb_status || "pending") + '</span>') + '</td></tr>';
     }).join("");
     setView('<h1>People</h1>' +
-      '<p class="lead">Verified counterparties on this desk. Only KYB-verified participants can ' +
-      'post RFQs or submit firm quotes; the API rejects everyone else. ' +
-      'Contact emails are not listed here — a counterparty contact is shared only with the trade parties after award.</p>' +
+      '<p class="lead">' + esc(counts.buyers || 0) + ' verified buyers and ' +
+      esc(counts.dealers || 0) + ' verified dealers are on this desk. ' +
+      'Company names stay blind until award — only your own company and ' +
+      'counterparties from your awarded trades are named here. ' +
+      'Contact emails are shared only with the trade parties after award.</p>' +
       '<div class="card">' + (rows
         ? '<div style="overflow-x:auto"><table><thead><tr><th>Participant</th><th>Role</th>' +
           '<th>Verification</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
         : emptyHtml("No participants returned by the API.")) + '</div>');
   }
   return api("/api/participants").then(function(d){
-    render(Array.isArray(d) ? d : (d && d.participants));
+    render(d);
   }).catch(function(err){ setView(errorHtml(err)); });
 }
 
@@ -3440,8 +3708,10 @@ function buildLoginMenus(){
   }
   var bm = document.getElementById("buyerMenu");
   var dm = document.getElementById("dealerMenu");
-  if (bm) bm.innerHTML = items(SAMPLE_ACCOUNTS.slice(0, 3), 0);
-  if (dm) dm.innerHTML = items(SAMPLE_ACCOUNTS.slice(3), 3);
+  var head = '<div class="login-menu-head" role="presentation">' +
+    'Sample accounts (for review)</div>';
+  if (bm) bm.innerHTML = head + items(SAMPLE_ACCOUNTS.slice(0, 3), 0);
+  if (dm) dm.innerHTML = head + items(SAMPLE_ACCOUNTS.slice(3), 3);
   [["loginBuyerBtn", bm], ["loginDealerBtn", dm]].forEach(function(pair){
     var btn = document.getElementById(pair[0]), menu = pair[1];
     if (!btn || !menu) return;
@@ -3764,10 +4034,28 @@ function workspaceView(){
             esc(t.id) + '">Use template</button></p>';
         }, "No templates yet — save one via the API (POST /api/rfq-templates).") +
         '</div>' +
-        '<div class="card"><h3>API keys</h3>' + rows(keys, function(k){
-          return '<p><b>' + esc(k.name) + '</b> <code>' + esc(k.key_prefix) +
-            '…</code> ' + esc(k.effective_scopes.join("+")) + ' · ' +
-            esc(k.status) + (k.status === "active" ?
+        '<div class="card"><h3>API keys</h3>' +
+        '<p class="muted">Only the key prefix is ever shown here; ' +
+        'the full secret appears once, at creation. Revoked keys ' +
+        'cannot be used or un-revoked.</p>' + rows(keys, function(k){
+          var revoked = k.status === "revoked";
+          return '<p><b>' + esc(k.name) + '</b> <code>' +
+            esc(String(k.key_prefix || "").slice(0, 11)) +
+            '…</code> ' + esc((k.effective_scopes || []).join("+")) +
+            ' · ' + (revoked
+              ? '<span class="badge b-bad">Revoked</span>' +
+                (k.revoked_at
+                  ? ' <span class="muted">revoked ' +
+                    esc(String(k.revoked_at).slice(0, 16)
+                      .replace("T", " ")) + ' UTC</span>'
+                  : ' <span class="muted">(revoke date not ' +
+                    'provided by the API)</span>')
+              : '<span class="badge b-good">Active</span>') +
+            (k.created_at
+              ? ' <span class="muted">created ' +
+                esc(String(k.created_at).slice(0, 10)) + '</span>'
+              : "") +
+            (!revoked && k.status === "active" ?
               ' <button class="btn secondary small" data-ws-key="' +
               esc(k.id) + '">Revoke</button>' : '') + '</p>';
         }, "No API keys yet.") +
@@ -3906,6 +4194,16 @@ function workspaceView(){
 
 /* ---------- Settings ---------- */
 function settingsView(){
+  if (!session.user){
+    /* Settings is session/password/risk only — nothing public
+       to relabel. Gate it like Workspace/People; the public
+       price strip above the view stays. */
+    setView('<h1>Settings</h1><div class="card">' +
+      '<p class="muted">Log in as Buyer or Dealer to see your price collar, exposure limit and trading status. ' +
+      'Use the Log in as Buyer / Log in as Dealer menus in the ' +
+      'top-right corner.</p></div>');
+    return Promise.resolve();
+  }
   /* Sample accounts keep their public prefilled passwords (server
      locks them), so they get a note instead of a form. */
   var passwordCard = !session.user ? "" :
@@ -4003,14 +4301,35 @@ function settingsView(){
   if (session.user) api("/api/risk/me").then(function(r){
     var el = document.getElementById("settingsRisk"); if (!el) return;
     var c = r.config || {}, e = r.exposure || {};
+    /* The risk API returns one combined open-exposure figure
+       with no real/Sample split (unlike owner GMV *_real_cents /
+       *_sample_cents), so label it as combined rather than
+       implying it is real-only. Render the split if the API
+       starts providing it. */
+    var hasSplit = e.open_exposure_real_cents !== undefined ||
+      e.open_exposure_sample_cents !== undefined;
     el.innerHTML = '<div class="grid">' +
       kv("Trading", r.trading_halted ? "Paused by owner (kill switch)" : "Open") +
       kv("Price collar", c.collar_low_multiplier + "–" + c.collar_high_multiplier + "× cited median") +
-      kv("Your open exposure", fmt(e.open_exposure_cents)) +
+      kv(hasSplit ? "Your open exposure (total)"
+        : "Your open exposure (Sample + non-Sample combined)",
+        fmt(e.open_exposure_cents)) +
+      (hasSplit
+        ? kv("Open exposure — real (non-Sample)",
+            fmt(e.open_exposure_real_cents || 0)) +
+          kv("Open exposure — Sample",
+            fmt(e.open_exposure_sample_cents || 0))
+        : "") +
       kv("Exposure limit", fmt(e.limit_cents)) +
       kv("Headroom", fmt(e.headroom_cents)) +
       kv("Second approval above", fmt(c.four_eyes_threshold_cents)) + '</div>' +
-      '<p class="muted">Large awards need a second approver (four-eyes). ' +
+      '<p class="muted">Open exposure counts awarded-but-unsettled ' +
+      'trades where you are a party; settled and cancelled trades ' +
+      'free the limit.' + (hasSplit ? "" :
+        ' The API does not split this figure into Sample vs ' +
+        'non-Sample, so for a Sample account it includes Sample ' +
+        'scenario trades — do not read it as real-money exposure.') +
+      ' Large awards need a second approver (four-eyes). ' +
       'Quotes far from cited prices need explicit confirmation.</p>';
   }).catch(function(){ var el = document.getElementById("settingsRisk");
     if (el) el.innerHTML = '<p class="muted">Risk status unavailable.</p>'; });
@@ -4791,6 +5110,10 @@ function unzipEntries(buf){
 /* Router + chrome */
 function currentRoute(){
   var hash = location.hash.replace(/^#/, "") || "/dashboard";
+  var qAt = hash.indexOf("?");
+  var query = qAt === -1 ? "" : hash.slice(qAt + 1);
+  if (qAt !== -1) hash = hash.slice(0, qAt);
+  var quoted = /(^|&)quoted=1(&|$)/.test(query);
   var parts = hash.split("/").filter(Boolean);
   var decode = function(v){
     try { return decodeURIComponent(v); } catch (e) { return null; }
@@ -4798,7 +5121,8 @@ function currentRoute(){
   if (!parts.length) return {name:"dashboard"};
   if (parts.length === 1 && parts[0] === "dashboard")
     return {name:"dashboard"};
-  if (parts[0] === "rfqs" && parts.length === 1) return {name:"rfqs"};
+  if (parts[0] === "rfqs" && parts.length === 1)
+    return {name:"rfqs", quoted:quoted};
   if (parts[0] === "rfqs" && parts.length === 2 && parts[1] === "new")
     return {name:"rfq-new"};
   /* Upload alias: #/rfqs/import is the intake/upload page, not an
@@ -4828,6 +5152,8 @@ function currentRoute(){
     return {name:"workspace"};
   if (parts.length === 1 && parts[0] === "participants")
     return {name:"participants"};
+  if (parts.length === 1 && parts[0] === "apply")
+    return {name:"apply"};
   if (parts.length === 1 && parts[0] === "settings")
     return {name:"settings"};
   if (parts[0] === "login" && parts.length <= 2){
@@ -4839,21 +5165,29 @@ function currentRoute(){
   return {name:"not-found", path:hash};
 }
 function notFoundView(route){
+  /* Logged out, list public routes only — do not enumerate the
+     internal participant surface in a 404 sitemap. */
+  var links = session.user
+    ? '<a class="btn" href="#/dashboard">Home</a>' +
+      '<a class="btn secondary" href="#/rfqs">Requests</a>' +
+      '<a class="btn secondary" href="#/rfqs/import">Upload file</a>' +
+      '<a class="btn secondary" href="#/market">Prices</a>'
+    : '<a class="btn" href="#/dashboard">Home</a>' +
+      '<a class="btn secondary" href="#/market">Prices</a>' +
+      '<a class="btn secondary" href="#/research">Research</a>' +
+      '<a class="btn secondary" href="#/apply">Request access</a>';
   setView('<h1>Page not found</h1><div class="card">' +
     '<p><b>404 — that page does not exist.</b></p>' +
     '<p class="muted">No route matches <code>#' +
     esc((route && route.path) || "") + '</code>. Check the link, ' +
     'or use one of these:</p>' +
-    '<div class="row"><a class="btn" href="#/dashboard">Home</a>' +
-    '<a class="btn secondary" href="#/rfqs">Requests</a>' +
-    '<a class="btn secondary" href="#/rfqs/import">Upload file</a>' +
-    '<a class="btn secondary" href="#/market">Prices</a></div></div>');
+    '<div class="row">' + links + '</div></div>');
   return Promise.resolve();
 }
 var CRUMBS = {dashboard:["Trading Desk"], rfqs:["Trading","RFQ Blotter"], "rfq-new":["Trading","RFQs","Create RFQ"],
   "rfq-detail":["Trading","RFQs","Detail"], market:["Intelligence","Market Board"], research:["Intelligence","Research"],
   intake:["Trading","Intake"], "intake-detail":["Trading","Intake","Review"], activity:["Intelligence","Activity Tape"], participants:["Workspace","Participants"],
-  workspace:["Workspace","Watchlists & fleet"], settings:["Workspace","Settings"], login:["Account","Log in"], "not-found":["404","Page not found"]};
+  workspace:["Workspace","Watchlists & fleet"], settings:["Workspace","Settings"], apply:["Account","Request access"], login:["Account","Log in"], "not-found":["404","Page not found"]};
 function renderRoute(){
   routeGeneration++;
   if (!identityReady){
@@ -4880,9 +5214,9 @@ function renderRoute(){
   });
   if (route.name === "login") return loginView(route.mode);
   if (!session.user && ["rfqs","rfq-new","rfq-detail","intake",
-      "intake-detail","workspace"].includes(route.name)) return loginView();
+      "intake-detail","workspace","settings"].includes(route.name)) return loginView();
   if (route.name === "dashboard") return dashboardView();
-  if (route.name === "rfqs") return rfqListView();
+  if (route.name === "rfqs") return rfqListView(route);
   if (route.name === "rfq-new") return createRfqView();
   if (route.name === "rfq-detail") return rfqDetailView(route.id);
   if (route.name === "intake") return intakeView();
@@ -4892,6 +5226,7 @@ function renderRoute(){
   if (route.name === "activity") return activityView();
   if (route.name === "workspace") return workspaceView();
   if (route.name === "participants") return participantsView();
+  if (route.name === "apply") return applyView();
   if (route.name === "settings") return settingsView();
   return notFoundView(route);
 }
@@ -4899,7 +5234,7 @@ function renderRoute(){
 /* ---- Command line, status bar, function shortcuts ---- */
 var ROUTE_CODES = {dashboard:"DESK", rfqs:"RFQ", "rfq-new":"NEW", "rfq-detail":"RFQ",
   intake:"INTK", "intake-detail":"INTK", market:"MKT", research:"RSCH",
-  activity:"TAPE", workspace:"WS", participants:"KYB", settings:"SET", "not-found":"404"};
+  activity:"TAPE", workspace:"WS", participants:"KYB", settings:"SET", apply:"JOIN", "not-found":"404"};
 function updateStatusBar(){
   var r = document.getElementById("sbRoute"), a = document.getElementById("sbApi"),
       ro = document.getElementById("sbRole"), c = document.getElementById("sbClock");
@@ -4996,10 +5331,12 @@ if (typeof module !== "undefined" && module.exports){
     REAL_MARKS:REAL_MARKS, LEGAL_NEXT:LEGAL_NEXT, researchView:researchView, RESEARCH_FACTS:RESEARCH_FACTS,
     api:api, isParticipantUser:isParticipantUser, sessionKey:sessionKey, setView:setView, loadingHtml:loadingHtml, countdownText:countdownText, loadMarketStrip:loadMarketStrip,
     setIdentity:setIdentity, refreshIdentity:refreshIdentity,
+    settlementNextText:settlementNextText, myResultCard:myResultCard,
+    auditCard:auditCard, tapeTable:tapeTable, sortAuditNewest:sortAuditNewest,
     selectLoginAccount:selectLoginAccount, logout:logout};
 }
 </script>
 </body>
 </html>
 
-<!-- v1.2.10 -->
+<!-- v1.2.11 -->

@@ -72,6 +72,12 @@ function ibanOk(raw) {
   return mod === 1;
 }
 
+// A field/column NAME that marks its value as a credential, wherever
+// it appears (JSON key, TOML key, CSV header, free-text label). The
+// value under such a name is never stored, previewed, or extracted.
+export const SECRET_FIELD_RE =
+  /(?:secret|password|passwd|pwd|token|api[_-]?key|credential|private[_-]?key)/i;
+
 export function redactPii(text) {
   const found = new Map();
   let redactions = 0;
@@ -89,6 +95,45 @@ export function redactPii(text) {
   sub(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "api_key");
   sub(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "private_key");
   sub(/\b(?:password|passwd|pwd|secret|token|api[_-]?key|admin[_-]?token)\s*[:=]\s*\S+/gi, "credential");
+  // Secret-like field names with a prefix/suffix (unknown_secret_col,
+  // "api_token": "...", client_credential = ...): redact the value,
+  // keep the field name so review can see a column was dropped.
+  out = out.replace(
+    /(["']?[\w.-]*(?:secret|password|passwd|pwd|token|api[_-]?key|credential|private[_-]?key)[\w.-]*["']?\s*[:=]\s*["']?)([^\s"',}\]]+)/gi,
+    (m, prefix) => prefix + mask("credential"));
+  // CSV shape: a secret-like header column means every cell under it
+  // is a credential, even though name and value sit on different
+  // lines. Scrub those cells before storage/preview.
+  if (out.includes(",") && out.includes("\n")) {
+    const lines = out.split("\n");
+    let secretCols = null;
+    for (let i = 0; i < lines.length; i++) {
+      const cells = lines[i].split(",");
+      if (cells.length < 2) continue;
+      const headerish = cells.every((c) =>
+        /^["']?[\w][\w .-]*["']?$/.test(c.trim()));
+      const cols = cells.map((c, idx) =>
+        SECRET_FIELD_RE.test(c.trim().replace(/[\s-]+/g, "_"))
+          ? idx : -1).filter((idx) => idx >= 0);
+      // First header wins: a data row whose secret cell happens to
+      // contain "secret" must not re-arm detection as a new header.
+      if (!secretCols && headerish && cols.length &&
+          cells.some((c) => !SECRET_FIELD_RE.test(c.trim()))) {
+        secretCols = cols; continue;
+      }
+      if (secretCols) {
+        let changed = false;
+        for (const idx of secretCols) {
+          if (cells[idx] && cells[idx].trim() &&
+              !cells[idx].includes("[REDACTED:")) {
+            cells[idx] = mask("credential"); changed = true;
+          }
+        }
+        if (changed) lines[i] = cells.join(",");
+      }
+    }
+    out = lines.join("\n");
+  }
   // Checksum-validated like cards (Luhn): a bare shape match also
   // hits platform ids (rfq-<hex>), redacting the rfq_id intake
   // needs. Platform-id suffixes are never IBANs.
@@ -312,30 +357,40 @@ function ocrNormalizePrice(text) {
 // Structured intake: JSON / TOML parsed deterministically against the
 // same field schema as free text. Also sniffed when source_type is
 // text but the payload plainly is JSON/TOML (agents paste payloads).
-// Unknown fields are kept verbatim (input is already PII-redacted)
-// under unknown_fields for review/audit; they are never mapped to a
-// known field, invented from, or used on confirm. Capped + sanitised
-// so a hostile payload cannot bloat storage or pollute prototypes.
+// Benign unknown fields are kept under unknown_fields for
+// review/audit; they are never mapped to a known field, invented
+// from, or used on confirm. Secret-like field names keep only a
+// redaction marker, and string values are PII-redacted again here —
+// extraction must not rely on the caller having redacted first.
+// Capped + sanitised so a hostile payload cannot bloat storage or
+// pollute prototypes.
 function keepUnknownField(out, key, value) {
   if (!key || ["__proto__", "constructor", "prototype"].includes(key))
     return;
   out.unknown_fields = out.unknown_fields || {};
   if (Object.keys(out.unknown_fields).length >= 20 &&
       !(key in out.unknown_fields)) return;
+  if (SECRET_FIELD_RE.test(key)) {
+    out.unknown_fields[key] = "[REDACTED:credential]"; return;
+  }
   const clean = (v, depth) => {
-    if (typeof v === "string") return v.slice(0, 1000);
+    if (typeof v === "string")
+      return redactPii(v.slice(0, 1000)).redacted;
     if (typeof v === "number" || typeof v === "boolean" || v === null)
       return v;
     if (Array.isArray(v) && depth < 2)
       return v.slice(0, 20).map((x) => clean(x, depth + 1));
     if (v && typeof v === "object" && depth < 2) {
       const o = {};
-      for (const [k, x] of Object.entries(v).slice(0, 20))
-        if (!["__proto__", "constructor", "prototype"].includes(k))
-          o[k] = clean(x, depth + 1);
+      for (const [k, x] of Object.entries(v).slice(0, 20)) {
+        if (["__proto__", "constructor", "prototype"].includes(k))
+          continue;
+        o[k] = SECRET_FIELD_RE.test(k)
+          ? "[REDACTED:credential]" : clean(x, depth + 1);
+      }
       return o;
     }
-    return String(v).slice(0, 1000);
+    return redactPii(String(v).slice(0, 1000)).redacted;
   };
   out.unknown_fields[key] = clean(value, 0);
 }

@@ -75,7 +75,7 @@ test("counts, settled lane, blotter, People copy", () => {
   assert.ok(html.includes("Quotes on your RFQs"));
   assert.ok(html.includes("counterparty_name || tradeWinner(t)"));
   assert.ok(html.includes("suppressed below n=3, ' +\n    'even when a settled trade appears here"));
-  assert.ok(html.includes("Contact emails are not listed here"));
+  assert.ok(html.includes("Company names stay blind until award"));
   assert.ok(!html.includes("H100 settled mark (sample)"));
   assert.ok(ownerHtml.includes("total_count"));
   assert.ok(ownerHtml.includes("firm compliant on loaded page"));

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Award Desk — Owner Dashboard</title>
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.10">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.11">
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
@@ -81,6 +81,10 @@
   .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
   .grow{flex:1}
   code{font-size:12.5px}
+  .id{color:var(--c-12);font-size:11.5px;cursor:pointer;overflow-wrap:anywhere}
+  .id:hover{text-decoration:underline}
+  .fields{font-size:12.5px;line-height:1.55}
+  .fields b{font-weight:600}
   @media (max-width:760px){
     .shell{flex-direction:column}
     .rail{width:auto;flex:none;flex-direction:row;flex-wrap:wrap;
@@ -138,20 +142,123 @@ const money = (cents) => cents === null || cents === undefined ? "—" :
     {minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2});
 const num = (v) => v === null || v === undefined ? "—" :
   Number(v).toLocaleString("en-US");
-// Audit detail: money keys render as dollars, never raw cents.
+// --- Owner-facing labels (P2 polish) ---------------------------------
+// Raw API values (snake_case statuses, *_cents, rfq-/quote- ids) are
+// never the primary label: statuses/events/fields are humanised,
+// money renders as dollars, blanks say "Not provided", and ids are
+// muted, secondary and click-to-copy.
+const LABELS = {
+  payment_secured: "Payment secured", needs_review: "Needs review",
+  no_reference: "No cited reference", not_checked: "Not checked",
+  inspection_passed: "Inspection passed",
+  inspection_failed: "Inspection failed", in_app: "In-app",
+  in_service: "In service", watchlist_alert: "Watchlist alert",
+  price_alert: "Price alert", rfq_published: "Request published",
+  quote_deadline: "Quote deadline", kyb_approved: "KYB approved",
+  kyb_rejected: "KYB rejected", above: "Above collar",
+  below: "Below collar", within: "Within collar",
+  unsigned: "Unsigned", signed: "Signed",
+  buy: "Buy", sell: "Sell", any: "Buy or sell",
+  buyer: "Buyer", dealer: "Dealer", owner: "Owner",
+  system: "System", operator: "Operator", participant: "Participant",
+  node: "Node", gpu: "GPU", rack: "Rack", server: "Server",
+  usd: "USD", rfq: "Request", quote: "Quote", trade: "Trade",
+  intake: "Intake submission", participant_application: "KYB application",
+  award_approval: "Large-award approval", serial: "Serial",
+  exposure_limit_updated: "Exposure limit updated",
+  intake_owner_approved: "Intake approved by owner",
+  intake_owner_rejected: "Intake rejected by owner",
+  intake_owner_edited: "Intake fields edited by owner",
+  trading_halted: "Trading halted", trading_resumed: "Trading resumed",
+  serial_released: "Serial released",
+};
+const humanise = (v) => {
+  if (v === null || v === undefined || v === "") return "Not provided";
+  const raw = String(v).trim();
+  if (LABELS[raw]) return LABELS[raw];
+  if (LABELS[raw.toLowerCase()]) return LABELS[raw.toLowerCase()];
+  const words = raw.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Not provided";
+};
+const statusLabel = (v) => humanise(v);
+const roleLabel = (v) => humanise(v);
+const sideLabel = (v) => v === "sell" ? "Sell request"
+  : v === "buy" ? "Buy request" : humanise(v);
+const isBlank = (v) => v === null || v === undefined ||
+  (typeof v === "string" && v.trim() === "");
+const notProvided = (v) => isBlank(v)
+  ? `<span class="muted">Not provided</span>` : esc(v);
+// Muted secondary id; click copies the full value (see delegation).
+const idHtml = (id, label) => isBlank(id)
+  ? `<span class="muted">Not provided</span>`
+  : `<code class="id" data-copy="${esc(id)}" ` +
+    `title="Click to copy ${esc(label || "ID")}">${esc(id)}</code>`;
+const actorRoleOf = (id, role) => role || (id === "owner-1" ? "owner"
+  : id === "system" ? "system"
+  : /^buyer[-_]/.test(String(id || "")) ? "buyer"
+  : /^dealer[-_]/.test(String(id || "")) ? "dealer" : null);
+// Name first, role next, raw id muted last. Falls back honestly.
+const actorHtml = (name, id, role) => {
+  const r = actorRoleOf(id, role);
+  const primary = !isBlank(name) && name !== id ? esc(name)
+    : r ? esc(roleLabel(r)) : notProvided(name);
+  return primary +
+    (r && !isBlank(name) && name !== id
+      ? ` <span class="muted">(${esc(roleLabel(r))})</span>` : "") +
+    (!isBlank(id) && id !== name
+      ? `<br>${idHtml(id, "actor ID")}` : "");
+};
+const fieldLabel = (k) => humanise(String(k)
+  .replace(/_cents$/, "").replace(/_usd$/, "")
+  .replace(/^is_/, "").replace(/_id$/, ""));
+// One extracted/detail value: *_cents numbers (or numeric strings)
+// become dollars, nested objects/arrays recurse, blanks are honest.
+function fieldValueHtml(k, v) {
+  if (isBlank(v)) return `<span class="muted">Not provided</span>`;
+  if (Array.isArray(v))
+    return v.length ? v.map((x) => fieldValueHtml(k, x)).join(", ")
+      : `<span class="muted">None</span>`;
+  if (typeof v === "object") return fieldsHtml(v);
+  if (/_cents$/.test(k) && v !== "" && Number.isFinite(Number(v)))
+    return esc(money(Number(v)));
+  if (/_usd$/.test(k) && Number.isFinite(Number(v)))
+    return esc(money(Math.round(Number(v) * 100)));
+  if (typeof v === "boolean") return v ? "Yes" : "No";
+  if (/(^|_)(status|type|side|role|event|channel)$/.test(k) ||
+      ["status", "side", "role"].includes(k))
+    return esc(humanise(v));
+  if (/_id$/.test(k) || /^(rfq|quote|trade|intake)-/.test(String(v)))
+    return idHtml(v, fieldLabel(k) + " ID");
+  return esc(v);
+}
+function fieldsHtml(obj) {
+  const entries = Object.entries(obj || {})
+    .filter(([, v]) => v !== undefined);
+  if (!entries.length)
+    return `<span class="muted">Not provided</span>`;
+  return `<span class="fields">${entries.map(([k, v]) =>
+    `<b>${esc(fieldLabel(k))}:</b> ${fieldValueHtml(k, v)}`)
+    .join("<br>")}</span>`;
+}
+// Audit detail as readable text: humanised keys, dollars not cents.
 const detailText = (detail) => {
   const fmtVal = (k, v) => {
     if (v && typeof v === "object")
       return Array.isArray(v)
         ? v.map((x) => fmtVal(k, x)).join(", ")
         : Object.entries(v).map(([kk, vv]) =>
-            kk + ": " + fmtVal(kk, vv)).join(", ");
-    if (/_cents$/.test(k) && typeof v === "number") return money(v);
-    return String(v ?? "—");
+            fieldLabel(kk) + ": " + fmtVal(kk, vv)).join(", ");
+    if (isBlank(v)) return "Not provided";
+    if (/_cents$/.test(k) && Number.isFinite(Number(v)))
+      return money(Number(v));
+    if (typeof v === "boolean") return v ? "yes" : "no";
+    if (/(status|type|side|role|event|channel)$/.test(k))
+      return humanise(v);
+    return String(v);
   };
   const entries = Object.entries(detail || {});
   return entries.length
-    ? entries.map(([k, v]) => k.replace(/_cents$/, "") + ": " +
+    ? entries.map(([k, v]) => fieldLabel(k) + ": " +
         fmtVal(k, v)).join(" · ")
     : "—";
 };
@@ -165,15 +272,65 @@ const when = (v) => {
 const pill = (text, kind) =>
   `<span class="pill ${kind || ""}">● ${esc(text)}</span>`;
 function statusPill(s) {
-  const good = ["verified","settled","accepted","confirmed","sent","active",
-    "inspection_passed","open","approved","firm"];
+  const good = ["verified","settled","accepted","confirmed","active",
+    "inspection_passed","open","approved","firm","within","signed",
+    "in_service","released"];
   const warn = ["pending","needs_review","submitted","draft","confirming",
     "payment_secured","shipped","delivered","disputed","indicative",
-    "withdrawn"];
+    "withdrawn","paused","above","below","no_reference","not_checked",
+    "unsigned","storage","listed","disabled"];
   const bad = ["rejected","cancelled","failed","inspection_failed","expired",
     "revoked","halted"];
-  return pill(s, good.includes(s) ? "good" :
+  // "sent" is deliberately not a generic good pill: delivery claims
+  // go through notifStatusHtml, which needs evidence.
+  return pill(statusLabel(s), good.includes(s) ? "good" :
     warn.includes(s) ? "warn" : bad.includes(s) ? "bad" : "");
+}
+// Notification delivery honesty: in-app rows are inbox state
+// (unread/read), never "sent/delivered"; other channels only claim
+// sent when a sent_at timestamp is recorded.
+const channelLabel = (c) => humanise(c || "in_app");
+function notifStatusHtml(r) {
+  const channel = r.channel || "in_app";
+  if (r.status === "failed")
+    return pill(channelLabel(channel) + " · failed", "bad");
+  if (channel === "in_app")
+    return pill("In-app · " + (r.read_at ? "read" : "unread"),
+      r.read_at ? "good" : "warn");
+  if (r.status === "pending")
+    return pill(channelLabel(channel) + " · queued — not sent", "warn");
+  if (r.status === "sent")
+    return r.sent_at
+      ? pill(channelLabel(channel) + " · sent " + when(r.sent_at), "good")
+      : pill(channelLabel(channel) +
+          " · marked sent — no sent time recorded", "warn");
+  return pill(channelLabel(channel) + " · " + statusLabel(r.status));
+}
+// Collapse exact duplicate notification rows for display, keeping a
+// count so duplicates are visible, not silently dropped.
+function groupNotifications(rows) {
+  const groups = new Map();
+  for (const r of rows || []) {
+    const key = [r.recipient_id, r.event_type, r.rfq_id || "",
+      r.channel || "in_app", r.status, r.read_at ? "read" : "unread",
+      JSON.stringify(r.detail || {})].join("|");
+    const g = groups.get(key);
+    if (g) { g._dupes++; g.attempts = Math.max(g.attempts || 0,
+      r.attempts || 0); }
+    else groups.set(key, { ...r, _dupes: 1 });
+  }
+  return [...groups.values()];
+}
+// Hash routing: #/<section> deep-links a section; anything else is
+// a branded in-app 404 (server-side unknown paths never reach here
+// unless the host serves this file as an SPA fallback).
+function routeFromHash(hash) {
+  const m = String(hash || "").match(/^#\/([a-z-]+)\/?$/);
+  if (!hash || hash === "#" || hash === "#/")
+    return { name: "overview" };
+  if (m && SECTIONS.some(([id]) => id === m[1]))
+    return { name: m[1] };
+  return { name: "not-found" };
 }
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -309,6 +466,11 @@ async function revalidateIdentity(force) {
       invalidateSession("Your session ended. Log in again.");
   } finally { state.revalidating = false; }
 }
+document.addEventListener("click", (e) => {
+  const el = e.target.closest && e.target.closest("[data-copy]");
+  if (el && navigator.clipboard)
+    navigator.clipboard.writeText(el.dataset.copy).catch(() => {});
+});
 window.addEventListener("focus", () => revalidateIdentity(false));
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") revalidateIdentity(false);
@@ -338,10 +500,31 @@ const ENDPOINTS = {
   risk: "/api/owner/risk",
 };
 
+function renderNotFound() {
+  const body = `<h1>Page not found</h1>
+    <p class="sub">That owner-dashboard page does not exist.
+      Check the link, or go back to the overview.</p>
+    <p><a class="btn" href="#/overview" style="text-decoration:none">
+      Back to overview</a></p>`;
+  const el = $("#content");
+  if (state.user && el) { el.innerHTML = body; return; }
+  $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
+    <div class="brand" style="padding:0 0 8px">
+      <img src="logo.svg?v=1.2.11" alt="Award Desk logo">
+      <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
+    ${body}</div></div>`;
+}
+window.addEventListener("hashchange", () => {
+  const route = routeFromHash(location.hash);
+  if (route.name === "not-found") { renderNotFound(); return; }
+  if (!state.user) { renderLogin(""); return; }
+  if (route.name !== state.section) loadSection(route.name);
+});
+
 function renderLogin(error) {
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.10" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.11" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     <h1>Log in as Owner</h1>
     <p class="sub">Company control room — separate from the buyer
@@ -399,7 +582,7 @@ function renderLogin(error) {
 function renderShell() {
   $("#app").innerHTML = `<div class="shell">
     <aside class="rail">
-      <div class="brand"><img src="logo.svg?v=1.2.10" alt="Award Desk logo">
+      <div class="brand"><img src="logo.svg?v=1.2.11" alt="Award Desk logo">
         <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
       <nav class="nav">${SECTIONS.map(([id, label]) =>
         `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">
@@ -452,6 +635,7 @@ async function loadSection(id, force) {
   if (!state.user) return;
   const gen = state.gen;
   state.section = id;
+  try { history.replaceState(null, "", "#/" + id); } catch {}
   document.querySelectorAll("[data-sec]").forEach((b) =>
     b.classList.toggle("on", b.dataset.sec === id));
   const el = $("#content");
@@ -616,9 +800,49 @@ function wire() {
       } catch (e) { if (gen === state.gen) alert(e.message); b.disabled = false; }
     };
   });
+  document.querySelectorAll("[data-intake-edit]").forEach((b)=>{
+    b.onclick=async()=>{
+      const raw=window.prompt(
+        "Correct extracted fields as JSON, e.g. {\"quantity\":4,\"delivery_city\":\"Austin\"}. " +
+        "Only the fields you list change; the edit is re-validated and audited.");
+      if(!raw) return;
+      let fields; try{ fields=JSON.parse(raw); }
+      catch(e){ alert("Not valid JSON: "+e.message); return; }
+      b.disabled=true;
+      try{
+        await api(`/api/owner/intake/${encodeURIComponent(b.dataset.intakeEdit)}/edit`,
+          {method:"POST",body:{fields}});
+        delete state.cache.intake; loadSection("intake",true);
+      }catch(e){ alert(e.message); b.disabled=false; }
+    };
+  });
   document.querySelectorAll("[data-intake-approve],[data-intake-reject]").forEach((b)=>{
     b.onclick=async()=>{b.disabled=true;try{await api(`/api/owner/intake/${encodeURIComponent(b.dataset.intakeApprove||b.dataset.intakeReject)}/${b.dataset.intakeApprove?"approve":"reject"}`,{method:"POST",body:{}});delete state.cache.intake;delete state.cache.overview;loadSection("intake",true);}catch(e){alert(e.message);b.disabled=false;}};
   });
+  const auditOlder = document.querySelector("#auditOlder");
+  if (auditOlder) auditOlder.onclick = async () => {
+    const cursor = auditOlder.dataset.nextBefore;
+    if (!cursor) return;
+    auditOlder.disabled = true;
+    try {
+      const d = await api("/api/owner/audit?limit=50&before=" +
+        encodeURIComponent(cursor));
+      const tbody = document.querySelector("#auditRows");
+      if (tbody) tbody.insertAdjacentHTML("beforeend",
+        (d.audit || []).map(auditRowHtml).join(""));
+      const count = document.querySelector("#auditCount");
+      const shown = tbody ? tbody.rows.length : 0;
+      if (count) count.textContent = "Showing " + shown + " of " +
+        num(d.total || shown);
+      if (d.has_more && d.next_before) {
+        auditOlder.dataset.nextBefore = d.next_before;
+        auditOlder.disabled = false;
+      } else {
+        auditOlder.remove();
+        if (count) count.textContent += " — full trail loaded";
+      }
+    } catch (e) { alert(e.message); auditOlder.disabled = false; }
+  };
   document.querySelectorAll("[data-goto]").forEach((b) => {
     b.onclick = () => loadSection(b.dataset.goto);
   });
@@ -629,6 +853,40 @@ const head = (title, sub) => `<div class="row"><div class="grow">
   <h1>${esc(title)}</h1><p class="sub">${esc(sub)}</p></div>
   <button class="btn ghost small" id="refresh">Refresh</button></div>`;
 
+function auditRowHtml(r) {
+  return "<tr><td>" + when(r.created_at) + "</td><td>" +
+    esc(humanise(r.event)) +
+    "</td><td>" + actorHtml(r.actor_name, r.actor_id, r.actor_role) +
+    "</td><td>" + esc(humanise(r.entity_type)) + "<br>" +
+    idHtml(r.entity_id, humanise(r.entity_type) + " ID") +
+    (r.rfq_id && r.rfq_id !== r.entity_id
+      ? "<br><span class=\"muted\">Request</span> " +
+        idHtml(r.rfq_id, "request ID") : "") +
+    "</td><td>" + esc(detailText(r.detail)) + "</td></tr>";
+}
+const logisticsHtml = (r) => {
+  const l = r.logistics || {};
+  const parts = [];
+  if (!isBlank(l.carrier)) parts.push("Carrier: " + esc(l.carrier));
+  if (!isBlank(l.tracking_number))
+    parts.push("Tracking: " + esc(l.tracking_number));
+  if (l.eta_at) parts.push("ETA " + when(l.eta_at));
+  return parts.length ? parts.join("<br>")
+    : `<span class="muted">Not provided — no carrier or tracking recorded</span>`;
+};
+const insuranceHtml = (r) => {
+  const i = r.insurance || {};
+  if (isBlank(i.provider) && isBlank(i.policy_ref) &&
+      (i.coverage_cents === null || i.coverage_cents === undefined))
+    return `<span class="muted">Not provided — no insurer recorded</span>`;
+  return (isBlank(i.provider)
+      ? `<span class="muted">Insurer: Not provided</span>`
+      : esc(i.provider)) +
+    `<br><span class="muted">${isBlank(i.policy_ref)
+      ? "Policy: Not provided" : "Policy " + esc(i.policy_ref)}${
+      i.coverage_cents !== null && i.coverage_cents !== undefined
+        ? " · cover " + money(i.coverage_cents) : ""}</span>`;
+};
 const VIEWS = {
   overview(d) {
     const k = d.kpis, risk = d.risk || {};
@@ -644,6 +902,7 @@ const VIEWS = {
     if (k.intake_needs_review) attention.push([k.intake_needs_review+" intake needs review","warn"]);
     if (k.collar_flagged) attention.push([k.collar_flagged+" collar-flagged quote(s)","warn"]);
     if (k.collar_not_checked) attention.push([k.collar_not_checked+" quote(s) collar not checked","warn"]);
+    if (k.collar_no_reference) attention.push([k.collar_no_reference+" quote(s) collar unchecked — no cited reference","warn"]);
     if (k.trades_attention) attention.push([k.trades_attention+" trade(s) need attention","bad"]);
     if (k.notifications_failed) attention.push([k.notifications_failed+" notification(s) failed","bad"]);
     if (k.approvals_pending_live) attention.push([k.approvals_pending_live+" live approval(s)","warn"]);
@@ -664,13 +923,26 @@ const VIEWS = {
         k.kyb_pending ? 1 : 0],
     ];
     const moneyCards = [
-      ["GMV (awarded, company-wide incl. Sample)", money(k.gmv_cents), "incl. Sample/test trades · excludes cancelled", 0],
-      ["Settled GMV", money(k.settled_gmv_cents), "inspected & settled", 0],
-      ["Platform fees", money(k.fees_cents),
+      ["GMV — real (non-Sample)", money(k.gmv_real_cents || 0),
+        "Sample " + money(k.gmv_sample_cents || 0) + " · total " +
+        money(k.gmv_cents) + " · excludes cancelled", 0],
+      ["Settled GMV — real", money(k.settled_gmv_real_cents || 0),
+        "Sample " + money(k.settled_gmv_sample_cents || 0) +
+        " · inspected & settled", 0],
+      ["Platform fees — real", money(k.fees_real_cents || 0),
+        "Sample " + money(k.fees_sample_cents || 0) + " · " +
         (d.platform_fee_bps / 100) + "% of landed total", 0],
-      ["Escrow held", money(d.reconciliation.escrow_cents),
-        d.reconciliation.ok ? "ledger reconciles" : "RECONCILIATION FAIL",
+      ["Escrow held — real", money(k.escrow_real_cents || 0),
+        "Sample/modelled " + money(k.escrow_sample_cents || 0) +
+        " (no external escrow evidence) · " +
+        (d.reconciliation.ok ? "ledger reconciles"
+          : "RECONCILIATION FAIL"),
         d.reconciliation.ok ? 0 : 1],
+      ["Price collar", num(k.collar_checked || 0) + " checked",
+        num(k.collar_within || 0) + " within · " +
+        num(k.collar_flagged || 0) + " flagged · " +
+        num(k.collar_unchecked || 0) + " unchecked (no cited reference)",
+        k.collar_flagged ? 1 : 0],
       ["Cited prices", num(k.cited_observations),
         "real public data, source + date", 0],
     ];
@@ -711,7 +983,7 @@ const VIEWS = {
         "No quotes yet.")}
       </div><div>
       <h2>Requests by side &amp; status</h2>
-      ${table([["Side", (r) => esc(r.side)],
+      ${table([["Side", (r) => esc(sideLabel(r.side))],
         ["Status", (r) => statusPill(r.status)],
         ["Count", (r) => num(r.n)]], d.rfqs_by_side_status)}
       </div><div>
@@ -722,9 +994,11 @@ const VIEWS = {
       </div></div>
       <h2>Recent audit activity</h2>
       ${table([["When", (r) => when(r.created_at)],
-        ["Event", (r) => esc(r.event)],
-        ["Actor", (r) => esc(r.actor_name || r.actor_id || "—")],
-        ["Request", (r) => esc(r.rfq_id)]],
+        ["Event", (r) => esc(humanise(r.event))],
+        ["Actor", (r) => actorHtml(r.actor_name, r.actor_id,
+          r.actor_role)],
+        ["Request", (r) => r.rfq_id ? idHtml(r.rfq_id, "request ID")
+          : `<span class="muted">No request</span>`]],
         d.recent_activity)}`;
   },
   rfqs(d) {
@@ -733,21 +1007,34 @@ const VIEWS = {
       "invited, and full delivery. Buyers/dealers never see this view.") +
       table([["Request", (r) => `<b>${esc(r.gpu)}</b> × ${num(r.quantity)}
           ${r.sample ? pill("Sample") : ""}<br>
-          <span class="muted">${esc(r.id)}</span>`],
-        ["Side", (r) => esc(r.side)],
-        ["Creator", (r) => `${esc(r.creator_name)}<br>
-          <span class="muted">${esc(r.creator_id)}</span>`],
-        ["Invited", (r) => esc((r.invited_participants ||
-          (r.invited_dealers || []).map((id) => ({name: id})))
-          .map((p) => p.name).join(", "))],
+          ${idHtml(r.id, "request ID")}`],
+        ["Side", (r) => esc(sideLabel(r.side))],
+        ["Creator", (r) => actorHtml(r.creator_name, r.creator_id,
+          r.creator_role)],
+        ["Invited bidders", (r) => {
+          const invited = r.invited_participants ||
+            (r.invited_dealers || []).map((id) => ({ id, name: null }));
+          return invited.length ? invited.map((p) =>
+            p.name && p.name !== p.id
+              ? esc(p.name) + (p.role
+                  ? ` <span class="muted">(${esc(roleLabel(p.role))})</span>`
+                  : "")
+              : idHtml(p.id, "participant ID")).join(", ")
+            : `<span class="muted">Not provided</span>`;
+        }],
         ["Quotes", (r) => num(r.quote_count)],
         ["Terms", (r) => `Condition ${esc(conditionLabel(r.condition_minimum || r.grade_minimum))}+ ·
           ${num(r.warranty_min_months)}mo warranty ·
           ≤${num(r.max_lead_days)}d lead`],
-        ["Delivery", (r) => `${esc(r.delivery_city || "")}
-          ${esc(r.delivery_state || r.delivery_region || "")}
-          ${esc(r.delivery_country)}<br>
-          <span class="muted">${esc(r.delivery_street || "")}</span>`],
+        ["Delivery", (r) => {
+          const place = [r.delivery_city,
+            r.delivery_state || r.delivery_region,
+            r.delivery_country].filter((x) => !isBlank(x));
+          return (place.length ? esc(place.join(", "))
+              : `<span class="muted">Not provided</span>`) +
+            `<br><span class="muted">${isBlank(r.delivery_street)
+              ? "Street: Not provided" : esc(r.delivery_street)}</span>`;
+        }],
         ["Deadline", (r) => when(r.quote_deadline_at) +
           (r.quote_deadline_passed && r.status === "open"
             ? " " + pill("passed", "warn") : "")],
@@ -793,12 +1080,18 @@ const VIEWS = {
         `<div class="kpi"><div class="n">${num(v)}</div>
          <div class="l"><b>${esc(l)}</b><br>${esc(sub)}</div></div>`).join("")}
       </div>` +
-      table([["Dealer (owner view)", (r) => `${esc(r.dealer_name)}<br>
-          <span class="muted">${esc(r.dealer_id)}</span>`],
-        ["Request", (r) => `${esc(r.gpu)} · ${esc(r.side)} · ${esc(r.rfq_id)}` +
+      table([["Bidder (role)", (r) => actorHtml(
+          r.bidder_name || r.dealer_name, r.bidder_id || r.dealer_id,
+          // Sell requests are bid on by buyers, buy requests by
+          // dealers — never label a buyer bidder "Dealer".
+          r.bidder_role || r.dealer_role || r.participant_role ||
+            (r.side === "sell" ? "buyer" : "dealer"))],
+        ["Request", (r) => `${esc(r.gpu)} · ${esc(sideLabel(r.side))}<br>` +
+          idHtml(r.rfq_id, "request ID") + "<br>" +
+          `<span class="muted">Quote</span> ` + idHtml(r.id, "quote ID") +
           (r.sample ? "<br>" + pill("Sample") : "")],
         ["Rank", (r) => esc(rankOf(r))],
-        ["Unit / shipping / landed total", (r) => `unit ${money(r.unit_cents)} · ship ${money(r.shipping_cents)}<br><b>total ${money(r.landed_total_cents)}</b><br><span class="muted">${money(r.landed_unit_cents)}/landed unit · qty ${num(r.quantity)} · ${esc(r.asset_type||"node")}</span>`],
+        ["Unit / shipping / landed total", (r) => `unit ${money(r.unit_cents)} · ship ${money(r.shipping_cents)}<br><b>total ${money(r.landed_total_cents)}</b><br><span class="muted">${money(r.landed_unit_cents)}/landed unit · qty ${num(r.quantity)} · ${esc(humanise(r.asset_type||"node"))}</span>`],
         ["Terms", (r) => `${esc(conditionLabel(r.condition || r.grade))} · ${num(r.lead_days)}d ·
           ${num(r.warranty_months)}mo`],
         ["Type", (r) => (r.quote_type === "indicative"
@@ -807,13 +1100,14 @@ const VIEWS = {
           (r.version > 1 ? `<br><span class="muted">v${num(r.version)}</span>` : "")],
         ["Compliant", (r) => r.compliant ? pill("yes", "good")
           : pill("no", "bad") + `<br><span class="muted">${
-            esc(r.reasons.join("; "))}</span>`],
+            esc((r.reasons || []).map(humanise).join("; "))}</span>`],
         ["Price collar", (r) => {
           const c = r.price_collar || {};
           return c.flagged
-            ? pill(c.status + (c.ratio ? " · " + c.ratio + "x" : ""), "warn") +
+            ? pill(statusLabel(c.status) +
+                (c.ratio ? " · " + c.ratio + "x" : ""), "warn") +
               `<br><span class="muted">${c.confirmed ? "confirmed" : "not confirmed"}</span>`
-            : `<span class="muted">${esc(c.status || "—")}</span>`;
+            : `<span class="muted">${esc(statusLabel(c.status))}</span>`;
         }],
         ["Status", (r) => statusPill(r.status)],
         ["When", (r) => when(r.created_at)]], d.quotes);
@@ -823,28 +1117,31 @@ const VIEWS = {
       (d.total_count ?? d.trades.length) + " binding awards and where each one sits in " +
       "settlement: confirmed → payment secured → shipped → delivered → " +
       "inspected → settled.") +
-      table([["Trade", (r) => `${esc(r.gpu)} × ${num(r.quantity)}<br>
-          <span class="muted">${esc(r.id)}</span>`],
-        ["Payer", (r) => esc(r.buyer_name)],
-        ["Payee", (r) => esc(r.dealer_name)],
+      table([["Trade", (r) => `${esc(r.gpu)} × ${num(r.quantity)}` +
+          (r.side ? `<br><span class="muted">${esc(sideLabel(r.side))}</span>` : "") +
+          `<br>${idHtml(r.id, "trade ID")}`],
+        ["Payer", (r) => actorHtml(r.buyer_name, r.buyer_id)],
+        ["Payee", (r) => actorHtml(r.dealer_name, r.dealer_id)],
         ["Landed total", (r) => `<b>${money(r.total_cents)}</b><br><span class="muted">${money(r.unit_cents)}/unit</span>`],
         ["Fee", (r) => money(r.platform_fee_cents)],
         ["Stage", (r) => statusPill(r.status) +
-          (r.dispute_frozen ? "<br>" + pill("dispute-frozen", "bad") : "")],
-        ["Winner", (r) => esc(r.winner_name || r.dealer_name || "—")],
-        ["Logistics", (r) => esc(((r.logistics || {}).carrier || "—") +
-          " · " + ((r.logistics || {}).tracking_number || "—") +
-          ((r.logistics || {}).eta_at
-            ? " · ETA " + when(r.logistics.eta_at) : ""))],
-        ["Insurance", (r) => {
-          const i = r.insurance || {};
-          return i.provider
-            ? esc(i.provider) + "<br><span class=\"muted\">" +
-              esc(i.policy_ref || "") +
-              (i.coverage_cents ? " · " + money(i.coverage_cents) : "") +
-              "</span>"
-            : `<span class="muted">none recorded</span>`;
+          (r.dispute_frozen ? "<br>" + pill("dispute-frozen", "bad") : "") +
+          "<br>" + (r.sample ? pill("Sample/modelled", "warn")
+            : pill("real", "good"))],
+        ["Payment evidence", (r) => {
+          const e = r.payment_evidence || {};
+          return e.reference
+            ? esc(e.reference) + "<br><span class=\"muted\">party-recorded" +
+              (e.document_id ? " · doc attached" : "") + "</span>"
+            : `<span class="muted">${r.sample
+                ? "Sample — none required"
+                : "Not provided — none recorded"}</span>`;
         }],
+        ["Winning bidder", (r) => actorHtml(
+          r.winner_name || r.dealer_name, r.winner_id,
+          r.side === "sell" ? "buyer" : "dealer")],
+        ["Logistics", (r) => logisticsHtml(r)],
+        ["Insurance", (r) => insuranceHtml(r)],
         ["Created", (r) => when(r.created_at)],
         ["Settled", (r) => when(r.settled_at)]], d.trades,
         "No trades yet.") +
@@ -872,32 +1169,39 @@ const VIEWS = {
           <div class="l"><b>Active serials</b><br>${num(c.serials_released)} released</div></div>
       </div>
       <h2>Frozen trades</h2>` +
-      table([["Trade", (r) => `<span class="muted">${esc(r.id)}</span>`],
+      table([["Trade", (r) => `${esc(r.gpu || "Trade")}` +
+          (r.quantity ? ` × ${num(r.quantity)}` : "") +
+          `<br>${idHtml(r.id, "trade ID")}`],
         ["Stage", (r) => statusPill(r.status)],
-        ["Reason", (r) => esc(r.dispute_reason || "—")],
-        ["Frozen by", (r) => esc(r.dispute_frozen_by || "—")],
-        ["Logistics / insurance", (r) =>
-          esc(((r.logistics || {}).carrier || "no carrier") + " · " +
-            ((r.insurance || {}).provider || "no insurance"))],
+        ["Reason", (r) => notProvided(r.dispute_reason)],
+        ["Frozen by", (r) => actorHtml(null, r.dispute_frozen_by)],
+        ["Logistics", (r) => logisticsHtml(r)],
+        ["Insurance", (r) => insuranceHtml(r)],
         ["When", (r) => when(r.dispute_frozen_at)],
         ["Decision", (r) =>
           `<button class="btn small" data-resolve="${esc(r.id)}">
             Resolve freeze</button>`]], d.frozen_trades,
         "No dispute-frozen trades.") +
       `<h2>Documents (parties-only vault, owner view)</h2>` +
-      table([["Type", (r) => esc(r.doc_type)],
-        ["Title", (r) => esc(r.title)],
-        ["Hash", (r) => `<code>${esc(String(r.content_hash).slice(0, 12))}…</code>`],
-        ["Uploaded by", (r) => esc(r.uploaded_by || "—")],
-        ["E-sign", (r) => esc(r.esign_status)],
-        ["Trade", (r) => `<span class="muted">${esc(r.trade_id)}</span>`],
+      table([["Type", (r) => esc(humanise(r.doc_type))],
+        ["Title", (r) => notProvided(r.title)],
+        ["Hash", (r) => isBlank(r.content_hash)
+          ? `<span class="muted">Not provided</span>`
+          : `<code class="id" data-copy="${esc(r.content_hash)}"
+              title="Click to copy full hash">${
+              esc(String(r.content_hash).slice(0, 12))}…</code>`],
+        ["Uploaded by", (r) => actorHtml(r.uploaded_by_name,
+          r.uploaded_by)],
+        ["E-sign", (r) => statusPill(r.esign_status)],
+        ["Trade", (r) => idHtml(r.trade_id, "trade ID")],
         ["When", (r) => when(r.created_at)]], d.documents,
         "No documents yet.") +
       `<h2>Serial registry</h2>` +
-      table([["Serial", (r) => esc(r.serial)],
+      table([["Serial", (r) => notProvided(r.serial)],
         ["Status", (r) => statusPill(r.status)],
-        ["Trade", (r) => `<span class="muted">${esc(r.trade_id)}</span>`],
-        ["Registered by", (r) => esc(r.registered_by)],
+        ["Trade", (r) => idHtml(r.trade_id, "trade ID")],
+        ["Registered by", (r) => actorHtml(r.registered_by_name,
+          r.registered_by)],
         ["Action", (r) => r.status === "active"
           ? `<button class="btn ghost small" data-release="${esc(r.serial)}">
               Release</button>` : `<span class="muted">—</span>`]],
@@ -908,15 +1212,27 @@ const VIEWS = {
       "or reject pending applications — that is the owner's one " +
       "trading-adjacent power.") +
       table([["Company", (r) => `<b>${esc(r.name)}</b><br>
-          <span class="muted">${esc(r.id)}</span>`],
-        ["Role", (r) => esc(r.role)],
+          ${idHtml(r.id, "company ID")}`],
+        ["Role", (r) => esc(roleLabel(r.role))],
         ["KYB", (r) => statusPill(r.kyb_status)],
-        ["Contact", (r) => esc(r.contact_email || r.login_email || "—")],
-        ["Region", (r) => esc(r.region || "—")],
+        ["Contact", (r) => notProvided(
+          r.contact_email || r.login_email)],
+        ["Region", (r) => notProvided(r.region)],
         ["Requests", (r) => num(r.rfq_count)],
         ["Quotes", (r) => num(r.quote_count)],
         ["Trades", (r) => num(r.trade_count)],
-        ["Open exposure", (r) => money(r.open_exposure_cents) +
+        ["Open exposure (payer + payee combined)",
+          (r) => money(r.open_exposure_cents) +
+          (r.seller_exposure_cents !== undefined &&
+           r.seller_exposure_cents !== null
+            ? `<br><span class="muted">buyer/payer ${
+                money(r.buyer_exposure_cents)} · seller/payee ${
+                money(r.seller_exposure_cents)}</span>` : "") +
+          (r.open_exposure_real_cents !== undefined &&
+           r.open_exposure_real_cents !== null
+            ? `<br><span class="muted">real ${
+                money(r.open_exposure_real_cents)} · Sample ${
+                money(r.open_exposure_sample_cents)}</span>` : "") +
           (r.exposure_limit_cents
             ? `<br><span class="muted">limit ${money(r.exposure_limit_cents)}</span>`
             : `<br><span class="muted">default limit</span>`)],
@@ -945,7 +1261,8 @@ const VIEWS = {
           <div class="l"><b>Published lanes</b><br>3+ receipts each</div></div>
       </div>
       <h2>Settled marks by lane</h2>` +
-      table([["Lane", (r) => esc(r.gpu) + " " + esc(r.asset_type) +
+      table([["Lane", (r) => esc(r.gpu) + " " +
+          esc(humanise(r.asset_type)) +
           " · " + esc(conditionLabel(r.condition))],
         ["Settled mark", (r) => r.mark_cents === null
           ? pill("Hidden — only " + r.n + " receipt(s)", "warn")
@@ -976,21 +1293,27 @@ const VIEWS = {
         return `<h2>${esc(title)} (${num(rows.length)})</h2>
           <p class="muted">${esc(blurb)}</p>` +
           table([["GPU", (r) => esc(r.gpu)],
-            ["Configuration", (r) => esc(r.configuration)],
+            ["Configuration", (r) => notProvided(r.configuration)],
             ["Metric", (r) => esc(citedMetricLabel(r.metric))],
             ["Condition", (r) => esc(conditionLabel(r.condition))],
             ["Value", (r) => citedValueHtml(r)],
             ["Unit", (r) => esc(citedUnitLabel(r.unit))],
             ["Source", (r) => r.source_url
               ? `<a href="${esc(r.source_url)}" target="_blank"
-                   rel="noreferrer">${esc(r.source)}</a>`
-              : esc(r.source)],
-            ["Observed", (r) => esc(r.observed_date)],
+                   rel="noreferrer">${esc(r.source || "Source")}</a>`
+              : notProvided(r.source)],
+            ["Observed", (r) => notProvided(r.observed_date)],
             ["Note", (r) => `<span class="muted">${
-              esc(r.note || "—")}</span>`]], rows);
+              isBlank(r.note) ? "Not provided" : esc(r.note)}</span>`]],
+            rows);
       }).join("");
   },
   ledger(d) {
+    const accountHtml = (a) => {
+      const [kind, who] = String(a || "").split(/:(.+)/);
+      return esc(humanise(kind)) + (who
+        ? `<br>${idHtml(who, "participant ID")}` : "");
+    };
     const rec = d.reconciliation;
     return head("Ledger & fees", "Double-entry settlement ledger. " +
       "Every journal must balance; escrow must equal paid-but-" +
@@ -999,13 +1322,13 @@ const VIEWS = {
         ${rec.ok ? "Reconciliation OK" : "RECONCILIATION FAIL"} —
         escrow ${money(rec.escrow_cents)}, expected
         ${money(rec.expected_escrow_cents)} ·
-        journals balanced: ${rec.checks.all_journals_balanced} ·
-        escrow matches: ${rec.checks.escrow_matches_open_trades} ·
-        every trade audited: ${rec.checks.every_trade_has_audit} ·
-        every award has trade: ${rec.checks.every_award_has_trade}
+        journals balanced: ${rec.checks.all_journals_balanced ? "yes" : "NO"} ·
+        escrow matches open trades: ${rec.checks.escrow_matches_open_trades ? "yes" : "NO"} ·
+        every trade audited: ${rec.checks.every_trade_has_audit ? "yes" : "NO"} ·
+        every award has a trade: ${rec.checks.every_award_has_trade ? "yes" : "NO"}
       </div>
       <h2>Account balances</h2>
-      ${table([["Account", (r) => esc(r.account)],
+      ${table([["Account", (r) => accountHtml(r.account)],
         ["Balance", (r) => money(r.balance_cents)],
         ["Debits", (r) => money(r.debit_cents)],
         ["Credits", (r) => money(r.credit_cents)],
@@ -1013,132 +1336,325 @@ const VIEWS = {
         "No ledger entries yet — they appear at award.")}
       <h2>Recent entries</h2>
       ${table([["When", (r) => when(r.created_at)],
-        ["Account", (r) => esc(r.account)],
+        ["Account", (r) => accountHtml(r.account)],
         ["Debit", (r) => r.debit_cents ? money(r.debit_cents) : "—"],
         ["Credit", (r) => r.credit_cents ? money(r.credit_cents) : "—"],
-        ["Memo", (r) => esc(r.memo)],
-        ["Trade", (r) => esc(r.trade_id)]], d.entries)}`;
+        ["Memo", (r) => notProvided(r.memo)],
+        ["Trade", (r) => r.trade_id ? idHtml(r.trade_id, "trade ID")
+          : `<span class="muted">No trade</span>`]], d.entries)}`;
   },
   activity(d) {
-    return head("Activity", "Append-only audit trail. Showing latest "+d.audit.length+" of "+num(d.total||d.audit.length)+" events"+(d.has_more?" (more available via ?before="+d.next_before+")":"")+".") +
-      table([["When", (r) => when(r.created_at)],
-        ["Event", (r) => esc(r.event)],
-        ["Actor", (r) => esc(r.actor_name || r.actor_id || "—")],
-        ["Entity", (r) => `${esc(r.entity_type)} ${esc(r.entity_id)}`],
-        ["Detail", (r) => esc(detailText(r.detail))]],
-        d.audit);
+    return head("Audit", "Append-only audit trail. Actor role is shown next to each name; ids are muted and click-to-copy.  Showing latest " +
+      d.audit.length + " of " + num(d.total || d.audit.length) +
+      " events. Use Load older to walk the full trail.") +
+      `<div class="scroll"><table><thead><tr><th>When</th><th>Event</th>
+        <th>Actor</th><th>Entity</th><th>Detail</th></tr></thead>
+        <tbody id="auditRows">${d.audit.map(auditRowHtml).join("")}</tbody>
+        </table></div>` +
+      (d.has_more
+        ? `<p><button class="btn ghost small" id="auditOlder"
+             data-next-before="${esc(d.next_before || "")}">
+             Load older events</button>
+             <span class="muted" id="auditCount">Showing ${d.audit.length}
+             of ${num(d.total || d.audit.length)}</span></p>`
+        : "");
   },
   notifications(d) {
     const t = d.totals || {};
+    const counts = d.counts || [];
     const failed = t.failed !== undefined ? t.failed
-      : (d.counts || []).filter((r) => r.status === "failed")
+      : counts.filter((r) => r.status === "failed")
           .reduce((a, r) => a + (r.n || 0), 0);
-    return head("Notifications", "Newest first. In-app notifications are sent immediately. No email/SMS service is connected; webhook deliveries remain queued separately.") +
+    const channels = [...new Set(counts.map((r) => r.channel))];
+    const hasWebhook = channels.includes("webhook") ||
+      (d.notifications || []).some((r) => r.channel === "webhook");
+    const grouped = groupNotifications(d.notifications || []);
+    const dupes = (d.notifications || []).length - grouped.length;
+    // Backend may state channel honesty explicitly; show it verbatim.
+    const honestyNote = d.delivery_note || d.channel_note ||
+      d.honesty_note || d.note || "";
+    return head("Notifications",
+      "Newest first. In-app rows are inbox state only — shown as " +
+      "unread/read, never as sent or delivered. " +
+      (hasWebhook
+        ? "Webhook rows are queued in the outbox; a row only " +
+          "claims sent when a sent time is recorded. "
+        : "No webhook rows exist, so no webhook delivery is " +
+          "claimed. ") +
+      "No email/SMS service is connected." +
+      (honestyNote ? " " + honestyNote : "")) +
       `<div class="kpis">
         <div class="kpi ${failed ? "hot" : ""}"><div class="n">${num(failed)}</div>
           <div class="l"><b>Failed</b><br>whole table, all channels</div></div>
         <div class="kpi"><div class="n">${num(t.pending)}</div>
-          <div class="l"><b>Pending</b><br>queued non-in-app only</div></div>
-        <div class="kpi"><div class="n">${num(t.unread)}</div>
-          <div class="l"><b>Unread</b><br>by recipients</div></div>
+          <div class="l"><b>Queued — not sent</b><br>non-in-app rows waiting</div></div>
+        <div class="kpi"><div class="n">${num(
+          t.in_app_unread ?? t.unread)}</div>
+          <div class="l"><b>In-app unread</b><br>in recipients' inboxes, not yet read</div></div>
         <div class="kpi"><div class="n">${num(t.total)}</div>
-          <div class="l"><b>Total</b><br>recent ${num((d.notifications || []).length)} shown below</div></div>
+          <div class="l"><b>Total rows</b><br>recent ${num((d.notifications || []).length)} loaded below</div></div>
       </div>
-      <h2>By channel &amp; status</h2>
-      ${table([["Channel", (r) => esc(r.channel)],
-        ["Status", (r) => statusPill(r.status)],
-        ["Count", (r) => num(r.n)]], d.counts)}
-      <h2>Recent</h2>
+      <h2>By channel &amp; state</h2>
+      ${table([["Channel", (r) => esc(channelLabel(r.channel))],
+        ["State", (r) => r.channel === "in_app" && r.status !== "failed"
+          ? pill("In-app · in inbox (read state per row below)")
+          : notifStatusHtml({ channel: r.channel, status: r.status,
+              sent_at: r.sent_at })],
+        ["Count", (r) => num(r.n)]], counts,
+        "No notifications yet.")}
+      <h2>Recent${dupes
+        ? ` <span class="muted">(${num(dupes)} exact duplicate row(s) ` +
+          `grouped, marked ×N)</span>` : ""}</h2>
       ${table([["When", (r) => when(r.created_at)],
-        ["To", (r) => `${esc(r.recipient_name)}<br>
-          <span class="muted">${esc(r.recipient_id)}</span>`],
-        ["Event", (r) => esc(r.event_type)],
-        ["Request", (r) => esc(r.rfq_id || "—")],
-        ["Channel", (r) => esc(r.channel)],
-        ["Status", (r) => statusPill(r.status)],
-        ["Read", (r) => r.read_at ? "read" : "unread"],
-        ["Attempts", (r) => num(r.attempts)]], d.notifications)}`;
+        ["To", (r) => actorHtml(r.recipient_name, r.recipient_id,
+          r.recipient_role)],
+        ["Event", (r) => esc(r.label || humanise(r.event_type)) +
+          (r._dupes > 1
+            ? ` <span class="pill warn">×${num(r._dupes)} duplicates</span>`
+            : "") +
+          (!isBlank(r.explanation)
+            ? `<br><span class="muted">${esc(r.explanation)}</span>`
+            : "")],
+        ["Request", (r) => r.rfq_id ? idHtml(r.rfq_id, "request ID")
+          : `<span class="muted">No request</span>`],
+        ["Channel &amp; state", (r) => notifStatusHtml(r) +
+          (!isBlank(r.delivery_label)
+            ? `<br><span class="muted">${esc(r.delivery_label)}</span>`
+            : "")],
+        ["Attempts", (r) => num(r.attempts ?? 0) +
+          (r.next_attempt_at
+            ? `<br><span class="muted">next try ${when(r.next_attempt_at)}</span>`
+            : "") +
+          (!isBlank(r.last_error)
+            ? `<br><span class="muted">Last error: ${esc(r.last_error)}</span>`
+            : "")]], grouped,
+        "No notifications yet.")}`;
   },
   workspace(d) {
-    const c = d.counts;
+    const c = d.counts || {};
+    const watches = d.watchlists || [];
+    // Counts come from the rows themselves; API totals only fill in
+    // when the loaded page is truncated (limit), and say so.
+    const activeRows = watches.filter((r) => r.status === "active").length;
+    const pausedRows = watches.filter((r) => r.status === "paused").length;
+    const watchTotal = c.watchlists ?? c.watchlists_total ??
+      watches.length;
+    const truncated = watchTotal > watches.length;
+    const active = truncated ? (c.watchlists_active ?? activeRows)
+      : activeRows;
+    const paused = truncated
+      ? (c.watchlists_paused ?? Math.max(0, watchTotal - active))
+      : pausedRows;
+    const templates = Array.isArray(d.templates) ? d.templates : null;
+    const templateTotal = c.rfq_templates ?? c.templates ??
+      (templates ? templates.length : null);
+    const alerts = c.alerts ?? c.watchlist_alerts_total ?? null;
+    const alertRows = Array.isArray(d.alerts) ? d.alerts : [];
+    const alertBreakdown = [
+      c.watchlist_alerts !== undefined
+        ? num(c.watchlist_alerts) + " watchlist" : null,
+      c.price_alerts !== undefined
+        ? num(c.price_alerts) + " price" : null,
+      c.alerts_unread !== undefined
+        ? num(c.alerts_unread) + " unread" : null,
+      c.alerts_read !== undefined
+        ? num(c.alerts_read) + " read" : null,
+    ].filter(Boolean).join(" · ");
+    const webhooks = Array.isArray(d.webhooks) ? d.webhooks : [];
+    const deliveries = d.webhook_deliveries || [];
+    const hasWebhookRows = webhooks.length > 0 || deliveries.length > 0 ||
+      (c.webhooks_active || 0) > 0 ||
+      (c.webhook_deliveries_pending || 0) > 0;
+    const introParts = ["Participant watchlists and fleet register"];
+    if (templates || templateTotal !== null)
+      introParts.push("reusable request templates");
+    introParts.push("API keys (metadata only)");
+    if (hasWebhookRows) introParts.push("signed webhook outbox");
     return head("Watchlists & fleet",
-      "Participant watchlists, templates, API keys, signed webhook " +
-      "outbox and fleet register. " + d.fleet_label + ". " +
-      d.webhook_note + ".") +
+      introParts.join(", ") + ". " +
+      (d.fleet_label ? d.fleet_label + ". " : "") +
+      (hasWebhookRows && d.webhook_note ? d.webhook_note + "." :
+        hasWebhookRows ? "" :
+        "No webhooks are configured and no webhook deliveries " +
+        "are queued, so nothing is claimed as sent by webhook.")) +
       `<div class="kpis">
-        <div class="kpi"><div class="n">${num(c.watchlists_active)}</div>
-          <div class="l"><b>Active watchlists</b><br>${num(c.alerts)} alerts</div></div>
-        <div class="kpi"><div class="n">${num(c.fleet_assets)}</div>
+        <div class="kpi"><div class="n">${num(watchTotal)}</div>
+          <div class="l"><b>Watchlists</b><br>${num(active)} active · ${num(paused)} paused${truncated ? " (totals; page truncated)" : ""}</div></div>
+        <div class="kpi"><div class="n">${alerts === null ? "—" : num(alerts)}</div>
+          <div class="l"><b>Alerts created</b><br>${alertBreakdown
+            ? esc(alertBreakdown) + " alerts — " : ""}in-app messages to participants when a watchlist/price matched; not watchlists themselves</div></div>
+        <div class="kpi"><div class="n">${num(c.fleet_assets ?? (d.fleet || []).length)}</div>
           <div class="l"><b>Fleet assets</b><br>registered serials</div></div>
         <div class="kpi"><div class="n">${num(c.api_keys_active)}</div>
           <div class="l"><b>Active API keys</b><br>${num(c.api_keys_revoked)} revoked</div></div>
-        <div class="kpi"><div class="n">${num(c.webhook_deliveries_pending)}</div>
-          <div class="l"><b>Webhook deliveries pending</b><br>signed, queued only</div></div>
+        ${templates || templateTotal !== null ? `<div class="kpi">
+          <div class="n">${num(templateTotal)}</div>
+          <div class="l"><b>Request templates</b><br>saved by participants, listed below</div></div>` : ""}
+        ${hasWebhookRows ? `<div class="kpi">
+          <div class="n">${num(c.webhook_deliveries_pending)}</div>
+          <div class="l"><b>Webhook deliveries queued</b><br>signed, queued only — not sent</div></div>` : ""}
       </div>
       <h2>Fleet register</h2>
-      ${table([["Serial", (r) => esc(r.serial)],
-        ["Owner", (r) => esc(r.participant_name)],
+      ${table([["Serial", (r) => notProvided(r.serial)],
+        ["Owner", (r) => actorHtml(r.participant_name,
+          r.participant_id)],
         ["GPU", (r) => esc(r.gpu) + " " +
           esc(conditionLabel(r.condition))],
-        ["Location", (r) => esc(r.location.city) + ", " +
-          esc(r.location.country)],
+        ["Location", (r) => {
+          const loc = r.location || {};
+          const parts = [loc.city, loc.state || loc.region,
+            loc.country].filter((x) => !isBlank(x));
+          return parts.length ? esc(parts.join(", "))
+            : `<span class="muted">Not provided</span>`;
+        }],
         ["Status", (r) => statusPill(r.status)],
-        ["Cited-median value", (r) => r.valuation.value_cents === null
-          ? "no cited lane" : money(r.valuation.value_cents)]],
+        ["Cited-median value", (r) => !r.valuation ||
+            r.valuation.value_cents === null ||
+            r.valuation.value_cents === undefined
+          ? `<span class="muted">No cited lane — no value invented</span>`
+          : money(r.valuation.value_cents) +
+            (r.valuation.metric
+              ? `<br><span class="muted">${esc(humanise(r.valuation.metric))}</span>`
+              : "")]],
         d.fleet, "No fleet assets registered yet.")}
-      <h2>Watchlists</h2>
-      ${table([["Participant", (r) => esc(r.participant_name)],
+      <h2>Watchlists (${num(active)} active · ${num(paused)} paused)</h2>
+      ${table([["Participant", (r) => actorHtml(r.participant_name,
+          r.participant_id, r.participant_role)],
+        ["Watchlist", (r) => notProvided(r.name) +
+          `<br>${idHtml(r.id, "watchlist ID")}`],
         ["GPU", (r) => esc(r.gpu) + " " +
-          esc(conditionLabel(r.condition))],
-        ["Max price", (r) => money(r.max_price_cents)],
-        ["Status", (r) => statusPill(r.status)]], d.watchlists,
+          esc(conditionLabel(r.condition)) +
+          (r.side ? `<br><span class="muted">${esc(sideLabel(r.side))}</span>` : "")],
+        ["Max price", (r) => r.max_price_cents === null ||
+            r.max_price_cents === undefined
+          ? `<span class="muted">Not provided</span>`
+          : money(r.max_price_cents)],
+        ["Status", (r) => statusPill(r.status)]], watches,
         "No watchlists yet.")}
+      ${alertRows.length ? `<h2>Watchlist / price alerts</h2>
+        <p class="muted">In-app messages created for participants
+          when a watchlist or price matched — unread/read is inbox
+          state, not email/webhook delivery.</p>` +
+        table([["When", (r) => when(r.created_at)],
+          ["To", (r) => actorHtml(r.recipient_name, r.recipient_id,
+            r.recipient_role)],
+          ["Alert", (r) => esc(r.label || humanise(r.event_type)) +
+            (!isBlank(r.explanation)
+              ? `<br><span class="muted">${esc(r.explanation)}</span>`
+              : "")],
+          ["Request", (r) => r.rfq_id ? idHtml(r.rfq_id, "request ID")
+            : `<span class="muted">No request</span>`],
+          ["State", (r) => notifStatusHtml(r)]], alertRows) : ""}
+      ${templates ? `<h2>Request templates (${num(templateTotal)})</h2>` +
+        table([["Template", (r) => notProvided(r.name) +
+            `<br>${idHtml(r.id, "template ID")}`],
+          ["Summary", (r) => r.summary && r.summary.label
+            ? esc(r.summary.label)
+            : r.payload ? fieldsHtml(r.payload)
+            : `<span class="muted">Not provided</span>`],
+          ["Participant", (r) => actorHtml(r.participant_name,
+            r.participant_id, r.participant_role)],
+          ["Created", (r) => when(r.created_at)],
+          ["Updated", (r) => when(r.updated_at)]], templates,
+          "No templates saved yet.")
+        : templateTotal !== null
+          ? `<h2>Request templates (${num(templateTotal)})</h2>
+             <p class="muted">The API reports the count but did not
+               provide the template list.</p>` : ""}
       <h2>API keys (metadata only)</h2>
-      ${table([["Participant", (r) => esc(r.participant_name)],
-        ["Name", (r) => esc(r.name)],
-        ["Prefix", (r) => esc(r.key_prefix) + "…"],
-        ["Scopes", (r) => esc((r.scopes || []).join("+"))],
-        ["Status", (r) => statusPill(r.status)]], d.api_keys,
-        "No API keys yet.")}
-      <h2>Webhook deliveries</h2>
-      ${table([["When", (r) => when(r.created_at)],
-        ["Participant", (r) => esc(r.participant_name)],
-        ["Event", (r) => esc(r.event_type)],
+      ${table([["Participant", (r) => actorHtml(r.participant_name,
+          r.participant_id, r.participant_role)],
+        ["Name", (r) => notProvided(r.name)],
+        ["Prefix", (r) => isBlank(r.key_prefix)
+          ? `<span class="muted">Not provided</span>`
+          : esc(r.key_prefix) + "…"],
+        ["Scopes", (r) => (r.scopes || []).length
+          ? esc(r.scopes.map(humanise).join(", "))
+          : `<span class="muted">Not provided</span>`],
         ["Status", (r) => statusPill(r.status)],
-        ["Signature", (r) => esc(String(r.signature).slice(0, 23)) + "…"]],
-        d.webhook_deliveries, "No deliveries queued.")}`;
+        ["Last used", (r) => r.last_used_at ? when(r.last_used_at)
+          : `<span class="muted">Never / not recorded</span>`]],
+        d.api_keys, "No API keys yet.")}
+      ${webhooks.length ? `<h2>Webhooks</h2>` +
+        table([["Participant", (r) => actorHtml(r.participant_name,
+            r.participant_id)],
+          ["Name", (r) => notProvided(r.name)],
+          ["Events", (r) => (r.event_types || []).length
+            ? esc(r.event_types.map(humanise).join(", "))
+            : `<span class="muted">Not provided</span>`],
+          ["Status", (r) => statusPill(r.status)]], webhooks) : ""}
+      ${hasWebhookRows ? `<h2>Webhook deliveries (queued outbox)</h2>
+      ${table([["When", (r) => when(r.created_at)],
+        ["Participant", (r) => actorHtml(r.participant_name,
+          r.participant_id)],
+        ["Event", (r) => esc(humanise(r.event_type))],
+        ["Request", (r) => r.rfq_id ? idHtml(r.rfq_id, "request ID")
+          : `<span class="muted">No request</span>`],
+        ["Status", (r) => r.status === "pending"
+          ? pill("Queued — not sent", "warn") : statusPill(r.status)],
+        ["Attempts", (r) => num(r.attempts ?? 0)],
+        ["Signature", (r) => isBlank(r.signature)
+          ? `<span class="muted">Not provided</span>`
+          : esc(String(r.signature).slice(0, 23)) + "…"]],
+        deliveries, "No deliveries queued.")}` : ""}`;
   },
   intake(d) {
     return head("Intake review", "Messy-file submissions (Excel, PDF, " +
       "email, phone notes) after PII redaction and guardrails. " +
-      "Below 95% confidence a human must review; intake never awards.") +
-      table([["When", (r) => when(r.created_at)],
-        ["From", (r) => `${esc(r.actor_name)} (${esc(r.actor_role)})`],
-        ["Source", (r) => esc(r.source_type) +
-          (r.filename ? `<br><span class="muted">${esc(r.filename)}</span>` : "")],
-        ["Status", (r) => statusPill(r.status)],
-        ["Extracted", (r) => `<code>${
-          esc(JSON.stringify((r.extraction || {}).fields || {}))}</code>`],
+      "Below 95% confidence a human must review; intake never awards. " +
+      "Money fields below are shown in dollars.") +
+      table([["When", (r) => when(r.created_at) +
+          `<br>${idHtml(r.intake_id || r.id, "intake ID")}`],
+        ["From", (r) => actorHtml(r.actor_name, r.actor_id,
+          r.actor_role)],
+        ["Source", (r) => esc(humanise(r.source_type)) +
+          (r.filename ? `<br><span class="muted">${esc(r.filename)}</span>`
+            : `<br><span class="muted">Filename: Not provided</span>`)],
+        ["Status", (r) => statusPill(r.status) +
+          (r.duplicate_of
+            ? "<br>" + pill("Duplicate of earlier submission", "warn") +
+              `<br>${idHtml(r.duplicate_of, "original intake ID")}`
+            : "")],
+        ["Extracted fields", (r) => {
+          const ex = r.extraction || {};
+          const fields = ex.fields || {};
+          const unknown = fields.unknown_fields || ex.unknown_fields;
+          const known = { ...fields };
+          delete known.unknown_fields;
+          let html = fieldsHtml(known);
+          if (unknown && Object.keys(unknown).length)
+            html += `<br><span class="muted">Other fields from the ` +
+              `file (kept for review, not used):</span><br>` +
+              fieldsHtml(unknown);
+          const missing = ex.missing_fields || [];
+          if (missing.length)
+            html += `<br><span class="muted">Missing: ${
+              esc(missing.map(fieldLabel).join(", "))}</span>`;
+          return html;
+        }],
         ["Confidence", (r) => {
           const c = (r.extraction || {}).confidence;
           const v = c && (c.overall ?? c);
-          return typeof v === "number" ? Math.round(v * 100) + "%" : "—";
+          return typeof v === "number" ? Math.round(v * 100) + "%"
+            : `<span class="muted">Not provided</span>`;
         }],
-        ["Redacted preview", (r) =>
-          esc((r.redacted_preview || "").slice(0, 160))],
+        ["Redacted preview", (r) => isBlank(r.redacted_preview)
+          ? `<span class="muted">Not provided</span>`
+          : esc(r.redacted_preview.slice(0, 160))],
         ["Owner decision", (r) => ["confirmed","confirming","rejected"].includes(r.status) ? "—" :
-          `<button class="btn small" data-intake-approve="${esc(r.id)}">Approve</button> <button class="btn ghost small" data-intake-reject="${esc(r.id)}">Reject</button>`]], d.intake,
+          `<button class="btn small" data-intake-approve="${esc(r.intake_id)}">Approve</button> <button class="btn ghost small" data-intake-edit="${esc(r.intake_id)}">Edit fields</button> <button class="btn ghost small" data-intake-reject="${esc(r.intake_id)}">Reject</button>`]], d.intake,
         "No intake submissions yet. Upload a file on the buyer site.");
   },
   policies(d) {
     return head("Policies", "Versioned rules the system enforces. " +
       "View only here — changing policy needs the operator token, " +
       "so a stolen owner session cannot quietly weaken guardrails.") +
-      table([["Policy", (r) => esc(r.name)],
+      table([["Policy", (r) => esc(humanise(r.name))],
         ["Version", (r) => "v" + num(r.version)],
         ["Status", (r) => statusPill(r.status)],
-        ["Rule", (r) => `<code>${esc(JSON.stringify(r.rule))}</code>`],
-        ["Created by", (r) => esc(r.created_by)],
+        ["Rule", (r) => fieldsHtml(r.rule)],
+        ["Created by", (r) => actorHtml(r.created_by_name,
+          r.created_by)],
         ["When", (r) => when(r.created_at)]], d.policies);
   },
   risk(d) {
@@ -1171,11 +1687,15 @@ const VIEWS = {
         <span class="muted"> Halting pauses new requests, quotes and
         awards only; reads and settlement continue.</span></p>
       <h2>Pending large-award approvals</h2>` +
-      table([["Approval", (r) => esc(r.id)],
-        ["Request", (r) => esc(r.rfq_id)],
+      table([["Approval", (r) => `Large-award approval<br>${
+          idHtml(r.id, "approval ID")}`],
+        ["Request", (r) => idHtml(r.rfq_id, "request ID")],
         ["Total", (r) => money(r.total_cents)],
-        ["Requested by", (r) => esc(r.requested_by)],
-        ["Approver", (r) => esc(r.approver_id || "owner")],
+        ["Requested by", (r) => actorHtml(r.requested_by_name,
+          r.requested_by)],
+        ["Approver", (r) => r.approver_id
+          ? actorHtml(r.approver_name, r.approver_id)
+          : "Owner"],
         ["Status", (r) => statusPill(r.status)],
         ["Expires", (r) => when(r.expires_at)],
         ["Decision", (r) => r.status === "pending"
@@ -1185,25 +1705,87 @@ const VIEWS = {
                data-id="${esc(r.id)}">Reject</button>`
           : `<span class="muted">—</span>`]],
         d.pending_approvals, "No large award is waiting for approval.") +
-      `<h2>Exposure by participant</h2>` +
-      table([["Company", (r) => `<b>${esc(r.name)}</b><br>` +
-          `<span class="muted">${esc(r.id)} · ${esc(r.role)}</span>`],
-        ["Open exposure", (r) => money(r.open_exposure_cents)],
-        ["Limit", (r) => money(r.effective_limit_cents) +
-          (r.exposure_limit_cents ? " (override)" : " (default)")],
-        ["Headroom", (r) => money(r.headroom_cents)],
-        ["", (r) => `<button class="btn ghost small"
-          data-exposure="${esc(r.id)}">Set limit</button>`]],
-        d.participants) +
+      (() => {
+        // Render a buyer/seller split only if the API actually
+        // provides one; otherwise label the single figure for what
+        // it is and say the seller side is not split out.
+        const parts = d.participants || [];
+        const pick = (r, keys) => {
+          for (const k of keys)
+            if (r[k] !== null && r[k] !== undefined) return r[k];
+          return undefined;
+        };
+        const buyerOf = (r) => pick(r, ["buyer_exposure_cents",
+          "payer_exposure_cents", "buy_side_exposure_cents"]);
+        const sellerOf = (r) => pick(r, ["seller_exposure_cents",
+          "dealer_exposure_cents", "payee_exposure_cents",
+          "sell_side_exposure_cents"]);
+        const hasBuyer = parts.some((r) => buyerOf(r) !== undefined);
+        const hasSeller = parts.some((r) => sellerOf(r) !== undefined);
+        const scope = String(d.exposure_scope || d.exposure_basis ||
+          d.exposure_note || d.note || "");
+        const buyerOnly = /buyer.only|buyer-side only/i.test(scope);
+        const cols = [
+          ["Company", (r) => `<b>${esc(r.name)}</b><br>` +
+            `${idHtml(r.id, "company ID")}`],
+          ["Role", (r) => esc(roleLabel(r.role))],
+        ];
+        if (hasBuyer) cols.push(["Buyer (payer) exposure",
+          (r) => money(buyerOf(r))]);
+        if (hasSeller) cols.push(["Seller (payee) exposure",
+          (r) => money(sellerOf(r))]);
+        cols.push(
+          [buyerOnly ? "Buyer exposure"
+            : hasBuyer || hasSeller ? "Combined open exposure"
+            : "Open exposure (payer + payee combined)",
+            (r) => money(r.open_exposure_cents) +
+              (r.open_exposure_real_cents !== undefined &&
+               r.open_exposure_real_cents !== null
+                ? `<br><span class="muted">real ${
+                    money(r.open_exposure_real_cents)} · Sample ${
+                    money(r.open_exposure_sample_cents)}</span>`
+                : "")],
+          ["Limit", (r) => money(r.effective_limit_cents) +
+            (r.exposure_limit_cents ? " (override)" : " (default)")],
+          ["Headroom", (r) => money(r.headroom_cents)],
+          ["", (r) => `<button class="btn ghost small"
+            data-exposure="${esc(r.id)}">Set limit</button>`]);
+        const dealerZero = parts.length &&
+          parts.filter((r) => r.role === "dealer")
+            .every((r) => !(r.open_exposure_cents > 0)) &&
+          parts.some((r) => r.role === "buyer" &&
+            r.open_exposure_cents > 0);
+        return `<h2>${buyerOnly ? "Buyer exposure"
+            : "Exposure by participant"}</h2>
+          <p class="muted">${hasSeller
+            ? "Buyer (payer) and seller (payee) exposure are shown " +
+              "separately, plus the combined open figure."
+            : buyerOnly
+            ? "This table is buyer exposure only — seller-side " +
+              "exposure is not represented in this data."
+            : "One combined figure per company: awarded-but-" +
+              "unsettled totals where the company is payer or " +
+              "payee. Buyer-side and seller-side exposure are not " +
+              "split in this data, so no separate seller exposure " +
+              "is shown."}${dealerZero && !hasSeller
+            ? " All current exposure sits with buyer-role " +
+              "companies; dealer-role rows show $0." : ""}${
+            scope && !buyerOnly ? " " + esc(scope) : ""}</p>` +
+          table(cols, parts, "No participants yet.");
+      })() +
       `<h2>Price-collar flagged quotes</h2>` +
-      table([["Quote", (r) => esc(r.id)],
-        ["GPU", (r) => esc(r.gpu)],
-        ["Dealer", (r) => esc(r.dealer_id)],
-        ["Flag", (r) => pill(r.collar_status, "warn")],
+      table([["Quote", (r) => `${esc(r.gpu || "Quote")}<br>${
+          idHtml(r.id, "quote ID")}`],
+        ["Request", (r) => idHtml(r.rfq_id, "request ID")],
+        ["Bidder (role)", (r) => actorHtml(
+          r.bidder_name || r.dealer_name, r.bidder_id || r.dealer_id,
+          r.bidder_role || r.dealer_role ||
+            (r.side === "sell" ? "buyer" : "dealer"))],
+        ["Flag", (r) => pill(statusLabel(r.collar_status), "warn")],
         ["vs cited median", (r) => r.collar_ratio === null ? "—"
           : r.collar_ratio + "x"],
         ["Cited median", (r) => money(r.collar_reference_cents)],
-        ["Confirmed", (r) => r.collar_confirmed ? "yes" : "no"],
+        ["Confirmed by bidder", (r) => r.collar_confirmed ? "Yes" : "No"],
         ["Status", (r) => statusPill(r.status)]],
         d.flagged_quotes, "No quote has tripped the price collar.");
   },
@@ -1220,17 +1802,19 @@ const VIEWS = {
           c.sessions_active_total ?? c.sessions_active)}</div>
           <div class="l"><b>Active sessions</b><br>${num(c.sessions_active)} buyer/dealer + ${num(c.owner_sessions_active)} owner</div></div>
         <div class="kpi"><div class="n">${num(c.notifications_pending)}</div>
-          <div class="l"><b>Notifications pending</b><br>non-in-app only; in-app sent immediately</div></div>
+          <div class="l"><b>Notifications queued</b><br>non-in-app only, not sent; in-app rows are inbox state</div></div>
         <div class="kpi"><div class="n">${num(c.agents)}</div>
           <div class="l"><b>Agents</b><br>registered agent UIDs</div></div>
       </div>
       <h2>Tables</h2>
-      ${table([["Table", (r) => esc(r[0])], ["Rows", (r) => num(r[1])]],
+      ${table([["Table", (r) => esc(humanise(r[0]))], ["Rows", (r) => num(r[1])]],
         Object.entries(d.tables || c).filter(([k]) =>
           !k.endsWith("_active") && !k.endsWith("_pending") &&
           !k.endsWith("_total")))}
       <h2>Safety config</h2>
-      ${table([["Setting", (r) => esc(r[0])], ["Value", (r) => esc(r[1])]], [
+      ${table([["Setting", (r) => esc(r[0])],
+        ["Value", (r) => isBlank(r[1])
+          ? `<span class="muted">Not provided</span>` : esc(r[1])]], [
         ["Platform fee", (cfg.platform_fee_bps / 100) + "%"],
         ["Trading", cfg.trading_halted ? "HALTED (kill switch)" : "open"],
         ["Price collar", cfg.risk
@@ -1253,6 +1837,14 @@ const VIEWS = {
 };
 
 (async () => {
+  // If this file is ever served as an SPA fallback for an unknown
+  // path, show the branded 404 instead of the dashboard. (Today
+  // unknown paths are a bare server 404 — see wrangler config.)
+  if (!["/", "/index.html"].includes(location.pathname)) {
+    renderNotFound(); return;
+  }
+  const route = routeFromHash(location.hash);
+  if (route.name === "not-found") { renderNotFound(); return; }
   const gen = state.gen;
   try {
     const me = await api("/api/auth/me");
@@ -1260,7 +1852,7 @@ const VIEWS = {
     if (me.user.role !== "owner") { renderLogin(
       "Logged in as a buyer/dealer. Log out there, then use the " +
       "owner account here."); return; }
-    state.user = me.user; renderShell(); loadSection("overview");
+    state.user = me.user; renderShell(); loadSection(route.name);
   } catch { if (gen === state.gen) renderLogin(""); }
 })();
 </script>

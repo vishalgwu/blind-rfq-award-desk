@@ -494,7 +494,9 @@ test("directory private; newly approved participant is invitable; " +
     dir = await call(env, "GET", "/api/participants", buyer);
     const entry = dir.body.participants.find((x) => x.id === pid);
     assert.ok(entry, "newly approved participant in directory");
-    assert.equal(entry.name, "Harbour Compute Ltd");
+    // Anonymised invite option: invitable by id, name stays blind.
+    assert.ok(!("name" in entry), "new firm name must stay blind");
+    assert.ok(entry.label.startsWith("Verified dealer"));
     assert.equal(entry.role, "dealer");
     assert.equal(entry.verified, true);
     // ...and an RFQ inviting only them is visible to them.

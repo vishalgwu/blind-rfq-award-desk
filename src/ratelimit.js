@@ -42,16 +42,21 @@ export function rateLimit(request, env, path, method) {
   if (!mutating && !expensiveGet) return null;
   const intake = path === "/api/intake" || path === "/api/intake/pdf";
   const login = path === "/api/auth/login";
+  // Public KYB application: unauthenticated and creates a pending
+  // row, so it gets the tightest cap.
+  const apply = path === "/api/participants/apply";
   const capEnv = parseInt(env && (expensiveGet
     ? env.RATE_LIMIT_EXPENSIVE_GET_PER_MIN : intake
     ? env.RATE_LIMIT_INTAKE_PER_MIN : login
-    ? env.RATE_LIMIT_LOGIN_PER_MIN : env.RATE_LIMIT_WRITE_PER_MIN), 10);
+    ? env.RATE_LIMIT_LOGIN_PER_MIN : apply
+    ? env.RATE_LIMIT_APPLY_PER_MIN : env.RATE_LIMIT_WRITE_PER_MIN), 10);
   const cap = Number.isInteger(capEnv) && capEnv > 0
     ? capEnv : (expensiveGet
       ? (path === "/api/audit/verify" ? 30 : 60)
-      : intake ? 120 : login ? 120 : 300);
+      : intake ? 120 : login ? 120 : apply ? 10 : 300);
   const key = (expensiveGet ? "expensive-get:" + path + ":"
-    : intake ? "intake:" : login ? "login:" : "write:") +
+    : intake ? "intake:" : login ? "login:" : apply ? "apply:"
+    : "write:") +
     clientIp(request);
   const b = rateBucket(key);
   b.count += 1;

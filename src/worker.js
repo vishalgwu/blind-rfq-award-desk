@@ -44,6 +44,7 @@ import {
 import {
   INTAKE_SOURCE_TYPES, INTAKE_MAX_CHARS, redactPii, scanInjection,
   extractDeterministic, llmExtract, validateExtraction, intakeView,
+  SECRET_FIELD_RE,
 } from "./intake.js";
 import { PDF_MAX_BYTES, bytesToLatin1, latin1ToBytes, extractPdfText } from "./pdf.js";
 import {
@@ -165,6 +166,43 @@ async function openExposure(db, participantId) {
   const row = await db.prepare(OPEN_EXPOSURE_SQL)
     .bind(participantId, participantId).first();
   return row ? row.cents : 0;
+}
+// Open exposure split by side and by real vs Sample. trades.buyer_id
+// is the payer and trades.dealer_id the payee on BOTH sides (sell-side
+// awards mirror), so buyer_exposure = payer side, seller/dealer
+// exposure = payee side. Sample split mirrors the owner overview:
+// Sample RFQ or a Sample login on either side counts as Sample.
+async function exposureSplit(db, participantId) {
+  const sample = sampleTradeExpr("t");
+  const row = await db.prepare(
+    "SELECT COALESCE(SUM(CASE WHEN t.buyer_id = ? THEN t.total_cents " +
+    "ELSE 0 END),0) AS buyer_cents, " +
+    "COALESCE(SUM(CASE WHEN t.dealer_id = ? THEN t.total_cents " +
+    "ELSE 0 END),0) AS seller_cents, " +
+    "COALESCE(SUM(CASE WHEN " + sample + " THEN t.total_cents " +
+    "ELSE 0 END),0) AS sample_cents, " +
+    "COALESCE(SUM(CASE WHEN NOT " + sample + " THEN t.total_cents " +
+    "ELSE 0 END),0) AS real_cents, COUNT(*) AS open_trades " +
+    "FROM trades t WHERE (t.buyer_id = ? OR t.dealer_id = ?) " +
+    "AND t.status NOT IN ('settled','cancelled')")
+    .bind(participantId, participantId, participantId, participantId)
+    .first();
+  const r = row || {};
+  return {
+    buyer_exposure_cents: r.buyer_cents || 0,
+    payer_exposure_cents: r.buyer_cents || 0,
+    seller_exposure_cents: r.seller_cents || 0,
+    dealer_exposure_cents: r.seller_cents || 0,
+    payee_exposure_cents: r.seller_cents || 0,
+    open_exposure_sample_cents: r.sample_cents || 0,
+    open_exposure_real_cents: r.real_cents || 0,
+    exposure_sample_cents: r.sample_cents || 0,
+    exposure_real_cents: r.real_cents || 0,
+    open_trades: r.open_trades || 0,
+    exposure_basis: "Open (unsettled, uncancelled) awarded totals. " +
+      "Buyer/payer side and seller/dealer/payee side; Sample = " +
+      "Sample request or Sample login, real = everything else.",
+  };
 }
 async function exposureCheck(db, env, participantId, awardTotalCents) {
   const p = await db.prepare(
@@ -622,7 +660,55 @@ const ITEM7_TABLES_SQL = [
 // Core-schema migration version. Bump whenever ensureCoreSchema gains
 // a step; the marker row in system_secrets lets steady-state cold
 // starts skip the whole migration after one probe query.
-const CORE_SCHEMA_VERSION = "2026-12-29-batch-v9";
+const CORE_SCHEMA_VERSION = "2026-12-29-batch-v11";
+// P2 repairs (2026-12-28 audit), all idempotent and Sample-scoped
+// where they rewrite history: a Sample quote cannot predate its
+// request or expire before it was placed; Sample companies get a
+// region; duplicate invite notifications collapse to one row (a read
+// stamp on any duplicate is preserved) behind a partial unique index
+// scoped to rfq_published so deadline reminders may still repeat.
+const P2_REPAIR_SQL = [
+  "UPDATE quotes SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', " +
+  "(SELECT r.created_at FROM rfqs r WHERE r.id = quotes.rfq_id), " +
+  "'+30 minutes') WHERE is_sample = 1 AND created_at < " +
+  "(SELECT r.created_at FROM rfqs r WHERE r.id = quotes.rfq_id)",
+  "UPDATE quotes SET expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', " +
+  "created_at, '+24 hours') WHERE is_sample = 1 " +
+  "AND expires_at IS NOT NULL AND expires_at <= created_at",
+  "UPDATE audit_events SET created_at = (SELECT q.created_at " +
+  "FROM quotes q WHERE q.id = audit_events.entity_id) " +
+  "WHERE entity_type = 'quote' AND event = 'quote_submitted' " +
+  "AND entity_id LIKE 'quote-sample-%' AND EXISTS (SELECT 1 " +
+  "FROM quotes q JOIN rfqs r ON r.id = q.rfq_id " +
+  "WHERE q.id = audit_events.entity_id AND q.is_sample = 1 " +
+  "AND audit_events.created_at < r.created_at)",
+  "UPDATE participants SET region = CASE id " +
+  "WHEN 'buyer-1' THEN 'US-TX' WHEN 'buyer-2' THEN 'US-VA' " +
+  "WHEN 'buyer-3' THEN 'US-CA' WHEN 'dealer-a' THEN 'US-TX' " +
+  "WHEN 'dealer-b' THEN 'US-WA' WHEN 'dealer-c' THEN 'HK' " +
+  "WHEN 'dealer-d' THEN 'SG' WHEN 'dealer-e' THEN 'DE' " +
+  "ELSE region END WHERE id IN ('buyer-1','buyer-2','buyer-3'," +
+  "'dealer-a','dealer-b','dealer-c','dealer-d','dealer-e') " +
+  "AND (region IS NULL OR region = '')",
+  "UPDATE participants SET region = (SELECT a.region FROM " +
+  "participant_applications a WHERE a.participant_id = participants.id) " +
+  "WHERE (region IS NULL OR region = '') AND EXISTS (SELECT 1 FROM " +
+  "participant_applications a WHERE a.participant_id = participants.id " +
+  "AND a.region <> '')",
+  "UPDATE notifications SET read_at = COALESCE(read_at, " +
+  "(SELECT MAX(n2.read_at) FROM notifications n2 " +
+  "WHERE n2.recipient_id = notifications.recipient_id " +
+  "AND n2.event_type = 'rfq_published' " +
+  "AND n2.rfq_id = notifications.rfq_id)) " +
+  "WHERE event_type = 'rfq_published' AND rfq_id IS NOT NULL",
+  "DELETE FROM notifications WHERE event_type = 'rfq_published' " +
+  "AND rfq_id IS NOT NULL AND id NOT IN (SELECT MIN(id) FROM " +
+  "notifications WHERE event_type = 'rfq_published' " +
+  "AND rfq_id IS NOT NULL GROUP BY recipient_id, rfq_id)",
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_invite_unique " +
+  "ON notifications(recipient_id, rfq_id) " +
+  "WHERE event_type = 'rfq_published' AND rfq_id IS NOT NULL",
+];
 // Reset reseeds via SAMPLE_DISTRIBUTION_SQL: backfill there too.
 SAMPLE_DISTRIBUTION_SQL.push(
   "INSERT INTO audit_events (rfq_id, entity_type, entity_id, " +
@@ -752,6 +838,7 @@ async function ensureCoreSchemaInner(db) {
     if (errors.length) throw new Error(errors.join(" | "));
   };
   const want = {
+    participants: { region: "TEXT" },
     rfqs: { condition_minimum: "TEXT",
       invited_dealers: "TEXT NOT NULL DEFAULT '[]'",
       quote_deadline_at: "TEXT",
@@ -769,7 +856,10 @@ async function ensureCoreSchemaInner(db) {
       logistics_updated_at: "TEXT", logistics_updated_by: "TEXT",
       insurance_provider: "TEXT", insurance_policy_ref: "TEXT",
       insurance_coverage_cents: "INTEGER",
-      insurance_evidence_document_id: "TEXT" },
+      insurance_evidence_document_id: "TEXT",
+      payment_reference: "TEXT",
+      payment_evidence_document_id: "TEXT",
+      payment_evidence_at: "TEXT", payment_evidence_by: "TEXT" },
     market_observations: {
       is_sample: "INTEGER NOT NULL DEFAULT 0",
       asset_type: "TEXT NOT NULL DEFAULT 'node'" },
@@ -792,6 +882,7 @@ async function ensureCoreSchemaInner(db) {
   // probe hit D1's compound-SELECT term limit in production once
   // the migrated tables grew past ~100 columns total.
   const probeBatch = await db.batch([
+    db.prepare("SELECT name FROM pragma_table_info('participants')"),
     db.prepare("SELECT name FROM pragma_table_info('rfqs')"),
     db.prepare("SELECT name FROM pragma_table_info('quotes')"),
     db.prepare("SELECT name FROM pragma_table_info('trades')"),
@@ -804,11 +895,12 @@ async function ensureCoreSchemaInner(db) {
       "'participant_applications','system_secrets')"),
   ]);
   const probe = [];
-  ["rfqs", "quotes", "trades", "market_observations", "notifications"]
+  ["participants", "rfqs", "quotes", "trades",
+    "market_observations", "notifications"]
     .forEach((t, i) => {
       for (const r of probeBatch[i].results) probe.push({ t, name: r.name });
     });
-  for (const r of probeBatch[5].results) {
+  for (const r of probeBatch[6].results) {
     probe.push({ t: "table", name: r.name });
     if (r.name === "quotes")
       probe.push({ t: "quotes_sql", name: r.sql });
@@ -1082,6 +1174,7 @@ async function ensureCoreSchemaInner(db) {
     SAMPLE_DEADLINE_ROLL_SQL,
     ...SAMPLE_AUDIT_BACKFILL_SQL,
     ...NOTIFICATION_EPOCH_REPAIR_SQL,
+    ...P2_REPAIR_SQL,
     "UPDATE notifications SET status='sent', " +
     "sent_at=COALESCE(sent_at,created_at) WHERE channel='in_app' " +
     "AND status='pending'",
@@ -1154,7 +1247,10 @@ const SAMPLE = {
       expires_at: null },
     { id: "quote-sample-sell-buyer", dealer_id: "buyer-1",
       unit_cents: 9000000, shipping_cents: 0, grade: "B", lead_days: 10,
-      warranty_months: 6, expires_at: "2026-12-20T00:00:00.000Z" },
+      warranty_months: 6,
+      // Relative to reset time (see handleReset): placed after the
+      // sell request opens, expired before the reset completes.
+      expires_offset_hours: -2 },
   ],
 };
 
@@ -1405,9 +1501,26 @@ function quoteView(rfq, q, opts = {}) {
   if (q.warranty_months < rfq.warranty_min_months)
     reasons.push("warranty " + q.warranty_months + "mo below floor " +
       rfq.warranty_min_months + "mo");
-  const expired = !!(q.expires_at &&
+  // Expiry only retires a still-submitted quote: an accepted/rejected
+  // quote past its expires_at keeps its award outcome, it does not
+  // flip to "Expired" after the fact. A submitted quote can expire
+  // while its RFQ stays open for other bids — display_status/label
+  // say exactly that so the two states never read as a contradiction.
+  const expiredAt = !!(q.expires_at &&
     q.expires_at <= (opts.asOf || nowIso()));
+  // With an asOf (award instant) expiry is judged then, even for the
+  // accepted/rejected rows it produced; without one, only a still-
+  // submitted quote can be expired now.
+  const expired = q.status === "expired" ||
+    (expiredAt && (q.status === "submitted" || !!opts.asOf));
   if (expired) reasons.push("expired");
+  const displayStatus = ["accepted", "rejected", "withdrawn"]
+    .includes(q.status) ? q.status : expired ? "expired" : q.status;
+  const displayLabel = displayStatus === "expired" ? "Quote expired"
+    : q.status === "submitted" ? "Live"
+    : q.status === "accepted" ? "Accepted"
+    : q.status === "rejected" ? "Not selected"
+    : q.status === "withdrawn" ? "Withdrawn" : q.status;
   // Landed total is EXACT: unit*quantity + shipping. Landed unit is the
   // total divided by quantity, rounded to the nearest cent for display
   // and the price mark; landed_remainder_cents discloses the rounding
@@ -1426,7 +1539,11 @@ function quoteView(rfq, q, opts = {}) {
     anonymised: !reveal, identity_revealed: reveal,
     is_own: !!opts.isOwn,
     ...(reveal ? { dealer_id: q.dealer_id,
-      dealer_name: q.dealer_name } : {}),
+      dealer_name: q.dealer_name,
+      // Bidder role only where identity is already revealed (own /
+      // winner / owner): pre-award it would narrow the anonymity set.
+      bidder_role: q.dealer_role || opts.bidderRole || null,
+      dealer_role: q.dealer_role || opts.bidderRole || null } : {}),
     unit_cents: q.unit_cents, shipping_cents: q.shipping_cents,
     landed_unit_cents: landedUnit,
     landed_total_cents: landedTotal,
@@ -1438,6 +1555,13 @@ function quoteView(rfq, q, opts = {}) {
     // win. Indicative quotes are labelled price indications, never
     // awardable as-is.
     compliant: reasons.length === 0, reasons, status: q.status,
+    display_status: displayStatus, display_label: displayLabel,
+    status_explanation: displayStatus === "expired"
+      ? "This quote expired" + (q.expires_at
+          ? " at " + q.expires_at : "") +
+        "; the request itself may still be open for other bids."
+      : displayLabel + ".",
+    rfq_status: rfq.status || null,
     quote_type: q.quote_type === "indicative" ? "indicative" : "firm",
     indicative: q.quote_type === "indicative",
     awardable: q.quote_type !== "indicative" &&
@@ -1501,6 +1625,11 @@ function computeMyResult(rfq, quoteRows, actor, tradeRow) {
     reasons: ownView.reasons,
     basis: (rfq.side || "buy") === "sell" ? "highest_landed_bid" : "landed_cost",
     awarded_at: tradeRow.created_at,
+    // Settlement state only (e.g. cancelled), so a losing bidder's
+    // rank feedback can explain a cancelled trade. No winner
+    // identity or price: rank-only feedback stays rank-only.
+    trade_status: tradeRow.status || null,
+    trade_cancelled: tradeRow.status === "cancelled",
   };
   const exclusion = own.status === "withdrawn" ? "withdrawn"
     : ownView.indicative ? "indicative"
@@ -1532,18 +1661,39 @@ function computeMyResult(rfq, quoteRows, actor, tradeRow) {
 // (who else was invited is rival information); an invited bidder sees
 // only that they are invited. Uninvited bidders see nothing at all.
 function invitedList(rfq) {
-  try {
-    const v = JSON.parse(rfq.invited_dealers || "[]");
-    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
-  } catch { return []; }
+  // Match SQL json_each visibility even for legacy rows: accept a
+  // JSON array, a scalar participant id, a double-encoded array,
+  // or an array with a trailing comma. Otherwise such a row could
+  // appear in list SQL but 404 in detail.
+  let raw = rfq.invited_dealers || "[]";
+  for (let depth = 0; depth < 3; depth++) {
+    try {
+      const v = JSON.parse(raw);
+      if (Array.isArray(v))
+        return v.filter((x) => typeof x === "string");
+      if (typeof v === "string") {
+        if (v.trim().startsWith("[")) { raw = v; continue; }
+        return v ? [v] : [];
+      }
+      return [];
+    } catch {
+      const repaired = String(raw).replace(/,\s*([\]}])/g, "$1");
+      if (repaired === raw) return [];
+      raw = repaired;
+    }
+  }
+  return [];
 }
 function isInvited(rfq, actor) {
   return !!actor && invitedList(rfq).includes(actor);
 }
 // SQL form of the same rule, enforced in WHERE clauses (alias r = rfqs).
 const INVITED_EXISTS_R =
-  "EXISTS (SELECT 1 FROM json_each(r.invited_dealers) je " +
-  "WHERE je.value = ?)";
+  "EXISTS (SELECT 1 FROM json_each(CASE " +
+  "WHEN json_type(r.invited_dealers) = 'text' AND " +
+  "json_extract(r.invited_dealers, '$') LIKE '[%' " +
+  "THEN json_extract(r.invited_dealers, '$') " +
+  "ELSE r.invited_dealers END) je WHERE je.value = ?)";
 async function hasQuoted(db, rfqId, actor) {
   if (!actor) return false;
   return !!(await db.prepare(
@@ -1626,7 +1776,29 @@ function tradeView(t, auth, contacts) {
       return other ? (contacts[other] || null) : null;
     })(),
     unit_cents: t.unit_cents, quantity: t.quantity,
-    total_cents: t.total_cents, status: t.status,
+    // Binding total is never blank: fall back to unit x quantity
+    // if a legacy row somehow lacks the server-derived total.
+    total_cents: t.total_cents ??
+      (t.unit_cents && t.quantity ? t.unit_cents * t.quantity : null),
+    status: t.status,
+    winner_lead_days: t.winner_lead_days ?? null,
+    // ETA fallback: award date + winning quote lead time, until
+    // real logistics ETA is recorded.
+    expected_eta_at: t.eta_at || (t.created_at &&
+      Number.isInteger(t.winner_lead_days)
+      ? new Date(Date.parse(t.created_at) +
+          t.winner_lead_days * 86400000).toISOString() : null),
+    // Sample = seeded RFQ or a Sample login on either side (QA/demo).
+    sample: !!(t.rfq_is_sample || t.buyer_is_sample ||
+      t.dealer_is_sample),
+    payment_evidence: {
+      reference: t.payment_reference || null,
+      document_id: t.payment_evidence_document_id || null,
+      recorded_at: t.payment_evidence_at || null,
+      recorded_by: t.payment_evidence_by || null,
+      note: "Payment evidence is party-recorded metadata; it is " +
+        "not verified with any bank or escrow provider.",
+    },
     platform_fee_bps: t.platform_fee_bps ?? 0,
     platform_fee_cents: t.platform_fee_cents ?? 0,
     // While frozen the parties have no legal settlement moves; only an
@@ -1830,16 +2002,22 @@ const RFQ_SELECT =
   "SELECT r.*, p.name AS buyer_name FROM rfqs r " +
   "JOIN participants p ON p.id = r.buyer_id";
 const QUOTE_SELECT =
-  "SELECT q.*, p.name AS dealer_name FROM quotes q " +
+  "SELECT q.*, p.name AS dealer_name, p.role AS dealer_role " +
+  "FROM quotes q " +
   "JOIN participants p ON p.id = q.dealer_id";
 const TRADE_SELECT =
   "SELECT t.*, p.name AS dealer_name, b.name AS buyer_name, " +
-  "wq.dealer_id AS winner_id, " +
-  "wp.name AS winner_name FROM trades t " +
+  "wq.dealer_id AS winner_id, wq.lead_days AS winner_lead_days, " +
+  "wp.name AS winner_name, trq.is_sample AS rfq_is_sample, " +
+  "tub.is_sample AS buyer_is_sample, " +
+  "tud.is_sample AS dealer_is_sample FROM trades t " +
   "JOIN participants p ON p.id = t.dealer_id " +
   "JOIN participants b ON b.id = t.buyer_id " +
   "LEFT JOIN quotes wq ON wq.id = t.quote_id " +
-  "LEFT JOIN participants wp ON wp.id = wq.dealer_id";
+  "LEFT JOIN participants wp ON wp.id = wq.dealer_id " +
+  "LEFT JOIN rfqs trq ON trq.id = t.rfq_id " +
+  "LEFT JOIN users tub ON tub.participant_id = t.buyer_id " +
+  "LEFT JOIN users tud ON tud.participant_id = t.dealer_id";
 
 async function getRfq(db, id) {
   return db.prepare(RFQ_SELECT + " WHERE r.id = ?").bind(id).first();
@@ -1966,12 +2144,22 @@ async function rfqDetails(db, rfqs, auth) {
       rfqOut.delivery_city = rfq.delivery_city || null;
       rfqOut.delivery_street = rfq.delivery_street || null;
     }
-    if (Array.isArray(rfqOut.invited_dealers))
-      rfqOut.invited_participants = rfqOut.invited_dealers.map((id) => ({
-        name: actorNames[id] || id,
-        role: (participantById[id] || {}).role || null }));
+    if (Array.isArray(rfqOut.invited_dealers)) {
+      // Creator chose the invite set, but company names stay blind
+      // until award; otherwise inviting everyone reconstructs the
+      // roster. Owner view keeps real names.
+      const counters = {};
+      rfqOut.invited_participants = rfqOut.invited_dealers.map((id) => {
+        const role = (participantById[id] || {}).role || "participant";
+        counters[role] = (counters[role] || 0) + 1;
+        return { label: "Verified " + role + " " + counters[role],
+          role };
+      });
+    }
+    const myQuote = quotes.find((q) => q.is_own) || null;
     return {
       rfq: rfqOut, quotes, trade,
+      has_quoted: !!myQuote, my_quote: myQuote,
       // Own post-award rank feedback for bidders; null pre-award, for
       // the creator, and for invited non-bidders. Rank only.
       my_result: computeMyResult(rfq, allRows, auth.actor, tradeRow),
@@ -2218,11 +2406,54 @@ function auditStmt(db, rfqId, entityType, entityId, actorId, event, detail, when
 function notifyStmt(db, recipientId, eventType, rfqId, detail, when) {
   if (!when || !(Date.parse(when) > Date.parse("2020-01-01")))
     when = nowIso();
+  // Invite notifications are idempotent: one rfq_published row per
+  // recipient + RFQ (partial unique index), so a retried create or a
+  // re-seed can never double-notify. Other events (deadline reminders,
+  // awards, alerts) may legitimately repeat and insert normally.
+  // Stored status stays 'sent' for compatibility (in-app row exists);
+  // display_status below is the honest user-facing semantics.
+  const verb = eventType === "rfq_published" && rfqId
+    ? "INSERT OR IGNORE" : "INSERT";
   return db.prepare(
-    "INSERT INTO notifications (recipient_id, event_type, rfq_id, " +
+    verb + " INTO notifications (recipient_id, event_type, rfq_id, " +
     "detail_json, created_at, channel, status, sent_at) " +
     "VALUES (?,?,?,?,?,'in_app','sent',?)")
     .bind(recipientId, eventType, rfqId, JSON.stringify(detail || {}), when, when);
+}
+const NOTIFICATION_LABELS = {
+  rfq_published: "New request you're invited to",
+  quote_deadline: "Quote deadline",
+  award: "Award result",
+  watchlist_alert: "Watchlist alert",
+  price_alert: "Price alert",
+};
+// Honest in-app semantics: channel is in_app, nothing was emailed or
+// webhooked, attempts stay 0. display_status is read/unread; UIs must
+// not render the stored outbox status ('sent') as external delivery.
+function notificationDisplay(r, detail = {}) {
+  const unread = !r.read_at;
+  const label = NOTIFICATION_LABELS[r.event_type] ||
+    String(r.event_type || "").replace(/_/g, " ");
+  const explanation = detail.explanation ||
+    (r.event_type === "rfq_published"
+      ? "You were invited to quote on this request."
+      : r.event_type === "quote_deadline"
+        ? "Quote deadline for a request you are invited to" +
+          (detail.due_at ? ": " + detail.due_at : "") + "."
+        : r.event_type === "watchlist_alert"
+          ? "A request you are invited to matches your watchlist" +
+            (detail.gpu ? " (" + detail.gpu + ")" : "") + "."
+          : r.event_type === "price_alert"
+            ? (detail.label ||
+              "A price crossed your watchlist maximum.")
+            : r.event_type === "award"
+              ? "Award outcome for a request you took part in."
+              : label + ".");
+  return { label, explanation,
+    display_status: unread ? "unread" : "read",
+    display_label: unread ? "Unread" : "Read",
+    is_unread: unread,
+    delivery_label: "In-app only — no email or webhook was sent" };
 }
 async function handleNotifications(db, auth, url) {
   if (auth.role === "market" || !auth.actor)
@@ -2230,16 +2461,27 @@ async function handleNotifications(db, auth, url) {
   const limit = pageParam(url, "limit", 50, 1, 200);
   if (limit === null)
     return fail(422, "limit must be an integer 1-200", "invalid_limit");
+  // RFQ notifications use the same visibility predicate as detail:
+  // creator, invited, or quoted. A recipient-only row must not link
+  // to an RFQ whose detail would 404.
+  const visibleNotification =
+    "(n.rfq_id IS NULL OR EXISTS (SELECT 1 FROM rfqs r " +
+    "WHERE r.id = n.rfq_id AND (r.buyer_id = ? OR " +
+    INVITED_EXISTS_R + " OR EXISTS (SELECT 1 FROM quotes q " +
+    "WHERE q.rfq_id = r.id AND q.dealer_id = ?))))";
   const [rowsRes, unreadRes] = await db.batch([
     db.prepare(
-      "SELECT id, event_type, rfq_id, detail_json, created_at, read_at, " +
-      "channel, status, attempts, next_attempt_at, sent_at, last_error " +
-      "FROM notifications WHERE recipient_id = ? " +
-      "ORDER BY created_at DESC, id DESC LIMIT ?")
-      .bind(auth.actor, limit),
+      "SELECT n.id, n.event_type, n.rfq_id, n.detail_json, " +
+      "n.created_at, n.read_at, n.channel, n.status, n.attempts, " +
+      "n.next_attempt_at, n.sent_at, n.last_error " +
+      "FROM notifications n WHERE n.recipient_id = ? AND " +
+      visibleNotification +
+      " ORDER BY n.created_at DESC, n.id DESC LIMIT ?")
+      .bind(auth.actor, auth.actor, auth.actor, auth.actor, limit),
     db.prepare("SELECT COUNT(*) AS total, " +
-      "SUM(read_at IS NULL) AS unread FROM notifications " +
-      "WHERE recipient_id = ?").bind(auth.actor),
+      "SUM(n.read_at IS NULL) AS unread FROM notifications n " +
+      "WHERE n.recipient_id = ? AND " + visibleNotification)
+      .bind(auth.actor, auth.actor, auth.actor, auth.actor),
   ]);
   const rows = rowsRes.results;
   return json({ unread_count: unreadRes.results[0].unread || 0,
@@ -2256,9 +2498,10 @@ async function handleNotifications(db, auth, url) {
     // Quote ids likewise: a price alert to the creator carries only
     // the opaque alias (legacy rows with a real id are aliased here).
     detail = scrubQuoteIdsDetail(detail, r.rfq_id);
-    return { event_type: r.event_type, rfq_id: r.rfq_id,
+    return { id: r.id, event_type: r.event_type, rfq_id: r.rfq_id,
       detail, created_at: r.created_at, read_at: r.read_at,
       channel: r.channel || "in_app", status: r.status || "pending",
+      ...notificationDisplay(r, detail),
       attempts: r.attempts || 0,
       next_attempt_at: r.next_attempt_at || null,
       sent_at: r.sent_at || null, last_error: r.last_error || null };
@@ -2430,6 +2673,8 @@ async function generateRfqWatchlistAlerts(db, rfq) {
     const cited = await citedLaneMedian(db, w.gpu, w.condition,
       w.asset_type || rfq.asset_type || "node");
     await alertNotify(db, w.participant_id, "watchlist_alert", rfq.id, {
+      explanation: "A request you are invited to matches your " +
+        w.gpu + " watchlist.",
       watchlist_id: w.id, gpu: rfq.gpu, condition: w.condition,
       side: rfq.side, quantity: rfq.quantity,
       grade_minimum: rfq.grade_minimum,
@@ -2465,6 +2710,8 @@ async function generateQuotePriceAlerts(db, rfq, quote) {
         w.id, "quote_version_key",
         alias + ":v" + (quote.version || 1))) continue;
     await alertNotify(db, w.participant_id, "price_alert", rfq.id, {
+      explanation: "A blind quote on your request is at or below " +
+        "your watchlist maximum.",
       watchlist_id: w.id, gpu: rfq.gpu, condition: w.condition,
       quote_id: alias,
       quote_version_key: alias + ":v" + (quote.version || 1),
@@ -2491,6 +2738,8 @@ async function evaluateWatchlistCitedPrice(db, w) {
       "cited_median_cents", cited.median_cents))
     return { alerted: false, cited, deduped: true };
   await alertNotify(db, w.participant_id, "price_alert", null, {
+    explanation: "The cited median for your watchlist lane is at " +
+      "or below your maximum.",
     watchlist_id: w.id, gpu: w.gpu, condition: w.condition,
     cited_median_cents: cited.median_cents, cited_n: cited.n,
     cited_metric: cited.metric,
@@ -2500,6 +2749,13 @@ async function evaluateWatchlistCitedPrice(db, w) {
   return { alerted: true, cited };
 }
 
+
+function statusCounts(rows, statuses) {
+  const counts = { total: rows.length };
+  for (const st of statuses)
+    counts[st] = rows.filter((r) => r.status === st).length;
+  return counts;
+}
 function watchlistView(w) {
   return { id: w.id, participant_id: w.participant_id, name: w.name,
     gpu: w.gpu, condition: w.condition,
@@ -2564,7 +2820,8 @@ async function handleListWatchlists(db, auth) {
   const rows = (await db.prepare(
     "SELECT * FROM watchlists WHERE participant_id = ? " +
     "ORDER BY created_at, id").bind(auth.actor).all()).results;
-  return json({ watchlists: rows.map(watchlistView) });
+  return json({ watchlists: rows.map(watchlistView),
+    counts: statusCounts(rows, ["active", "paused"]) });
 }
 async function handleWatchlistAction(db, auth, id, action) {
   const bad = requireParticipant(auth); if (bad) return bad;
@@ -2599,8 +2856,15 @@ async function handleEvaluateWatchlists(db, auth) {
 }
 
 function templateView(t) {
+  const payload = parseJsonSafe(t.payload_json, {});
   return { id: t.id, participant_id: t.participant_id, name: t.name,
-    payload: parseJsonSafe(t.payload_json, {}),
+    payload,
+    summary: { side: payload.side || "buy", gpu: payload.gpu || null,
+      quantity: payload.quantity ?? null,
+      asset_type: payload.asset_type || null,
+      label: [payload.side === "sell" ? "Sell" : "Buy",
+        payload.quantity ? payload.quantity + " ×" : null,
+        payload.gpu || "request"].filter(Boolean).join(" ") },
     created_at: t.created_at, updated_at: t.updated_at };
 }
 function cleanTemplatePayload(raw) {
@@ -2657,7 +2921,8 @@ async function handleListTemplates(db, auth) {
   const rows = (await db.prepare(
     "SELECT * FROM rfq_templates WHERE participant_id = ? ORDER BY name")
     .bind(auth.actor).all()).results;
-  return json({ templates: rows.map(templateView) });
+  return json({ templates: rows.map(templateView),
+    counts: { total: rows.length } });
 }
 async function handleTemplateAction(db, auth, id, action, body) {
   const bad = requireParticipant(auth); if (bad) return bad;
@@ -2687,11 +2952,20 @@ async function handleTemplateAction(db, auth, id, action, body) {
 
 function apiKeyView(k) {
   const scopes = parseJsonSafe(k.scopes_json, []);
+  // Prefix only: the secret/hash never leave the database after the
+  // one-time create response. display_status folds in expiry, which
+  // the stored status alone does not show.
+  const expired = k.status === "active" && !!k.expires_at &&
+    k.expires_at <= nowIso();
   return { id: k.id, participant_id: k.participant_id, name: k.name,
-    key_prefix: k.key_prefix, scopes,
+    key_prefix: k.key_prefix, prefix_label: k.key_prefix + "…", scopes,
     effective_scopes: scopes.includes("write")
       ? ["read", "write"] : scopes,
-    status: k.status, created_at: k.created_at,
+    status: k.status,
+    display_status: k.status === "revoked" ? "revoked"
+      : expired ? "expired" : "active",
+    is_expired: expired,
+    created_at: k.created_at,
     last_used_at: k.last_used_at, expires_at: k.expires_at,
     revoked_at: k.revoked_at };
 }
@@ -2738,7 +3012,12 @@ async function handleListApiKeys(db, auth) {
   const rows = (await db.prepare(
     "SELECT * FROM api_keys WHERE participant_id = ? " +
     "ORDER BY created_at, id").bind(auth.actor).all()).results;
-  return json({ api_keys: rows.map(apiKeyView) });
+  const views = rows.map(apiKeyView);
+  return json({ api_keys: views,
+    counts: { total: views.length,
+      active: views.filter((k) => k.display_status === "active").length,
+      revoked: views.filter((k) => k.display_status === "revoked").length,
+      expired: views.filter((k) => k.display_status === "expired").length } });
 }
 async function handleRevokeApiKey(db, auth, id) {
   const bad = requireParticipant(auth); if (bad) return bad;
@@ -2891,7 +3170,8 @@ async function handleListWebhooks(db, auth) {
   const rows = (await db.prepare(
     "SELECT * FROM webhooks WHERE participant_id = ? " +
     "ORDER BY created_at, id").bind(auth.actor).all()).results;
-  return json({ webhooks: rows.map(webhookView) });
+  return json({ webhooks: rows.map(webhookView),
+    counts: statusCounts(rows, ["active", "disabled"]) });
 }
 async function handleWebhookAction(db, auth, id, action) {
   const bad = requireParticipant(auth); if (bad) return bad;
@@ -3085,6 +3365,9 @@ async function handleListFleet(db, auth) {
   for (const r of rows) assets.push(await fleetView(db, r));
   const valued = assets.filter((a) => a.valuation.value_cents !== null);
   return json({ assets,
+    counts: statusCounts(assets,
+      ["in_service", "storage", "listed", "maintenance", "retired",
+        "sold"]),
     summary: { count: assets.length, valued_count: valued.length,
       total_valuation_cents: valued.reduce(
         (s, a) => s + a.valuation.value_cents, 0),
@@ -3166,21 +3449,61 @@ async function handleHealth(db, auth) {
 
 function participantView(p) {
   return { id: p.id, name: p.name, role: p.role,
+    region: p.region || null,
     verified: p.kyb_status === "verified", kyb_status: p.kyb_status,
     joined: p.joined_at || null };
 }
-// Verified-participant directory: logged-in participants only. It
-// exists so a creator can invite (incl. newly KYB-approved firms)
-// and designate an approver; served publicly it was an id->company
-// roster anyone could join against any leaked id to unmask blind
-// creators/bidders. Market/anonymous callers get nothing.
+// Participant directory for buyer/dealer callers, blindness-safe:
+// role counts, the caller's own company, anonymised invite options
+// (id + role only, so a creator can still invite a newly approved
+// firm), and names only for post-award trade counterparties — the
+// same identities the trade view already reveals. The full named
+// roster is owner-only (/api/owner/participants); serving it here
+// let any participant enumerate the whole anonymity set pre-award.
 async function handleParticipants(db, auth) {
   if (!auth || !auth.actor || auth.role === "market")
     return fail(403, "login required", "forbidden");
-  const rows = (await db.prepare(
-    "SELECT id, name, role, kyb_status, joined_at FROM participants " +
-    "WHERE kyb_status = 'verified' ORDER BY role, id").all()).results;
-  return json({ participants: rows.map(participantView) });
+  const [rowsRes, tradeRes] = await db.batch([
+    db.prepare(
+      "SELECT p.id, p.name, p.role, p.kyb_status, p.joined_at, " +
+      "COALESCE(p.region, a.region) AS region FROM participants p " +
+      "LEFT JOIN participant_applications a " +
+      "ON a.participant_id = p.id " +
+      "WHERE p.kyb_status = 'verified' ORDER BY p.role, p.id"),
+    db.prepare(
+      "SELECT buyer_id, dealer_id FROM trades " +
+      "WHERE buyer_id = ? OR dealer_id = ?")
+      .bind(auth.actor, auth.actor),
+  ]);
+  const rows = rowsRes.results;
+  const counterpartyIds = new Set();
+  for (const t of tradeRes.results) {
+    if (t.buyer_id !== auth.actor) counterpartyIds.add(t.buyer_id);
+    if (t.dealer_id !== auth.actor) counterpartyIds.add(t.dealer_id);
+  }
+  const counts = { buyers: 0, dealers: 0, total: rows.length };
+  const counters = { buyer: 0, dealer: 0 };
+  let self = null;
+  const participants = rows.map((p) => {
+    if (p.role === "buyer") counts.buyers++;
+    if (p.role === "dealer") counts.dealers++;
+    if (p.id === auth.actor) {
+      self = { ...participantView(p), is_self: true,
+        label: p.name };
+      return self;
+    }
+    counters[p.role] = (counters[p.role] || 0) + 1;
+    const revealed = counterpartyIds.has(p.id);
+    return { id: p.id, role: p.role,
+      verified: p.kyb_status === "verified",
+      kyb_status: p.kyb_status, is_self: false,
+      is_counterparty: revealed,
+      // Name only where a trade already revealed it to this caller.
+      ...(revealed ? { name: p.name } : {}),
+      label: revealed ? p.name
+        : "Verified " + p.role + " " + counters[p.role] };
+  });
+  return json({ participants, counts, self });
 }
 
 async function handleBootstrap(db, auth, url) {
@@ -3204,7 +3527,14 @@ async function handleBootstrap(db, auth, url) {
     rfqs_total: rfqs.length ? (rfqs[0]._total ?? rfqs.length) : 0 });
 }
 
-async function listRfqs(db, auth, { status, side, gpu, limit, offset } = {}) {
+// "My quotes" (quoted=1): RFQs where the actor has a quote that was
+// not withdrawn — submitted (live or expired), accepted, or rejected.
+// A withdrawn quote is the actor retracting, so it leaves My quotes
+// (it still shows in the RFQ detail/history). Same visibility
+// predicate as the plain list, so quoted can only narrow, never widen.
+const QUOTED_STATUSES = ["submitted", "accepted", "rejected", "expired"];
+async function listRfqs(db, auth,
+    { status, side, gpu, limit, offset, quoted } = {}) {
   if (!auth.actor) return []; // market: no RFQ data at all
   // Own RFQs (either side), RFQs the actor is INVITED to bid on, and
   // any RFQ the actor already quoted/bid on. Uninvited requests never
@@ -3213,20 +3543,41 @@ async function listRfqs(db, auth, { status, side, gpu, limit, offset } = {}) {
   const where = ["(r.buyer_id = ? OR " + INVITED_EXISTS_R + " OR EXISTS " +
     "(SELECT 1 FROM quotes q WHERE q.rfq_id = r.id AND q.dealer_id = ?))"];
   const binds = [auth.actor, auth.actor, auth.actor];
+  if (quoted) {
+    where.push("EXISTS (SELECT 1 FROM quotes q2 WHERE q2.rfq_id = r.id " +
+      "AND q2.dealer_id = ? AND q2.status IN (" +
+      QUOTED_STATUSES.map(() => "?").join(",") + "))");
+    binds.push(auth.actor, ...QUOTED_STATUSES);
+  }
   if (status) { where.push("r.status = ?"); binds.push(status); }
   if (side) { where.push("r.side = ?"); binds.push(side); }
   if (gpu) { where.push("r.gpu = ?"); binds.push(gpu); }
   let sql = "SELECT r.*, p.name AS buyer_name, COUNT(*) OVER() AS _total " +
     "FROM rfqs r JOIN participants p ON p.id = r.buyer_id WHERE " +
     where.join(" AND ") + " ORDER BY r.created_at, r.id";
+  const pageBinds = [...binds];
   if (limit !== undefined) {
     sql += " LIMIT ? OFFSET ?";
-    binds.push(limit, offset || 0);
+    pageBinds.push(limit, offset || 0);
   }
-  return (await db.prepare(sql).bind(...binds).all()).results;
+  const rows = (await db.prepare(sql).bind(...pageBinds).all()).results;
+  if (limit !== undefined && !rows.length && (offset || 0) > 0) {
+    // Window total vanishes on an empty page past the end; recount so
+    // total stays correct for pagination beyond the last page.
+    const count = await db.prepare(
+      "SELECT COUNT(*) AS n FROM rfqs r WHERE " + where.join(" AND "))
+      .bind(...binds).first();
+    return Object.assign([], { _total: count ? count.n : 0 });
+  }
+  return rows;
 }
 
 async function handleListRfqs(db, auth, url) {
+  const quotedRaw = url.searchParams.get("quoted");
+  if (quotedRaw !== null &&
+      !["1", "true", "0", "false"].includes(quotedRaw))
+    return fail(422, "quoted must be 1 or 0", "invalid_quoted");
+  const quoted = quotedRaw === "1" || quotedRaw === "true";
   const status = url.searchParams.get("status");
   const side = url.searchParams.get("side");
   const gpu = url.searchParams.get("gpu");
@@ -3245,10 +3596,12 @@ async function handleListRfqs(db, auth, url) {
   if (offset === null)
     return fail(422, "offset must be an integer 0-100000", "invalid_offset");
   const page = await listRfqs(db, auth,
-    { status, side, gpu: gpu && gpu.toUpperCase(), limit, offset });
-  const total = page.length ? page[0]._total : 0;
+    { status, side, gpu: gpu && gpu.toUpperCase(), limit, offset,
+      quoted });
+  const total = page.length ? page[0]._total : (page._total ?? 0);
   const details = await rfqDetails(db, page, auth);
-  return json({ rfqs: details, total, limit, offset });
+  return json({ rfqs: details, total, limit, offset, quoted,
+    ...(quoted ? { quoted_statuses: QUOTED_STATUSES } : {}) });
 }
 
 // Creator chooses who may see/bid: body.invited_dealers (participant
@@ -4127,6 +4480,40 @@ async function handleTransition(db, auth, tradeId, body) {
       !(trade.carrier && trade.tracking_number))
     return fail(422, "shipped requires carrier + tracking_number evidence",
       "logistics_evidence_required");
+  // Payment evidence gate: a non-Sample trade may not enter
+  // payment_secured on a bare click — the payer must record an
+  // external payment/escrow reference (and optionally a same-trade
+  // vault document). Sample/demo trades stay one-click and their
+  // escrow is labelled sample/modelled in the owner view. The
+  // reference is party-recorded metadata, not bank verification.
+  const tradeIsSample = !!(trade.rfq_is_sample ||
+    trade.buyer_is_sample || trade.dealer_is_sample);
+  let paymentEvidence = null;
+  if (to === "payment_secured" && !tradeIsSample) {
+    const ev = body && body.payment_evidence;
+    const reference = ev && typeof ev.reference === "string"
+      ? ev.reference.trim() : "";
+    if (reference.length < 3 || reference.length > 200 ||
+        /[\u0000-\u001f\u007f]/.test(reference))
+      return fail(422, "payment_secured for a non-Sample trade " +
+        "requires payment_evidence.reference (external payment or " +
+        "escrow reference, 3-200 chars)",
+        "payment_evidence_required");
+    let documentId = null;
+    if (ev.document_id !== undefined && ev.document_id !== null) {
+      if (typeof ev.document_id !== "string" || !ev.document_id)
+        return fail(422, "payment_evidence.document_id must be a " +
+          "trade document id", "invalid_payment_evidence");
+      const doc = await db.prepare(
+        "SELECT id FROM trade_documents WHERE id = ? AND trade_id = ?")
+        .bind(ev.document_id, tradeId).first();
+      if (!doc)
+        return fail(422, "payment_evidence.document_id is not a " +
+          "document on this trade", "invalid_payment_evidence");
+      documentId = ev.document_id;
+    }
+    paymentEvidence = { reference, document_id: documentId };
+  }
   // Inspection evidence gate: inspection_passed requires a recorded
   // pass inspection (serial manifest + checklist) — inline in this
   // request (body.inspection) or posted earlier to
@@ -4187,6 +4574,18 @@ async function handleTransition(db, auth, tradeId, body) {
           tracking_number: logisticsFields.tracking_number,
           eta_at: logisticsFields.eta_at }, when));
   if (to === "payment_secured") {
+    if (paymentEvidence) {
+      stmts.push(db.prepare(
+        "UPDATE trades SET payment_reference = ?, " +
+        "payment_evidence_document_id = ?, payment_evidence_at = ?, " +
+        "payment_evidence_by = ? WHERE id = ?")
+        .bind(paymentEvidence.reference, paymentEvidence.document_id,
+          when, auth.actor, tradeId));
+      stmts.push(auditStmt(db, trade.rfq_id, "trade", tradeId,
+        auth.actor, "payment_evidence_recorded",
+        { has_reference: true,
+          document_id: paymentEvidence.document_id }, when));
+    }
     stmts.push(...journalStmts(db, tradeId, "payment_secured", [
       ["escrow_cash", total, 0],
       ["buyer_receivable:" + trade.buyer_id, 0, total],
@@ -4997,8 +5396,9 @@ async function handleApplyParticipant(db, body) {
   const when = nowIso();
   await db.batch([
     db.prepare(
-      "INSERT INTO participants (id, name, role, kyb_status, joined_at) " +
-      "VALUES (?,?,?,'pending',?)").bind(id, orgName, type, when),
+      "INSERT INTO participants (id, name, role, kyb_status, region, " +
+      "joined_at) VALUES (?,?,?,'pending',?,?)")
+      .bind(id, orgName, type, region, when),
     db.prepare(
       "INSERT INTO participant_applications (participant_id, region, " +
       "contact_email, applied_at) VALUES (?,?,?,?)")
@@ -5015,7 +5415,8 @@ async function handleApplyParticipant(db, body) {
 }
 async function handleListApplications(db) {
   const rows = (await db.prepare(
-    "SELECT p.id, p.name, p.role, p.kyb_status, a.region, " +
+    "SELECT p.id, p.name, p.role, p.kyb_status, " +
+    "COALESCE(p.region, a.region) AS region, " +
     "a.contact_email, a.applied_at AS joined_at FROM participants p " +
     "JOIN participant_applications a ON a.participant_id = p.id " +
     "WHERE p.kyb_status IN ('pending','rejected') " +
@@ -5120,8 +5521,11 @@ async function handleActivity(db, auth, url) {
     "LEFT JOIN trades t ON t.rfq_id = a.rfq_id " +
     "LEFT JOIN quotes wq ON wq.id = t.quote_id " +
     "LEFT JOIN participants wp ON wp.id = wq.dealer_id " +
-    "WHERE (r.buyer_id = ? OR a.actor_id = ? OR " +
-    "EXISTS (SELECT 1 FROM json_each(r.invited_dealers) je WHERE je.value = ?) OR EXISTS " +
+    // Visibility identical to canSeeRfq (creator / invited /
+    // quoted): an activity row must never surface metadata for an
+    // RFQ whose detail would 404 (e.g. a four-eyes approver who
+    // acted on someone else's RFQ).
+    "WHERE (r.buyer_id = ? OR " + INVITED_EXISTS_R + " OR EXISTS " +
     "  (SELECT 1 FROM quotes q WHERE q.rfq_id = a.rfq_id " +
     "   AND q.dealer_id = ?)) " +
     "AND NOT (r.buyer_id != ? AND a.actor_id != ? " +
@@ -5130,7 +5534,7 @@ async function handleActivity(db, auth, url) {
     "'award_approval_requested','award_approval_approved'," +
     "'award_approval_rejected','award_approval_consumed')) " +
     "ORDER BY a.created_at DESC, a.id DESC LIMIT ?")
-    .bind(auth.actor, auth.actor, auth.actor, auth.actor, auth.actor, auth.actor, limit)
+    .bind(auth.actor, auth.actor, auth.actor, auth.actor, auth.actor, limit)
     .all()).results;
   // Quote labels for RFQs the caller created (their quote_submitted
   // actors are anonymised to "Quote N"); one extra hardcoded query.
@@ -5471,6 +5875,13 @@ async function handleReset(db) {
         q.grade, q.lead_days, q.warranty_months, when));
   }
   const sr = SAMPLE.sellRfq;
+  // Sell timeline relative to reset: request opened 26h ago, bids
+  // placed 25h ago, the seeded expired bid expired 2h ago, and the
+  // quote deadline is still ahead — no quote predates its request.
+  const sellCreated = new Date(Date.parse(when) - 26 * 3600e3)
+    .toISOString();
+  const sellQuoteAt = new Date(Date.parse(when) - 25 * 3600e3)
+    .toISOString();
   stmts.push(db.prepare(
     "INSERT INTO rfqs (id, buyer_id, side, gpu, quantity, grade_minimum, " +
     "warranty_min_months, max_lead_days, delivery_city, delivery_state, " +
@@ -5479,7 +5890,8 @@ async function handleReset(db) {
     "VALUES (?,?,?,?,?,?,?,?,?,?,?,'open',1,?,?,'node','a100-80gb-node-8')")
     .bind(sr.id, sr.buyer_id, sr.side, sr.gpu, sr.quantity,
       sr.grade_minimum, sr.warranty_min_months, sr.max_lead_days,
-      sr.delivery_city, sr.delivery_state, sr.delivery_street, when,
+      sr.delivery_city, sr.delivery_state, sr.delivery_street,
+      sellCreated,
       new Date(Date.parse(when) + QUOTE_DEADLINE_HOURS * 3600e3)
         .toISOString()));
   for (const q of SAMPLE.sellQuotes) {
@@ -5489,7 +5901,10 @@ async function handleReset(db) {
       "is_sample, created_at, expires_at) " +
       "VALUES (?,?,?,?,?,?,?,?,'submitted',1,?,?)")
       .bind(q.id, sr.id, q.dealer_id, q.unit_cents, q.shipping_cents,
-        q.grade, q.lead_days, q.warranty_months, when, q.expires_at));
+        q.grade, q.lead_days, q.warranty_months, sellQuoteAt,
+        q.expires_offset_hours === undefined ? null
+          : new Date(Date.parse(when) +
+              q.expires_offset_hours * 3600e3).toISOString()));
   }
   stmts.push(auditStmt(db, r.id, "rfq", r.id, "system", "scenario_reset",
     { sample: true }, when));
@@ -6455,7 +6870,8 @@ async function handleRiskMe(db, env, auth) {
     exposure: { participant_id: auth.actor,
       open_exposure_cents: check.exposure_cents,
       limit_cents: check.limit_cents,
-      headroom_cents: check.headroom_cents } });
+      headroom_cents: check.headroom_cents,
+      ...(await exposureSplit(db, auth.actor)) } });
 }
 
 // Owner dashboard
@@ -6482,7 +6898,20 @@ async function requireOwner(request, db) {
 function ownerLimit(url, fallback = 100) {
   return pageParam(url, "limit", fallback, 1, 500);
 }
+// A trade is Sample if its RFQ is seeded Sample OR either party is a
+// Sample login — QA trades posted by sample accounts on fresh RFQs
+// must not inflate "real" GMV/fees/escrow. KYB-approved companies
+// have is_sample=0 logins, so real trades are never misclassified.
+// `alias` is the trades table alias in the calling query.
+function sampleTradeExpr(alias) {
+  return "(EXISTS (SELECT 1 FROM rfqs _r WHERE _r.id = " + alias +
+    ".rfq_id AND _r.is_sample = 1) OR EXISTS (SELECT 1 FROM users _u " +
+    "WHERE _u.participant_id IN (" + alias + ".buyer_id, " + alias +
+    ".dealer_id) AND _u.is_sample = 1))";
+}
 async function handleOwnerOverview(db, env) {
+  const sampleTrade = sampleTradeExpr("trades");
+  const escrowPh = ESCROW_STATUSES.map(() => "?").join(",");
   const [kpi, rfqStatus, quoteStatus, tradeStatus, partStatus,
     intakeStatus, notifStatus, recent] = await db.batch([
     db.prepare(
@@ -6499,6 +6928,30 @@ async function handleOwnerOverview(db, env) {
       " WHERE status = 'settled') AS settled_gmv_cents, " +
       "(SELECT COALESCE(SUM(platform_fee_cents),0) FROM trades " +
       " WHERE status != 'cancelled') AS fees_cents, " +
+      // Real (non-Sample) vs Sample split: headline money must not
+      // silently be demo/QA volume.
+      "(SELECT COALESCE(SUM(total_cents),0) FROM trades " +
+      " WHERE status != 'cancelled' AND NOT " + sampleTrade +
+      ") AS gmv_real_cents, " +
+      "(SELECT COALESCE(SUM(total_cents),0) FROM trades " +
+      " WHERE status != 'cancelled' AND " + sampleTrade +
+      ") AS gmv_sample_cents, " +
+      "(SELECT COALESCE(SUM(total_cents),0) FROM trades " +
+      " WHERE status = 'settled' AND NOT " + sampleTrade +
+      ") AS settled_gmv_real_cents, " +
+      "(SELECT COALESCE(SUM(total_cents),0) FROM trades " +
+      " WHERE status = 'settled' AND " + sampleTrade +
+      ") AS settled_gmv_sample_cents, " +
+      "(SELECT COALESCE(SUM(platform_fee_cents),0) FROM trades " +
+      " WHERE status != 'cancelled' AND NOT " + sampleTrade +
+      ") AS fees_real_cents, " +
+      "(SELECT COALESCE(SUM(platform_fee_cents),0) FROM trades " +
+      " WHERE status != 'cancelled' AND " + sampleTrade +
+      ") AS fees_sample_cents, " +
+      "(SELECT COUNT(*) FROM trades WHERE NOT " + sampleTrade +
+      ") AS trades_real, " +
+      "(SELECT COUNT(*) FROM trades WHERE " + sampleTrade +
+      ") AS trades_sample, " +
       "(SELECT COUNT(*) FROM participants) AS participants, " +
       "(SELECT COUNT(*) FROM participants WHERE role = 'buyer' " +
       " AND kyb_status = 'verified') AS buyers, " +
@@ -6525,9 +6978,25 @@ async function handleOwnerOverview(db, env) {
       "(SELECT COUNT(*) FROM quotes WHERE collar_status IN ('above','below')) AS collar_flagged, " +
       "(SELECT COUNT(*) FROM quotes WHERE collar_status IS NULL) AS collar_not_checked, " +
       "(SELECT COUNT(*) FROM quotes WHERE collar_status='no_reference') AS collar_no_reference, " +
+      "(SELECT COUNT(*) FROM quotes WHERE collar_status='within') AS collar_within, " +
+      // Checked = a cited reference existed and the quote was judged;
+      // unchecked = no_reference or never stamped. "0 flagged" must
+      // never imply every quote was checked.
+      "(SELECT COUNT(*) FROM quotes WHERE collar_status IN " +
+      "('within','above','below')) AS collar_checked, " +
+      "(SELECT COUNT(*) FROM quotes WHERE collar_status IS NULL OR " +
+      "collar_status='no_reference') AS collar_unchecked, " +
       "(SELECT COUNT(*) FROM trades WHERE status IN ('disputed','inspection_failed')) AS trades_attention, " +
       "(SELECT COUNT(*) FROM notifications WHERE status='failed') AS notifications_failed, " +
-      "(SELECT COUNT(*) FROM award_approvals WHERE status='pending' AND expires_at > ?) AS approvals_pending_live").bind(nowIso(), nowIso()),
+      "(SELECT COUNT(*) FROM award_approvals WHERE status='pending' AND expires_at > ?) AS approvals_pending_live, " +
+      "(SELECT COALESCE(SUM(total_cents),0) FROM trades " +
+      " WHERE status IN (" + escrowPh + ") AND NOT " + sampleTrade +
+      ") AS escrow_real_cents, " +
+      "(SELECT COALESCE(SUM(total_cents),0) FROM trades " +
+      " WHERE status IN (" + escrowPh + ") AND " + sampleTrade +
+      ") AS escrow_sample_cents")
+      .bind(nowIso(), nowIso(), ...ESCROW_STATUSES,
+        ...ESCROW_STATUSES),
     db.prepare("SELECT side, status, COUNT(*) AS n FROM rfqs " +
       "GROUP BY side, status ORDER BY side, status"),
     db.prepare("SELECT status, COUNT(*) AS n FROM quotes " +
@@ -6545,7 +7014,8 @@ async function handleOwnerOverview(db, env) {
       "FROM notifications GROUP BY channel, status " +
       "ORDER BY channel, status"),
     db.prepare("SELECT a.id, a.rfq_id, a.entity_type, a.entity_id, " +
-      "a.actor_id, p.name AS actor_name, a.event, a.detail_json, " +
+      "a.actor_id, p.name AS actor_name, p.role AS actor_role, " +
+      "a.event, a.detail_json, " +
       "a.created_at FROM audit_events a " +
       "LEFT JOIN participants p ON p.id = a.actor_id " +
       "ORDER BY a.created_at DESC, a.id DESC LIMIT 15"),
@@ -6569,7 +7039,11 @@ async function handleOwnerOverview(db, env) {
       id: r.id, rfq_id: r.rfq_id, entity_type: r.entity_type,
       entity_id: r.entity_id, actor_id: r.actor_id,
       actor_name: r.actor_name || (r.actor_id === "system"
-        ? "System" : r.actor_id), event: r.event,
+        ? "System" : r.actor_id),
+      actor_role: r.actor_role ||
+        (r.actor_id === "system" ? "system"
+          : r.actor_id === "owner-1" ? "owner" : null),
+      event: r.event,
       detail: parseJsonSafe(r.detail_json, {}),
       created_at: r.created_at })),
   });
@@ -6603,7 +7077,8 @@ async function handleOwnerQuotes(db, url) {
   if (limit === null)
     return fail(422, "limit must be an integer 1-500", "invalid_limit");
   const rows = (await db.prepare(
-    "SELECT q.*, p.name AS dealer_name, r.gpu AS _gpu, " +
+    "SELECT q.*, p.name AS dealer_name, p.role AS dealer_role, " +
+    "cp.role AS _creator_role, r.status AS _rfq_status, r.gpu AS _gpu, " +
     "r.quantity AS _quantity, r.grade_minimum AS _grade_minimum, " +
     "r.condition_minimum AS _condition_minimum, " +
     "r.max_lead_days AS _max_lead_days, " +
@@ -6611,19 +7086,21 @@ async function handleOwnerQuotes(db, url) {
     "r.side AS _side, r.buyer_id AS _creator_id, r.asset_type AS _asset_type FROM quotes q " +
     "JOIN participants p ON p.id = q.dealer_id " +
     "JOIN rfqs r ON r.id = q.rfq_id " +
+    "JOIN participants cp ON cp.id = r.buyer_id " +
     "ORDER BY q.created_at DESC, q.id DESC LIMIT ?")
     .bind(limit).all()).results;
   const total = (await db.prepare(
     "SELECT COUNT(*) AS n FROM quotes").first()).n;
   return json({ total_count: total, quotes: rows.map((q) => ({
     // Owner sees all identities, pre- and post-award.
-    ...quoteView({ quantity: q._quantity,
+    ...quoteView({ quantity: q._quantity, status: q._rfq_status,
       grade_minimum: q._grade_minimum,
       condition_minimum: q._condition_minimum,
       max_lead_days: q._max_lead_days,
       warranty_min_months: q._warranty_min_months }, q,
       { revealIdentity: true }),
     gpu: q._gpu, side: q._side, creator_id: q._creator_id,
+    creator_role: q._creator_role, rfq_status: q._rfq_status,
     quantity: q._quantity, asset_type: q._asset_type,
   })) });
 }
@@ -6634,11 +7111,15 @@ async function handleOwnerTrades(db, url) {
   const rows = (await db.prepare(
     "SELECT t.*, d.name AS dealer_name, b.name AS buyer_name, " +
     "wq.dealer_id AS winner_id, wp.name AS winner_name, " +
-    "r.gpu, r.side FROM trades t " +
+    "r.gpu, r.side, r.is_sample AS rfq_is_sample, " +
+    "ub.is_sample AS buyer_is_sample, " +
+    "ud.is_sample AS dealer_is_sample FROM trades t " +
     "JOIN participants d ON d.id = t.dealer_id " +
     "JOIN participants b ON b.id = t.buyer_id " +
     "LEFT JOIN quotes wq ON wq.id = t.quote_id " +
     "LEFT JOIN participants wp ON wp.id = wq.dealer_id " +
+    "LEFT JOIN users ub ON ub.participant_id = t.buyer_id " +
+    "LEFT JOIN users ud ON ud.participant_id = t.dealer_id " +
     "JOIN rfqs r ON r.id = t.rfq_id " +
     "ORDER BY t.created_at DESC, t.id DESC LIMIT ?")
     .bind(limit).all()).results;
@@ -6649,16 +7130,29 @@ async function handleOwnerTrades(db, url) {
     side: t.side })) });
 }
 async function handleOwnerParticipants(db) {
+  const sample = sampleTradeExpr("t");
+  const openTrade = "FROM trades t WHERE t.status NOT IN " +
+    "('settled','cancelled') AND ";
   const rows = (await db.prepare(
     "SELECT p.id, p.name, p.role, p.kyb_status, p.joined_at, " +
     "(SELECT exposure_limit_cents FROM participant_exposure_limits " +
     " WHERE participant_id = p.id) AS exposure_limit_cents, " +
-    "COALESCE((SELECT SUM(t.total_cents) FROM trades t " +
-    " WHERE (t.buyer_id = p.id OR t.dealer_id = p.id) " +
-    " AND t.status NOT IN ('settled','cancelled')),0) " +
+    "COALESCE((SELECT SUM(t.total_cents) " + openTrade +
+    "(t.buyer_id = p.id OR t.dealer_id = p.id)),0) " +
     "AS open_exposure_cents, " +
-    "a.region, a.contact_email, a.applied_at, a.decided_at, " +
-    "u.email AS login_email, u.last_login_at, " +
+    "COALESCE((SELECT SUM(t.total_cents) " + openTrade +
+    "t.buyer_id = p.id),0) AS buyer_exposure_cents, " +
+    "COALESCE((SELECT SUM(t.total_cents) " + openTrade +
+    "t.dealer_id = p.id),0) AS seller_exposure_cents, " +
+    "COALESCE((SELECT SUM(t.total_cents) " + openTrade +
+    "(t.buyer_id = p.id OR t.dealer_id = p.id) AND " + sample +
+    "),0) AS open_exposure_sample_cents, " +
+    "COALESCE((SELECT SUM(t.total_cents) " + openTrade +
+    "(t.buyer_id = p.id OR t.dealer_id = p.id) AND NOT " + sample +
+    "),0) AS open_exposure_real_cents, " +
+    "COALESCE(p.region, a.region) AS region, " +
+    "a.contact_email, a.applied_at, a.decided_at, " +
+    "u.email AS login_email, u.last_login_at, u.is_sample AS login_is_sample, " +
     "(SELECT COUNT(*) FROM rfqs r WHERE r.buyer_id = p.id) " +
     " AS rfq_count, " +
     "(SELECT COUNT(*) FROM quotes q WHERE q.dealer_id = p.id) " +
@@ -6670,7 +7164,13 @@ async function handleOwnerParticipants(db) {
     " ON a.participant_id = p.id " +
     "LEFT JOIN users u ON u.participant_id = p.id " +
     "ORDER BY p.role, p.id").all()).results;
-  return json({ participants: rows });
+  return json({ participants: rows.map((r) => ({ ...r,
+    payer_exposure_cents: r.buyer_exposure_cents,
+    dealer_exposure_cents: r.seller_exposure_cents,
+    payee_exposure_cents: r.seller_exposure_cents,
+    exposure_sample_cents: r.open_exposure_sample_cents,
+    exposure_real_cents: r.open_exposure_real_cents,
+    sample: !!r.login_is_sample })) });
 }
 async function handleOwnerMarket(db) {
   const market = await marketData(db);
@@ -6726,7 +7226,8 @@ async function handleOwnerAudit(db, url) {
   }
   const rows = (await db.prepare(
     "SELECT a.id, a.rfq_id, a.entity_type, a.entity_id, a.actor_id, " +
-    "p.name AS actor_name, a.event, a.detail_json, a.created_at " +
+    "p.name AS actor_name, p.role AS actor_role, a.event, " +
+    "a.detail_json, a.created_at " +
     "FROM audit_events a LEFT JOIN participants p ON p.id = a.actor_id " +
     cursorWhere +
     "ORDER BY a.created_at DESC, a.id DESC LIMIT ?")
@@ -6740,7 +7241,11 @@ async function handleOwnerAudit(db, url) {
     id: r.id, rfq_id: r.rfq_id, entity_type: r.entity_type,
     entity_id: r.entity_id, actor_id: r.actor_id,
     actor_name: r.actor_name || (r.actor_id === "system"
-      ? "System" : r.actor_id), event: r.event,
+      ? "System" : r.actor_id),
+    actor_role: r.actor_role ||
+      (r.actor_id === "system" ? "system"
+        : r.actor_id === "owner-1" ? "owner" : null),
+    event: r.event,
     detail: parseJsonSafe(r.detail_json, {}),
     created_at: r.created_at })) });
 }
@@ -6750,6 +7255,7 @@ async function handleOwnerNotifications(db, url) {
     return fail(422, "limit must be an integer 1-500", "invalid_limit");
   const [rowsRes, countRes, totalRes] = await db.batch([
     db.prepare("SELECT n.id, n.recipient_id, p.name AS recipient_name, " +
+      "p.role AS recipient_role, " +
       "n.event_type, n.rfq_id, n.detail_json, n.created_at, " +
       "n.read_at, n.channel, n.status, n.attempts, " +
       "n.next_attempt_at, n.sent_at, n.last_error " +
@@ -6766,6 +7272,8 @@ async function handleOwnerNotifications(db, url) {
       "SUM(status = 'pending' AND channel <> 'in_app') " +
       "AS pending, " +
       "SUM(status = 'sent') AS sent, " +
+      "SUM(channel = 'in_app') AS in_app, " +
+      "SUM(channel = 'in_app' AND read_at IS NULL) AS in_app_unread, " +
       "SUM(read_at IS NULL) AS unread FROM notifications"),
   ]);
   const totals = totalRes.results[0] || {};
@@ -6773,10 +7281,14 @@ async function handleOwnerNotifications(db, url) {
     counts: countRes.results,
     totals: { total: totals.total || 0, failed: totals.failed || 0,
       pending: totals.pending || 0, sent: totals.sent || 0,
+      in_app: totals.in_app || 0,
+      in_app_unread: totals.in_app_unread || 0,
       unread: totals.unread || 0 },
-    notifications: rowsRes.results.map((r) => ({
-      ...r, detail: parseJsonSafe(r.detail_json, {}),
-      detail_json: undefined })),
+    notifications: rowsRes.results.map((r) => {
+      const detail = parseJsonSafe(r.detail_json, {});
+      return { ...r, detail, detail_json: undefined,
+        ...notificationDisplay(r, detail) };
+    }),
   });
 }
 async function handleOwnerIntake(db, url) {
@@ -6794,9 +7306,20 @@ async function handleOwnerIntake(db, url) {
     (status ? "WHERE i.status = ? " : "") +
     "ORDER BY i.created_at DESC, i.id DESC LIMIT ?")
     .bind(...(status ? [status, limit] : [limit])).all()).results;
+  // Duplicate flag: same actor + same redacted-content hash seen
+  // before (identical CSV/phone-note resubmissions). The earliest
+  // submission is the original; later ones point at it.
+  const seenHash = new Map();
+  const dupOf = new Map();
+  for (const r of [...rows].reverse()) {
+    const key = r.actor_id + "|" + r.content_hash;
+    if (seenHash.has(key)) dupOf.set(r.id, seenHash.get(key));
+    else seenHash.set(key, r.id);
+  }
   return json({ intake: rows.map((r) => ({
     ...intakeView(r), actor_id: r.actor_id,
-    actor_name: r.actor_name, actor_role: r.actor_role })) });
+    actor_name: r.actor_name, actor_role: r.actor_role,
+    duplicate_of: dupOf.get(r.id) || null })) });
 }
 async function handleOwnerIntakeDecision(db, auth, id, decision) {
   const row = await db.prepare(
@@ -6814,6 +7337,67 @@ async function handleOwnerIntakeDecision(db, auth, id, decision) {
     auditStmt(db, id, "intake", id, auth.actor,
       decision === "approve" ? "intake_owner_approved" : "intake_owner_rejected",
       { submitter: row.actor_id }, guard.owner_decided_at)]);
+  const fresh = await db.prepare(
+    "SELECT * FROM intake_submissions WHERE id=?").bind(id).first();
+  return json({ intake: intakeView(fresh, { full: true }) });
+}
+// Owner edit-before-approve: correct extracted fields in place so a
+// needs_review intake can be fixed instead of only approved as-is
+// or rejected. Only known scalar extraction fields are editable;
+// unknown_fields and secret-like keys are never writable here. The
+// merged extraction is re-validated; invalid edits are refused and
+// nothing is saved.
+const OWNER_INTAKE_EDITABLE = new Set(["side", "gpu", "quantity",
+  "grade", "grade_minimum", "condition_minimum", "warranty_months",
+  "max_lead_days", "lead_days", "delivery_city", "delivery_state",
+  "delivery_country", "delivery_region", "delivery_street",
+  "unit_cents", "shipping_cents", "rfq_id", "asset_type",
+  "catalog_sku", "currency"]);
+async function handleOwnerIntakeEdit(db, auth, id, body) {
+  const row = await db.prepare(
+    "SELECT * FROM intake_submissions WHERE id=?").bind(id).first();
+  if (!row) return fail(404, "intake not found", "not_found");
+  if (["confirmed", "confirming"].includes(row.status))
+    return fail(409, "intake already confirmed", "already_confirmed");
+  const edits = body && body.fields;
+  if (!edits || typeof edits !== "object" || Array.isArray(edits) ||
+      !Object.keys(edits).length)
+    return fail(422, "fields object with at least one edit required",
+      "invalid_fields");
+  for (const [k, v] of Object.entries(edits)) {
+    if (!OWNER_INTAKE_EDITABLE.has(k) || SECRET_FIELD_RE.test(k))
+      return fail(422, "field is not owner-editable: " + k,
+        "field_not_editable");
+    if (v !== null && typeof v === "object")
+      return fail(422, "field must be a scalar: " + k,
+        "invalid_field_value");
+    if (typeof v === "string" &&
+        (v.length > 500 || /[\u0000-\u001f\u007f]/.test(v)))
+      return fail(422, "field value invalid: " + k,
+        "invalid_field_value");
+  }
+  const extraction = parseJsonSafe(row.extraction_json, {});
+  extraction.fields = { ...(extraction.fields || {}) };
+  for (const [k, v] of Object.entries(edits)) {
+    if (v === null || v === "") delete extraction.fields[k];
+    else extraction.fields[k] = typeof v === "string"
+      ? redactPii(v.trim()).redacted : v;
+  }
+  const v = await validateExtraction(db, extraction);
+  if (v.schemaErrors.length)
+    return fail(422, "edited extraction is invalid: " +
+      v.schemaErrors.join(", "), "extraction_invalid",
+      { schema_errors: v.schemaErrors });
+  extraction.missing_fields = v.missing;
+  extraction.questions = v.questions;
+  const when = nowIso();
+  await db.batch([
+    db.prepare("UPDATE intake_submissions SET extraction_json=? " +
+      "WHERE id=?").bind(JSON.stringify(extraction), id),
+    auditStmt(db, id, "intake", id, auth.actor,
+      "intake_owner_edited",
+      { submitter: row.actor_id,
+        edited_fields: Object.keys(edits).sort() }, when)]);
   const fresh = await db.prepare(
     "SELECT * FROM intake_submissions WHERE id=?").bind(id).first();
   return json({ intake: intakeView(fresh, { full: true }) });
@@ -6962,16 +7546,28 @@ async function handleOwnerReleaseSerial(db, serial, body) {
 async function handleOwnerRisk(db, env) {
   const risk = await riskControls(db);
   const cfg = riskConfig(env);
+  const sample = sampleTradeExpr("t");
+  const openTrade = "FROM trades t WHERE t.status NOT IN " +
+    "('settled','cancelled') AND ";
   const [partRes, apprRes, flagRes] = await db.batch([
     db.prepare(
       "SELECT p.id, p.name, p.role, " +
       "(SELECT exposure_limit_cents FROM participant_exposure_limits " +
       " WHERE participant_id = p.id) AS exposure_limit_cents, " +
-      "COALESCE((SELECT SUM(t.total_cents) FROM trades t " +
-      " WHERE (t.buyer_id = p.id OR t.dealer_id = p.id) " +
-      " AND t.status NOT IN ('settled','cancelled')),0) " +
-      "AS open_exposure_cents FROM participants p " +
-      "ORDER BY p.role, p.id"),
+      "COALESCE((SELECT SUM(t.total_cents) " + openTrade +
+      "(t.buyer_id = p.id OR t.dealer_id = p.id)),0) " +
+      "AS open_exposure_cents, " +
+      "COALESCE((SELECT SUM(t.total_cents) " + openTrade +
+      "t.buyer_id = p.id),0) AS buyer_exposure_cents, " +
+      "COALESCE((SELECT SUM(t.total_cents) " + openTrade +
+      "t.dealer_id = p.id),0) AS seller_exposure_cents, " +
+      "COALESCE((SELECT SUM(t.total_cents) " + openTrade +
+      "(t.buyer_id = p.id OR t.dealer_id = p.id) AND " + sample +
+      "),0) AS open_exposure_sample_cents, " +
+      "COALESCE((SELECT SUM(t.total_cents) " + openTrade +
+      "(t.buyer_id = p.id OR t.dealer_id = p.id) AND NOT " + sample +
+      "),0) AS open_exposure_real_cents " +
+      "FROM participants p ORDER BY p.role, p.id"),
     db.prepare(
       "SELECT * FROM award_approvals WHERE status IN " +
       "('pending','approved') ORDER BY created_at DESC LIMIT 100"),
@@ -6987,7 +7583,15 @@ async function handleOwnerRisk(db, env) {
     halt_reason: risk.halt_reason,
     halt_updated_by: risk.halt_updated_by,
     halt_updated_at: risk.halt_updated_at, config: cfg,
+    exposure_basis: "Open awarded totals: buyer/payer side plus " +
+      "seller/dealer/payee side; Sample = Sample request or Sample " +
+      "login, real = everything else.",
     participants: partRes.results.map((p) => ({ ...p,
+      payer_exposure_cents: p.buyer_exposure_cents,
+      dealer_exposure_cents: p.seller_exposure_cents,
+      payee_exposure_cents: p.seller_exposure_cents,
+      exposure_sample_cents: p.open_exposure_sample_cents,
+      exposure_real_cents: p.open_exposure_real_cents,
       effective_limit_cents: p.exposure_limit_cents ||
         cfg.exposure_limit_cents,
       headroom_cents: (p.exposure_limit_cents ||
@@ -7068,24 +7672,43 @@ async function handleOwnerWorkspace(db, url) {
   const limit = ownerLimit(url, 100);
   if (limit === null)
     return fail(422, "limit must be an integer 1-500", "invalid_limit");
-  const [counts, fleet, deliveries, keys, watches, hooks, templates] =
-    await db.batch([
+  const [counts, fleet, deliveries, keys, watches, hooks, templates,
+    alerts] = await db.batch([
       db.prepare(
         "SELECT (SELECT COUNT(*) FROM watchlists) AS watchlists, " +
         "(SELECT COUNT(*) FROM watchlists WHERE status = 'active') " +
         " AS watchlists_active, " +
+        "(SELECT COUNT(*) FROM watchlists WHERE status = 'paused') " +
+        " AS watchlists_paused, " +
         "(SELECT COUNT(*) FROM rfq_templates) AS rfq_templates, " +
-        "(SELECT COUNT(*) FROM api_keys WHERE status = 'active') " +
-        " AS api_keys_active, " +
+        "(SELECT COUNT(*) FROM rfq_templates) AS templates, " +
+        "(SELECT COUNT(*) FROM api_keys) AS api_keys, " +
+        "(SELECT COUNT(*) FROM api_keys WHERE status = 'active' " +
+        " AND (expires_at IS NULL OR expires_at > " +
+        "strftime('%Y-%m-%dT%H:%M:%fZ','now'))) AS api_keys_active, " +
         "(SELECT COUNT(*) FROM api_keys WHERE status = 'revoked') " +
         " AS api_keys_revoked, " +
+        "(SELECT COUNT(*) FROM api_keys WHERE status = 'active' " +
+        " AND expires_at IS NOT NULL AND expires_at <= " +
+        "strftime('%Y-%m-%dT%H:%M:%fZ','now')) AS api_keys_expired, " +
+        "(SELECT COUNT(*) FROM webhooks) AS webhooks, " +
         "(SELECT COUNT(*) FROM webhooks WHERE status = 'active') " +
         " AS webhooks_active, " +
+        "(SELECT COUNT(*) FROM webhooks WHERE status = 'disabled') " +
+        " AS webhooks_disabled, " +
+        "(SELECT COUNT(*) FROM webhook_deliveries) " +
+        " AS webhook_deliveries, " +
         "(SELECT COUNT(*) FROM webhook_deliveries " +
         " WHERE status = 'pending') AS webhook_deliveries_pending, " +
         "(SELECT COUNT(*) FROM fleet_assets) AS fleet_assets, " +
         "(SELECT COUNT(*) FROM notifications WHERE event_type IN " +
-        " ('watchlist_alert','price_alert')) AS alerts"),
+        " ('watchlist_alert','price_alert')) AS alerts, " +
+        "(SELECT COUNT(*) FROM notifications WHERE event_type IN " +
+        " ('watchlist_alert','price_alert') AND read_at IS NULL) " +
+        " AS alerts_unread, " +
+        "(SELECT COUNT(*) FROM notifications WHERE event_type IN " +
+        " ('watchlist_alert','price_alert') AND read_at IS NOT NULL) " +
+        " AS alerts_read"),
       db.prepare("SELECT f.*, p.name AS participant_name " +
         "FROM fleet_assets f JOIN participants p " +
         "ON p.id = f.participant_id ORDER BY f.gpu, f.serial LIMIT ?")
@@ -7099,13 +7722,16 @@ async function handleOwnerWorkspace(db, url) {
       // Key metadata only: hashes/prefixes beyond the public prefix
       // and secrets never leave the database.
       db.prepare("SELECT k.id, k.participant_id, p.name AS " +
-        "participant_name, k.name, k.key_prefix, k.scopes_json, " +
-        "k.status, k.created_at, k.last_used_at, k.revoked_at " +
+        "participant_name, p.role AS participant_role, k.name, " +
+        "k.key_prefix, k.scopes_json, " +
+        "k.status, k.created_at, k.last_used_at, k.expires_at, " +
+        "k.revoked_at " +
         "FROM api_keys k JOIN participants p " +
         "ON p.id = k.participant_id ORDER BY k.created_at DESC LIMIT ?")
         .bind(limit),
-      db.prepare("SELECT w.*, p.name AS participant_name " +
-        "FROM watchlists w JOIN participants p " +
+      db.prepare("SELECT w.*, p.name AS participant_name, " +
+        "p.role AS participant_role FROM watchlists w " +
+        "JOIN participants p " +
         "ON p.id = w.participant_id ORDER BY w.created_at DESC LIMIT ?")
         .bind(limit),
       db.prepare("SELECT h.id, h.participant_id, p.name AS " +
@@ -7114,10 +7740,18 @@ async function handleOwnerWorkspace(db, url) {
         "JOIN participants p ON p.id = h.participant_id " +
         "ORDER BY h.created_at DESC LIMIT ?").bind(limit),
       db.prepare("SELECT t.id, t.participant_id, p.name AS " +
-        "participant_name, t.name, t.created_at, t.updated_at " +
+        "participant_name, p.role AS participant_role, t.name, " +
+        "t.payload_json, t.created_at, t.updated_at " +
         "FROM rfq_templates t JOIN participants p " +
-        "ON p.id = t.participant_id ORDER BY t.name LIMIT ?")
+        "ON p.id = t.participant_id ORDER BY t.name, t.id LIMIT ?")
         .bind(limit),
+      db.prepare("SELECT n.id, n.recipient_id, p.name AS " +
+        "recipient_name, p.role AS recipient_role, n.event_type, " +
+        "n.rfq_id, n.detail_json, n.created_at, n.read_at, " +
+        "n.channel, n.status, n.attempts FROM notifications n " +
+        "JOIN participants p ON p.id = n.recipient_id " +
+        "WHERE n.event_type IN ('watchlist_alert','price_alert') " +
+        "ORDER BY n.created_at DESC, n.id DESC LIMIT ?").bind(limit),
     ]);
   const assets = [];
   for (const r of fleet.results)
@@ -7129,15 +7763,29 @@ async function handleOwnerWorkspace(db, url) {
     webhook_deliveries: deliveries.results,
     webhook_note: "Signed deliveries are queued in the outbox; " +
       "no external send is connected",
-    api_keys: keys.results.map((k) => ({ ...k,
-      scopes: parseJsonSafe(k.scopes_json, []),
-      scopes_json: undefined })),
+    api_keys: keys.results.map((k) => {
+      const view = apiKeyView(k);
+      return { ...view, participant_name: k.participant_name,
+        participant_role: k.participant_role };
+    }),
     watchlists: watches.results.map((w) => ({
-      ...watchlistView(w), participant_name: w.participant_name })),
+      ...watchlistView(w), participant_name: w.participant_name,
+      participant_role: w.participant_role })),
     webhooks: hooks.results.map((h) => ({ ...h,
       event_types: parseJsonSafe(h.event_types_json, []),
       event_types_json: undefined })),
-    templates: templates.results });
+    templates: templates.results.map((t) => ({
+      ...templateView(t), participant_name: t.participant_name,
+      participant_role: t.participant_role })),
+    alerts: alerts.results.map((r) => {
+      const detail = parseJsonSafe(r.detail_json, {});
+      return { id: r.id, recipient_id: r.recipient_id,
+        recipient_name: r.recipient_name,
+        recipient_role: r.recipient_role, event_type: r.event_type,
+        rfq_id: r.rfq_id, detail, created_at: r.created_at,
+        read_at: r.read_at, channel: r.channel, status: r.status,
+        attempts: r.attempts, ...notificationDisplay(r, detail) };
+    }) });
 }
 async function handleOwnerApi(request, env, url, db, path, method, body) {
   const auth = await requireOwner(request, db);
@@ -7173,6 +7821,9 @@ async function handleOwnerApi(request, env, url, db, path, method, body) {
   const im = path.match(/^\/api\/owner\/intake\/([^/]+)\/(approve|reject)$/);
   if (im && method === "POST")
     return await handleOwnerIntakeDecision(db, auth, safeDecode(im[1]), im[2]);
+  const iem = path.match(/^\/api\/owner\/intake\/([^/]+)\/edit$/);
+  if (iem && method === "POST")
+    return await handleOwnerIntakeEdit(db, auth, safeDecode(iem[1]), body);
   if (path === "/api/owner/workspace" && method === "GET")
     return await handleOwnerWorkspace(db, url);
   if (path === "/api/owner/health" && method === "GET")
@@ -7615,9 +8266,20 @@ async function handleApi(request, env, url) {
       return await handleActivity(db, auth, url);
     if (path === "/api/notifications/read" && method === "POST") {
       if (!auth.actor) return fail(403, "login required", "forbidden");
-      await db.prepare("UPDATE notifications SET read_at=? WHERE recipient_id=? AND read_at IS NULL")
-        .bind(nowIso(), auth.actor).run();
-      return json({ ok: true });
+      // Same visibility predicate as the list/badge query: marking
+      // read touches exactly the rows the badge counts.
+      const visible =
+        "(notifications.rfq_id IS NULL OR EXISTS (SELECT 1 FROM rfqs r " +
+        "WHERE r.id = notifications.rfq_id AND (r.buyer_id = ? OR " +
+        INVITED_EXISTS_R + " OR EXISTS (SELECT 1 FROM quotes q " +
+        "WHERE q.rfq_id = r.id AND q.dealer_id = ?))))";
+      const res = await db.prepare(
+        "UPDATE notifications SET read_at = ? WHERE recipient_id = ? " +
+        "AND read_at IS NULL AND " + visible)
+        .bind(nowIso(), auth.actor, auth.actor, auth.actor,
+          auth.actor).run();
+      return json({ ok: true,
+        marked_read: res.meta ? res.meta.changes : null });
     }
     if (path === "/api/notifications" && method === "GET")
       return await handleNotifications(db, auth, url);
@@ -7770,11 +8432,38 @@ async function handleApi(request, env, url) {
   }
 }
 
+// Branded owner-site 404 for unknown page paths. The requested path
+// is never reflected (no info leakage, no XSS surface); API 404s stay
+// JSON on both sites.
+function ownerNotFound() {
+  const html = "<!doctype html><html lang=\"en\"><head>" +
+    "<meta charset=\"utf-8\"><meta name=\"viewport\" " +
+    "content=\"width=device-width, initial-scale=1\">" +
+    "<title>Page not found — Blind RFQ Owner</title><style>" +
+    "body{font-family:system-ui,sans-serif;margin:0;min-height:100vh;" +
+    "display:grid;place-items:center;background:#fff7ed;color:#1f2937}" +
+    "main{max-width:32rem;padding:2rem;text-align:center}" +
+    "a{color:#c2410c;font-weight:600}</style></head><body><main>" +
+    "<p><strong>Blind RFQ Award Desk — Owner</strong></p>" +
+    "<h1>Page not found</h1>" +
+    "<p>That page does not exist on the owner site.</p>" +
+    "<p><a href=\"/\">Back to the owner dashboard</a></p>" +
+    "</main></body></html>";
+  return new Response(html, { status: 404,
+    headers: { "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store" } });
+}
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/api/")) return handleApi(request, env, url);
-    if (env.ASSETS) return env.ASSETS.fetch(request);
+    if (env.ASSETS) {
+      const res = await env.ASSETS.fetch(request);
+      if (res.status === 404 && siteOf(env) === "owner")
+        return ownerNotFound();
+      return res;
+    }
+    if (siteOf(env) === "owner") return ownerNotFound();
     return fail(404, "not found", "not_found");
   },
 };
