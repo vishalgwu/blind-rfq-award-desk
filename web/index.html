@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.20">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.21">
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
@@ -96,7 +96,7 @@
   button.btn:hover,a.btn:hover{background:var(--accent-hover);text-decoration:none}
   button.btn.secondary,a.btn.secondary{background:var(--surface);border-color:var(--line-2);color:var(--text)}
   button.btn.secondary:hover,a.btn.secondary:hover{background:var(--surface-2)}
-  button.btn.small{padding:6px 12px;font-size:13px}
+  button.btn.small,a.btn.small{padding:6px 12px;font-size:13px}
   button.btn:disabled{opacity:.45;cursor:not-allowed}
   .side-foot button.btn.secondary{background:transparent;border-color:rgba(253,253,252,.25);color:var(--sidebar-text);width:100%}
   .side-foot button.btn.secondary:hover{background:var(--sidebar-2);color:#FDFDFC}
@@ -693,12 +693,43 @@
     button.btn,a.btn{min-height:44px;display:inline-flex;align-items:center;justify-content:center}
     input,select,textarea{font-size:16px}
   }
+
+  /* Header + stat-card fit: every top action one size (anchors and
+     dropdown buttons alike); numbers never escape their boxes. */
+  .topright,.account{min-width:0}
+  .account{justify-content:flex-end}
+  .account .btn,.topright>.btn{box-sizing:border-box;display:inline-flex;
+    align-items:center;justify-content:center;gap:6px;min-height:40px;
+    padding:8px 16px;font-size:13.5px;font-weight:650;line-height:1.2;
+    border-radius:999px;text-align:center;white-space:normal}
+  .login-menu-wrap{display:inline-flex}
+  .login-menu-wrap>.btn{width:100%}
+  .mstrip{white-space:normal}
+  .mstrip .cell{flex:1 1 180px;min-width:min(180px,100%);max-width:100%;
+    box-sizing:border-box;overflow-wrap:anywhere}
+  .mstrip .cell small{display:block;overflow-wrap:anywhere}
+  .mstrip .cell b{display:block;font-size:clamp(17px,2vw,21px);
+    line-height:1.2;overflow-wrap:anywhere}
+  .mstrip .lane{display:block;margin-top:2px;overflow-wrap:anywhere}
+  .mstrip .clock{align-self:center}
+  .metric,.kv{min-width:0;overflow-wrap:anywhere}
+  .metric b{font-size:clamp(22px,3vw,34px);line-height:1.15;
+    overflow-wrap:anywhere}
+  .metric .klabel,.metric small,.kv small,.kv b{display:block;
+    overflow-wrap:anywhere}
+  .metric .badge,.kv .badge{max-width:100%}
+  @media(max-width:860px){
+    .account{justify-content:flex-start}
+    .account .btn{flex:1 1 calc(50% - 8px);min-width:min(170px,100%)}
+    .login-menu-wrap{flex:1 1 calc(50% - 8px);min-width:min(170px,100%)}
+    .mstrip .cell{flex-basis:160px;min-width:min(160px,100%)}
+  }
 </style>
 </head>
 <body>
 <div class="shell">
 <aside class="side">
-  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.20" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
+  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.21" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
     <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>

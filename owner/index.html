@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Award Desk — Owner Dashboard</title>
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.20">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.21">
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
@@ -126,6 +126,15 @@
     .btn{min-height:44px}
     input{font-size:16px}
   }
+
+  /* Stat-card fit: KPI numbers/labels wrap inside their boxes. */
+  .kpi{min-width:0;overflow-wrap:anywhere}
+  .kpi .n{font-size:clamp(20px,2.6vw,26px);line-height:1.15;
+    overflow-wrap:anywhere}
+  .kpi .l{overflow-wrap:anywhere}
+  .kpi .pill{max-width:100%;white-space:normal;text-align:center}
+  a.btn{display:inline-flex;align-items:center;justify-content:center;
+    text-decoration:none;box-sizing:border-box}
 </style>
 </head>
 <body>
@@ -1046,7 +1055,7 @@ function renderNotFound() {
   if (state.user && el) { el.innerHTML = body; return; }
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.20" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.21" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     ${body}</div></div>`;
 }
@@ -1060,7 +1069,7 @@ window.addEventListener("hashchange", () => {
 function renderLogin(error) {
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.20" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.21" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     <h1>Log in as Owner</h1>
     <p class="sub">Company control room — separate from the buyer
@@ -1121,7 +1130,7 @@ function renderLogin(error) {
 function renderShell() {
   $("#app").innerHTML = `<div class="shell">
     <aside class="rail">
-      <div class="brand"><img src="logo.svg?v=1.2.20" alt="Award Desk logo">
+      <div class="brand"><img src="logo.svg?v=1.2.21" alt="Award Desk logo">
         <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
       <nav class="nav">${SECTIONS.map(([id, label]) =>
         `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">

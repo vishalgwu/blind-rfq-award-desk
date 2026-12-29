@@ -137,3 +137,51 @@ test("market strip settled always resolves (global chrome + timeout)", () => {
   assert.ok(html.includes("unknownFieldsHtml"));
   assert.ok(html.includes('k!=="unknown_fields"'));
 });
+
+test("header actions uniform size: anchors and dropdown buttons", () => {
+  // Root cause of unequal sizes: .small only styled <button>, so
+  // anchor actions (View Market prices / Request access / Company
+  // Owner) rendered at base .btn size beside smaller dropdowns.
+  assert.ok(html.includes("button.btn.small,a.btn.small{"));
+  const layer = html.slice(html.indexOf("Header + stat-card fit"));
+  assert.ok(layer.includes(".account .btn,.topright>.btn{"));
+  for (const rule of ["display:inline-flex", "min-height:40px",
+    "padding:8px 16px", "font-size:13.5px", "border-radius:999px",
+    "box-sizing:border-box", "align-items:center",
+    "justify-content:center"])
+    assert.ok(layer.includes(rule), rule);
+  // Mobile: header actions wrap two-up, never overlap or clip.
+  assert.ok(layer.includes(
+    ".account .btn{flex:1 1 calc(50% - 8px)"));
+  assert.ok(layer.includes(
+    ".login-menu-wrap{flex:1 1 calc(50% - 8px)"));
+  for (const label of ["View Market prices", "Request access",
+    "Log in as Buyer", "Log in as Dealer",
+    "Log in as Company Owner", "Log out"])
+    assert.ok(html.includes(label), label);
+});
+
+test("stat boxes contain their numbers (strip, metrics, kv)", () => {
+  const layer = html.slice(html.indexOf("Header + stat-card fit"));
+  // Market strip: no nowrap inheritance, cell wraps its content,
+  // price and lane each on their own wrapping line.
+  assert.ok(layer.includes(".mstrip{white-space:normal}"));
+  assert.ok(layer.includes("min-width:min(180px,100%)"));
+  assert.ok(layer.includes(".mstrip .cell b{display:block;"));
+  assert.ok(layer.includes("font-size:clamp(17px,2vw,21px)"));
+  assert.ok(layer.includes(".mstrip .lane{display:block;"));
+  // Dashboard metric + kv cards scale and wrap inside the card.
+  assert.ok(layer.includes(".metric,.kv{min-width:0;"));
+  assert.ok(layer.includes(
+    ".metric b{font-size:clamp(22px,3vw,34px)"));
+  assert.ok(layer.includes("overflow-wrap:anywhere"));
+});
+
+test("owner KPI boxes contain their numbers", () => {
+  const layer = ownerHtml.slice(
+    ownerHtml.indexOf("Stat-card fit"));
+  assert.ok(layer.includes(".kpi{min-width:0;overflow-wrap:anywhere}"));
+  assert.ok(layer.includes(
+    ".kpi .n{font-size:clamp(20px,2.6vw,26px)"));
+  assert.ok(layer.includes(".kpi .l{overflow-wrap:anywhere}"));
+});
