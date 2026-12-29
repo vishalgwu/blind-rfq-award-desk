@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.8">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.9">
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
@@ -696,7 +696,7 @@
 <body>
 <div class="shell">
 <aside class="side">
-  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.8" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
+  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.9" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
     <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>
@@ -1475,6 +1475,8 @@ function myResultText(r){
     return "You won" + (r.rank ? " — rank " + r.rank +
       " among firm compliant bids by " + basis +
       " (" + r.label + ")" : "");
+  if ((r.rank === null || r.rank === undefined) && r.ranked)
+    return "Not awarded — rank withheld";
   if (r.rank === null || r.rank === undefined)
     return "Unranked" + (r.exclusion
       ? " — " + String(r.exclusion).replace(/_/g, "-") : "") +
@@ -1487,7 +1489,7 @@ function myResultChip(r){
   var text = r.outcome === "won" ? "You won"
     : r.compliant && r.rank ? "Rank " + r.rank +
         (r.rank === 2 ? " · cover" : "")
-    : "Unranked";
+    : r.ranked ? "Rank withheld" : "Unranked";
   return '<div>' + badge(cls, text) + '</div>';
 }
 function myResultCard(r){
@@ -1499,26 +1501,33 @@ function myResultCard(r){
     ' <span class="badge ' + cls + '">' +
     esc(r.outcome === "won" ? "Won" : "Not awarded") + '</span></h3>' +
     '<p class="lead" style="margin:0">' + esc(myResultText(r)) + '</p>' +
-    '<p class="muted">Rank only, by ' +
-    (r.basis === "highest_landed_bid" ? "highest landed bid" : "lowest landed cost") +
-    ': rival prices, identities and the winning bid stay hidden.</p></div>';
+    '<p class="muted">' + (r.outcome === "won"
+      ? "Counterparty, contact and delivery are revealed to you as winner; rival prices and identities stay hidden."
+      : "Rank only, by " + (r.basis === "highest_landed_bid" ? "highest landed bid" : "lowest landed cost") +
+        ": rival prices, identities and the winning bid stay hidden.") + '</p></div>';
 }
 function markOf(market){
   var m = market && (market.settledMark || market.settled_mark);
   var sm = market && market.sampleSettledMark;
-  if (!m && !sm) return {mark_cents:null, n:0, confidence:"no data", lanes:[], sampleLanes:[]};
   m = m || {mark_cents:null, n:0, confidence:"no data", lanes:[]};
   var lanes = m.lanes || [], sampleLanes = (sm && sm.lanes) || [];
-  // Headline is one lane only, never a cross-lane number.
-  var pub = lanes.filter(function(l){ return l.mark_cents; })[0] ||
-    sampleLanes.filter(function(l){ return l.mark_cents; })[0] || null;
+  var all = lanes.concat(sampleLanes);
+  var published = all.filter(function(l){ return l.mark_cents; });
+  var suppressed = all.filter(function(l){ return !l.mark_cents && l.n > 0; })
+    .sort(function(a,b){ return b.n - a.n; })[0] || null;
+  var pub = published.length === 1 ? published[0] : null;
+  var chosen = pub || suppressed;
   return {
     mark_cents: pub ? pub.mark_cents : null,
-    lane: pub ? pub.lane + (pub.sample ? " · Sample" : "") : null,
-    n: pub ? pub.n : 0,
-    confidence: pub ? pub.confidence : pick(m, ["confidence"], "no data"),
+    lane: chosen ? chosen.lane + (chosen.sample ? " \u00b7 Sample" : "") : null,
+    sample: !!(chosen && chosen.sample),
+    n: chosen ? chosen.n : 0,
+    confidence: published.length > 1 ? "multiple lanes — see Prices"
+      : chosen ? (chosen.confidence || (chosen.n < 3 ? "suppressed below n=3" : ""))
+      : "no data",
     lanes: lanes, sampleLanes: sampleLanes,
-    suppressed: !!(m.suppressed || (sm && sm.suppressed))
+    publishedLaneCount: published.length,
+    suppressed: !pub && !!suppressed
   };
 }
 
@@ -1935,17 +1944,16 @@ function tradeBlotterCard(details){
     var t = d.trade, r = d.rfq || {};
     return '<tr><td><a href="#/rfqs/' + encodeURIComponent(t.rfq_id) + '"><b>' + esc(t.id) + '</b></a>' +
       '<div class="muted">' + esc(String(t.created_at || "").slice(0,16).replace("T"," ")) + ' UTC</div></td>' +
-      '<td><b>' + esc(rfqGpu(r)) + '</b> × ' + esc(pick(t,["quantity","qty"],"—")) + '</td>' +
+       '<td><b>' + esc(rfqGpu(r)) + '</b> ' + esc(r.asset_type || "node") + ' × ' + esc(pick(t,["quantity","qty"],"—")) + (r.sample ? ' <span class="badge b-sample">Sample</span>' : '') + '</td>' +
        '<td>' + esc(t.counterparty_name || tradeWinner(t)) + '</td>' +
       '<td class="num"><b>' + fmt(tradeUnitCents(t)) + '</b></td>' +
       '<td class="num"><b>' + fmt(tradeTotalCents(t)) + '</b></td>' +
       '<td>' + laneBadge(t.status === "settled" ? "settled" : "firm") + ' ' + statusBadge(t.status) + '</td></tr>';
   }).join("");
-  return '<div class="card"><h3 style="margin-top:0">Trade blotter' +
-    (trades.some(function(d){ return d.rfq && d.rfq.sample; })
-      ? ' <span class="badge b-sample">Sample</span>' : "") + '</h3>' +
+  return '<div class="card"><h3 style="margin-top:0">Trade blotter (' + trades.length + ')</h3>' +
+    '<p class="muted">Your binding trades only, all stages incl. cancelled.</p>' +
     '<div style="overflow-x:auto"><table class="blotter"><thead><tr><th>Trade / time</th><th>Asset</th>' +
-    '<th>Counterparty</th><th class="num">Landed / node</th><th class="num">Total</th><th>State</th></tr></thead>' +
+    '<th>Counterparty</th><th class="num">Landed / unit</th><th class="num">Total</th><th>State</th></tr></thead>' +
     '<tbody>' + rows + '</tbody></table></div>' +
     '<p class="muted">Your binding trades only, counterparty named post-award. ' +
     'The public settled mark is an anonymised per-lane aggregate and stays suppressed below n=3, ' +
@@ -1997,25 +2005,25 @@ function settlementQueueCard(details){
 /* ---------- RFQ list ---------- */
 function rfqListView(){
   setView(loadingHtml());
-  return api("/api/rfqs").then(function(data){
+  return api("/api/rfqs?limit=100").then(function(data){
     var rfqs = unwrapRfqs(Array.isArray(data) ? data : data.rfqs);
+    var totalVisible = (data && data.total) || rfqs.length;
     setView(
       '<div class="spread"><h1 style="margin-bottom:0">Requests</h1>' +
       (session.user ? '<a class="btn" href="#/rfqs/new">New request</a>' : '<span class="muted">Log in to create a request.</span>') +
       '</div>' +
       '<p class="lead">Every RFQ below is stored in the backend database. ' +
-      (session.role === "dealer"
-        ? "As a dealer you see delivery state only, and only your own quote inside each RFQ."
-        : session.role === "market"
-          ? "As Market you see public terms only — no private quotes or addresses."
-          : "As buyer you see all blind quotes ranked by landed cost inside each RFQ.") + '</p>' +
+      "On requests you created you see the anonymised quote ladder; on requests you were invited to, only your own quote. " +
+      (session.role === "market"
+        ? "Individual RFQs are private to participants; public prices are in Prices."
+        : "Delivery city/street stay hidden until award, then go to trade parties only.") + '</p>' +
       '<div class="card">' +
       '<div class="toolbar">' +
         '<div class="grow"><label for="rfqSearch">Search</label>' +
         '<input id="rfqSearch" type="search" placeholder="Search by RFQ id, GPU, delivery…"></div>' +
         '<div><label for="rfqStatusF">Status</label><select id="rfqStatusF">' +
         '<option value="">All statuses</option><option value="open">Open</option>' +
-        '<option value="awarded">Awarded</option><option value="settled">Settled</option>' +
+        '<option value="awarded">Awarded</option><option value="expired">Deadline passed</option>' +
         '<option value="cancelled">Cancelled</option></select></div>' +
         '<div><label for="rfqSideF">Side</label><select id="rfqSideF">' +
         '<option value="">Buy + Sell</option><option value="buy">Buy</option>' +
@@ -2033,7 +2041,7 @@ function rfqListView(){
         if (q && JSON.stringify(r).toLowerCase().indexOf(q) === -1) return false;
         return true;
       });
-      document.getElementById("rfqListBody").innerHTML = '<p class="muted">Showing '+rows.length+' of '+rfqs.length+' visible request(s).</p>' + (rows.length ? rfqTable(rows)
+      document.getElementById("rfqListBody").innerHTML = '<p class="muted">Showing '+rows.length+' of '+totalVisible+' visible request(s)'+(totalVisible>rfqs.length?' — filters apply to the newest loaded page of '+rfqs.length:'')+'.</p>' + (rows.length ? rfqTable(rows)
         : emptyHtml(rfqs.length ? "No RFQs match the current search and filters."
           : session.role === "market"
             ? "Individual RFQs are private to participants. Public prices are in the Market view."
@@ -2061,7 +2069,8 @@ function createRfqView(){
     '<p class="lead">Structured terms are what make quotes comparable. ' +
     'Only participants you invite below will see this request at all. Invited bidders ' +
     'see the delivery state only; city and street stay private until award. ' +
-    'Buy requests invite dealers only; Sell requests (highest bid wins) can invite buyers and dealers.</p>' +
+    'Buy requests invite dealers only; Sell requests (highest bid wins) can invite buyers and dealers. ' +
+    'Quotes close 48 hours after posting; after that quoting is closed but you may still award a submitted firm quote.</p>' +
     '<form id="rfqForm" class="card" novalidate>' +
     '<div class="formgrid">' +
       field("Side", '<select id="f-side"><option value="buy"' + (session.role==="dealer"?"":" selected") + '>Buy — I want to purchase (lowest landed cost wins)</option>' +
@@ -2352,15 +2361,17 @@ function buyerQuotesCard(rfq, quotes){
     'Quotes are anonymised (Quote 1, Quote 2, …) until award; only the winner is named, to the trade parties. ' +
     'Accepting opens a binding confirmation and can happen exactly once — the server rejects a second award.</p>' +
     '<div style="overflow-x:auto"><table class="blotter"><thead><tr><th class="num">#</th><th>Quote</th><th class="num">Unit price</th><th class="num">Shipping</th>' +
-    '<th class="num">Landed / node</th><th class="num">Landed total</th><th>Terms</th><th>Compliance</th><th></th></tr></thead>' +
+    '<th class="num">Landed / unit</th><th class="num">Landed total</th><th>Terms</th><th>Compliance</th><th></th></tr></thead>' +
     '<tbody>' + rows + '</tbody></table></div></div>';
 }
 function dealerQuoteCard(rfq, quotes){
   var mine = quotes.filter(function(q){
     return q.is_own || (q.dealer_id || q.dealerId) === session.actor;
   })[0] || null;
-  var blindNote = '<p class="muted">Blind market: you cannot see any other bidder\u2019s price, ' +
-    'identity, or your rank before award. After award you see only your own rank — never a rival\u2019s price or who won. ' +
+  var blindNote = rfq.creator_name
+    ? '<p class="muted">You are a trade party: counterparty, contact and delivery are revealed above. Rival prices and identities stay hidden.</p>'
+    : '<p class="muted">Blind market: you cannot see any other bidder\u2019s price, ' +
+    'identity, or your rank before award. Quote N is submission order, not rank. After award you see only your own rank — never a rival\u2019s price or who won. ' +
     (rfq.side === "sell"
       ? "This is a Sell request: the highest compliant firm bid wins. The seller\u2019s identity stays hidden until award. "
       : "") +
@@ -2401,9 +2412,11 @@ function dealerQuoteCard(rfq, quotes){
       ') is <b>withdrawn</b> and cannot be awarded. Resubmitting below ' +
       'creates version v' + esc((mine.version || 1) + 1) + '.</p>'
     : "";
-  if (rfq.status !== "open"){
+  if (rfq.status !== "open" || rfq.quote_deadline_passed){
     return '<div class="card"><h3 style="margin-top:0">Your quote</h3>' +
-      emptyHtml("This RFQ is " + rfq.status + " — quoting is closed, and you did not quote on it.") +
+      emptyHtml(rfq.status !== "open"
+        ? "This RFQ is " + rfq.status + " — quoting is closed, and you did not quote on it."
+        : "Quote deadline passed — quoting is closed. The creator may still award a submitted firm quote.") +
       blindNote + '</div>';
   }
   return '<div class="card"><h3 style="margin-top:0">' +
@@ -2894,7 +2907,7 @@ function openAwardModal(rfqId, rfq, quote){
   box.innerHTML =
     '<h3 id="modalTitle">Confirm binding award</h3>' +
     '<p class="muted">Accepting this quote creates a <b>binding trade</b> immediately. ' +
-    'Every other quote on this RFQ is rejected, and a second award is blocked by the server.</p>' +
+    'Other live firm quotes are rejected; indicative/withdrawn quotes remain unranked, and a second award is blocked by the server.</p>' +
     '<div class="grid">' +
     kv("Winner", quoteWho(quote) +
       (quote.dealer_name ? "" : " (identity revealed after award)")) +
@@ -2946,7 +2959,7 @@ function openAwardModal(rfqId, rfq, quote){
       var trade = data && (data.trade || data);
       var total = trade ? tradeTotalCents(trade) : modalState.quote.landed_total_cents;
       closeAwardModal();
-      toast("Binding trade created: " + fmt(total) + " total. All other quotes rejected.");
+      toast("Binding trade created: " + fmt(total) + " total. Other live firm quotes rejected.");
       return rfqDetailView(rfqId).then(scrollToTrade);
     }).catch(function(err){
       confirm.disabled = false;
@@ -3190,7 +3203,7 @@ function researchView(){
     var data = res[0] || {}, hist = (res[1] && res[1].series) || [];
     var obs = data.observations || [];
     var mark = markOf(data);
-    var suppressed = !!(data.settledMark && data.settledMark.suppressed);
+    var suppressed = !!((data.settledMark && data.settledMark.suppressed) || (data.sampleSettledMark && data.sampleSettledMark.suppressed));
     var nodeObs = obs.filter(function(o){ return o.unit === "usd_per_node" && o.value_cents; });
     var factCards = RESEARCH_FACTS.map(function(f){
       return '<div class="metric"><span class="klabel">' + esc(f.label) + '</span><b>' + esc(f.k) + '</b>' +
@@ -4954,4 +4967,4 @@ if (typeof module !== "undefined" && module.exports){
 </body>
 </html>
 
-<!-- v1.2.8 -->
+<!-- v1.2.9 -->

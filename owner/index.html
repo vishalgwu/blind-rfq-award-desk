@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Award Desk — Owner Dashboard</title>
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.8">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.9">
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
@@ -341,7 +341,7 @@ const ENDPOINTS = {
 function renderLogin(error) {
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.8" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.9" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     <h1>Log in as Owner</h1>
     <p class="sub">Company control room — separate from the buyer
@@ -399,7 +399,7 @@ function renderLogin(error) {
 function renderShell() {
   $("#app").innerHTML = `<div class="shell">
     <aside class="rail">
-      <div class="brand"><img src="logo.svg?v=1.2.8" alt="Award Desk logo">
+      <div class="brand"><img src="logo.svg?v=1.2.9" alt="Award Desk logo">
         <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
       <nav class="nav">${SECTIONS.map(([id, label]) =>
         `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">
@@ -655,16 +655,16 @@ const VIEWS = {
       ["Trading", risk.trading_halted ? "HALTED" : "Open",
         risk.trading_halted ? (risk.halt_reason || "kill switch on")
           : "kill switch off", risk.trading_halted ? 1 : 0],
-      ["Open requests (company-wide)", num(k.rfqs_open), "of " + num(k.rfqs) + " total, incl. Sample", 0],
-      ["Blind quotes (company-wide)", num(k.quotes), "incl. Sample · identities in Quotes", 0],
-      ["Trades", num(k.trades), "awarded, binding", 0],
-      ["Companies", num(k.participants),
-        num(k.buyers) + " buyers · " + num(k.dealers) + " dealers", 0],
+      ["Open requests (company-wide incl. Sample)", num(k.rfqs_open), "of " + num(k.rfqs) + " total, incl. deadline-passed", 0],
+      ["Blind quotes (company-wide incl. Sample)", num(k.quotes), "all statuses/types, incl. Sample", 0],
+      ["Trades", num(k.trades), "all stages incl. cancelled", 0],
+      ["Companies (all KYB states)", num(k.participants),
+        num(k.buyers) + " verified buyers · " + num(k.dealers) + " verified dealers", 0],
       ["KYB waiting", num(k.kyb_pending), "applications to decide",
         k.kyb_pending ? 1 : 0],
     ];
     const moneyCards = [
-      ["GMV (awarded, company-wide)", money(k.gmv_cents), "incl. Sample/test trades · excludes cancelled", 0],
+      ["GMV (awarded, company-wide incl. Sample)", money(k.gmv_cents), "incl. Sample/test trades · excludes cancelled", 0],
       ["Settled GMV", money(k.settled_gmv_cents), "inspected & settled", 0],
       ["Platform fees", money(k.fees_cents),
         (d.platform_fee_bps / 100) + "% of landed total", 0],
@@ -688,7 +688,7 @@ const VIEWS = {
       ["Audit events", num(k.audit_events), "append-only record", 0],
     ];
     return head("Overview", "The whole company at a glance. " +
-      "Counts here are company-wide (all buyers/dealers, incl. labelled Sample); a buyer/dealer home shows only what that account can see.") +
+      "Counts here are company-wide incl. Sample (all buyers/dealers, incl. labelled Sample); a buyer/dealer home shows only what that account can see.") +
       (attention.length
         ? `<div class="attention">${attention.map(([t, kind]) =>
             pill(t, kind)).join("")}</div>`

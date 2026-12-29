@@ -1372,6 +1372,9 @@ function auditRowVisible(row, auth, trade, creatorId) {
     return creatorId === auth.actor || row.actor_id === auth.actor;
   }
   if (creatorId === auth.actor || row.actor_id === auth.actor) return true;
+  // Trade party (winner) sees award/settlement, never rival quote
+  // lifecycle count/timing: rank-only feedback stays rank-only.
+  if (QUOTE_LIFECYCLE_EVENTS.has(row.event)) return false;
   if (trade && (auth.actor === trade.buyer_id || auth.actor === trade.dealer_id)) return true;
   // Allowlist for non-creators: existence of award/approval/reset and
   // rival lifecycle events is itself blind information.
@@ -3532,7 +3535,7 @@ async function handleSubmitQuote(db, auth, rfqId, body, idemKey, bodyText, env) 
     return fail(409, "RFQ is " + rfq.status + "; quotes are closed", "rfq_closed");
   if (rfq.quote_deadline_at && rfq.quote_deadline_at <= nowIso())
     return fail(409, "quote deadline " + rfq.quote_deadline_at +
-      " has passed; firm quotes are closed", "quote_deadline_passed",
+      " has passed; quoting is closed", "quote_deadline_passed",
       { quote_deadline_at: rfq.quote_deadline_at });
   if ((rfq.side || "buy") === "buy" && auth.role !== "dealer")
     return fail(403, "only a dealer can quote on a buy RFQ", "forbidden");
@@ -3760,7 +3763,7 @@ async function handleConvertQuote(db, auth, rfqId, quoteId, idemKey,
   // Converting creates a firm quote, so the firm-quote deadline applies.
   if (rfq.quote_deadline_at && rfq.quote_deadline_at <= nowIso())
     return fail(409, "quote deadline " + rfq.quote_deadline_at +
-      " has passed; firm quotes are closed", "quote_deadline_passed",
+      " has passed; quoting is closed", "quote_deadline_passed",
       { quote_deadline_at: rfq.quote_deadline_at });
   const landedUnit = Math.round((quote.unit_cents * rfq.quantity +
     quote.shipping_cents) / rfq.quantity);
@@ -5237,7 +5240,10 @@ async function handleTradeConfirmation(db, auth, tradeId) {
   labelRes.results.forEach((q, i) => {
     confLabels[q.id] = "Quote " + (i + 1);
   });
-  const auditRows = auditRes.results.map((r) => {
+  const auditRows = auditRes.results
+    .filter((r) => auditRowVisible(r, auth, trade,
+      rfq ? rfq.buyer_id : null))
+    .map((r) => {
     const v = auditView({ ...r, detail_json: "{}" }, auth, trade,
       { creatorId: rfq ? rfq.buyer_id : null,
         winnerId: quote ? quote.dealer_id : null,

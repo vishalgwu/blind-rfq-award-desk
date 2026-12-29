@@ -2927,7 +2927,7 @@ test("CTO polish: rank/placeholder/naming/copy/count-scope regressions", () => {
   assert.ok(html.includes("[hidden]{display:none!important}"),
     "hidden Log out must not be overridden by .btn display");
   assert.ok(owner.includes("[hidden]{display:none!important}"));
-  assert.ok(owner.includes("Open requests (company-wide)"));
+  assert.ok(owner.includes("Open requests (company-wide incl. Sample)"));
   assert.equal((html.match(/View Market prices/g) || []).length, 1,
     "no duplicate View Market prices");
 });
@@ -2973,7 +2973,7 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
   assert.ok(!/fmtCents\(q\.|fmtCents\(total|fmtCents\(quote/.test(html),
     "no raw cents in buyer/dealer UI");
   assert.ok(html.includes("r.sample ? '<span class=\"badge b-sample\">Sample scenario</span>'"));
-  assert.ok(html.includes("logo.svg?v=1.2.8"));
+  assert.ok(html.includes("logo.svg?v=1.2.9"));
   assert.ok(owner.includes("detailText(r.detail)"));
   assert.ok(owner.includes("r.actor_name || r.actor_id"));
   assert.ok(owner.includes("invited_participants"));
@@ -3107,7 +3107,7 @@ test("v1.2.4 residuals: blindness allowlist, intake, sell, invite, collar, reset
   // Sample passwords stay plain/prefilled by instruction.
   assert.ok(html.includes("Buyer1-Sample-2026!"));
   assert.ok(owner.includes("Owner-Sample-2026!"));
-  assert.ok(html.includes("logo.svg?v=1.2.8"));
+  assert.ok(html.includes("logo.svg?v=1.2.9"));
 });
 
 test("post-award disclosure, People emails, owner totals", async () => {
