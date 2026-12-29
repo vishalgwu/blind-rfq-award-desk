@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.6">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.7">
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
@@ -696,7 +696,7 @@
 <body>
 <div class="shell">
 <aside class="side">
-  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.6" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
+  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.7" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
     <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>
@@ -1402,6 +1402,14 @@ function quoteWho(q, qi){ var label = quoteLabel(q, qi);
 function tradeUnitCents(t){ return pick(t, ["landed_unit_cents","unit_cents","unitCents"], null); }
 function tradeTotalCents(t){ return pick(t, ["landed_total_cents","total_cents","totalCents"], null); }
 function auditWhen(a){ return pick(a, ["at","created_at","createdAt","timestamp"], ""); }
+function auditTime(a){ var t = Date.parse(auditWhen(a)); return isNaN(t) ? 0 : t; }
+function sortAuditNewest(list, oldestFirst){
+  return list.map(function(x, i){ return {x:x, i:i}; })
+    .sort(function(p, q){
+      var d = auditTime(p.x.a || p.x) - auditTime(q.x.a || q.x);
+      return (oldestFirst ? d : -d) || p.i - q.i;
+    }).map(function(p){ return p.x; });
+}
 function auditActor(a){
   /* Allowlist only: render the server label as-is. Never resolve a
      raw participant id to a company name client-side — that would
@@ -1662,7 +1670,7 @@ function dashboardView(){
     var details = Array.isArray(boot.rfqs) ? boot.rfqs : [];
     var tapeEvents = [];
     details.forEach(function(d){ (d.audit || []).forEach(function(a){ tapeEvents.push({rfqId:(d.rfq||{}).id, a:a}); }); });
-    tapeEvents.sort(function(x,y){ return String(auditWhen(y.a)).localeCompare(String(auditWhen(x.a))); });
+    tapeEvents = sortAuditNewest(tapeEvents);
     var rfqs = unwrapRfqs(boot.rfqs);
     var ownRfqs = rfqs.filter(function(r){
       return !!r.is_creator; });
@@ -3269,9 +3277,7 @@ function auditView(){
       groups.forEach(function(g){
         g.audit.forEach(function(a){ all.push({rfqId:g.rfq.id, a:a}); });
       });
-      all.sort(function(x, y){
-        return String(auditWhen(x.a)).localeCompare(String(auditWhen(y.a)));
-      });
+      all = sortAuditNewest(all, true);
       var items = all.map(function(x){
         var when = String(auditWhen(x.a)).slice(0, 19).replace("T", " ");
         return '<li><span class="muted">' + esc(when) + (when ? " UTC" : "") + '</span> · ' +
@@ -3326,6 +3332,7 @@ function activityView(){
   return api("/api/activity").then(function(d){
     var events = Array.isArray(d) ? d : (d && (d.activity || d.events)) || null;
     if (!events) throw apiError("no activity endpoint", "not_found", false);
+    events = sortAuditNewest(events);
     var items = events.map(function(a){
       var when = String(auditWhen(a)).slice(0, 19).replace("T", " ");
       return '<li><span class="muted">' + esc(when) + (when ? " UTC" : "") + '</span> · <b>' +
@@ -4852,4 +4859,4 @@ if (typeof module !== "undefined" && module.exports){
 </body>
 </html>
 
-<!-- v1.2.6 -->
+<!-- v1.2.7 -->

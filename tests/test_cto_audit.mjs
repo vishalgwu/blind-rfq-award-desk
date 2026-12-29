@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import worker from "../src/worker.js";
+import { redactPii } from "../src/intake.js";
 
 const SCHEMA = readFileSync(new URL("../db/schema.sql", import.meta.url),
   "utf8");
@@ -236,4 +237,59 @@ test("notification epoch repaired; owner tables object", async () => {
   assert.equal(h.body.tables.owner_sessions, 1);
   assert.equal(h.body.tables.owner_users, 1);
   assert.equal(h.body.counts.notifications_pending, 0);
+});
+
+test("activity newest-first by event time, not backfill id", async () => {
+  const env = makeEnv();
+  await call(env, "GET", "/api/health", buyer); // ensure/backfill
+  const db = env.DB._sqlite;
+  const ins = db.prepare(
+    "INSERT INTO audit_events (rfq_id, entity_type, entity_id, " +
+    "actor_id, event, detail_json, created_at) VALUES " +
+    "('rfq-sample-1','rfq','rfq-sample-1','buyer-1',?,'{}',?)");
+  // Newer event first, then a backfilled older event with a
+  // higher id — id order would interleave the dates.
+  ins.run("rfq_deadline_extended", "2026-12-28T12:00:00.000Z");
+  ins.run("rfq_deadline_extended", "2026-12-20T12:00:00.000Z");
+  const act = await call(env, "GET", "/api/activity?limit=200", buyer);
+  assert.equal(act.status, 200, act.text);
+  const times = act.body.activity.map((a) => a.created_at);
+  assert.deepEqual(times, [...times].sort().reverse(),
+    "activity dates must be newest-first: " + times.join(","));
+  // RFQ detail audit is chronological oldest-first.
+  const detail = await call(env, "GET", RFQ, buyer);
+  const dtimes = (detail.body.audit || []).map((a) => a.created_at);
+  assert.deepEqual(dtimes, [...dtimes].sort());
+  // Owner recent + audit pages: monotonic, cursor continues cleanly.
+  const login = await call(env, "POST", "/api/auth/login",
+    { body: { email: "owner@awarddesk.example",
+      password: "Owner-Sample-2026!" } });
+  const auth = { headers: { authorization:
+    "Bearer " + login.body.session_token } };
+  const overview = await call(env, "GET", "/api/owner/overview", auth);
+  const rtimes = overview.body.recent_activity.map((a) => a.created_at);
+  assert.deepEqual(rtimes, [...rtimes].sort().reverse());
+  const page1 = await call(env, "GET",
+    "/api/owner/audit?limit=10", auth);
+  const page2 = await call(env, "GET",
+    "/api/owner/audit?limit=10&before=" +
+    encodeURIComponent(page1.body.next_before), auth);
+  assert.equal(page2.status, 200, page2.text);
+  const all = [...page1.body.audit, ...page2.body.audit];
+  const atimes = all.map((a) => a.created_at);
+  assert.deepEqual(atimes, [...atimes].sort().reverse());
+  assert.equal(new Set(all.map((a) => a.id)).size, all.length,
+    "cursor pages must not overlap");
+  const web = readFileSync(new URL("../web/index.html",
+    import.meta.url), "utf8");
+  assert.match(web, /sortAuditNewest\(events\)/);
+  assert.ok(web.includes("Buyer1-Sample-2026!"),
+    "sample passwords stay plain/prefilled");
+});
+
+test("iban redaction: checksum + platform ids survive", () => {
+  const real = redactPii("pay DE89 3704 0044 0532 0130 00 please");
+  assert.ok(real.redacted.includes("[REDACTED:iban]"));
+  const id = redactPii("quote for rfq-eba8f676d31b H200 grade B");
+  assert.ok(id.redacted.includes("rfq-eba8f676d31b"), id.redacted);
 });

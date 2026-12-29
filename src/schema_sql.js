@@ -100,6 +100,8 @@ export const SCHEMA_STATEMENTS = [
  "CREATE INDEX IF NOT EXISTS idx_trades_status\n  ON trades(status);",
  "CREATE INDEX IF NOT EXISTS idx_ledger_account\n  ON ledger_entries(account);",
  "CREATE INDEX IF NOT EXISTS idx_audit_rfq_id\n  ON audit_events(rfq_id, id);",
+ "CREATE INDEX IF NOT EXISTS idx_audit_created_id\n  ON audit_events(created_at DESC, id DESC);",
+ "CREATE INDEX IF NOT EXISTS idx_audit_rfq_created_id\n  ON audit_events(rfq_id, created_at, id);",
  "CREATE INDEX IF NOT EXISTS idx_audit_actor_id\n  ON audit_events(actor_id, id);",
  "CREATE INDEX IF NOT EXISTS idx_audit_entity\n  ON audit_events(entity_type, entity_id, id);",
  "CREATE INDEX IF NOT EXISTS idx_observations_kind_gpu\n  ON market_observations(kind, gpu, unit, observed_date);",

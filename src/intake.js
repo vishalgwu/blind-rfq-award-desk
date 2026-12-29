@@ -59,6 +59,19 @@ function luhnOk(digits) {
   return digits.length >= 13 && sum % 10 === 0;
 }
 
+function ibanOk(raw) {
+  const v = raw.replace(/\s/g, "").toUpperCase();
+  if (v.length < 15 || v.length > 34) return false;
+  const rearranged = v.slice(4) + v.slice(0, 4);
+  let mod = 0;
+  for (const ch of rearranged) {
+    const digits = ch >= "A" && ch <= "Z"
+      ? String(ch.charCodeAt(0) - 55) : ch;
+    for (const d of digits) mod = (mod * 10 + (d.charCodeAt(0) - 48)) % 97;
+  }
+  return mod === 1;
+}
+
 export function redactPii(text) {
   const found = new Map();
   let redactions = 0;
@@ -76,7 +89,16 @@ export function redactPii(text) {
   sub(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "api_key");
   sub(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "private_key");
   sub(/\b(?:password|passwd|pwd|secret|token|api[_-]?key|admin[_-]?token)\s*[:=]\s*\S+/gi, "credential");
-  sub(/\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,4})?\b/gi, "iban");
+  // Checksum-validated like cards (Luhn): a bare shape match also
+  // hits platform ids (rfq-<hex>), redacting the rfq_id intake
+  // needs. Platform-id suffixes are never IBANs.
+  sub(/\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,4})?\b/gi,
+    "iban", (m, g) => {
+      const offset = g[g.length - 2], whole = g[g.length - 1];
+      if (/(?:rfq|quote|trade|intake)-$/i.test(whole.slice(0, offset)))
+        return false;
+      return ibanOk(m);
+    });
   sub(/\b\d{9}\b/g, "ssn", (m) => !/^0{9}$/.test(m));
   sub(/\b(?:\+\d{1,3}[\s.-]?)?(?:\d[\s.-]?){9,14}\d\b/g, "phone",
     (m) => m.trim().startsWith("+"));

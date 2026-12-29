@@ -956,6 +956,10 @@ CREATE INDEX IF NOT EXISTS idx_ledger_account
   ON ledger_entries(account);
 CREATE INDEX IF NOT EXISTS idx_audit_rfq_id
   ON audit_events(rfq_id, id);
+CREATE INDEX IF NOT EXISTS idx_audit_created_id
+  ON audit_events(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_rfq_created_id
+  ON audit_events(rfq_id, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_audit_actor_id
   ON audit_events(actor_id, id);
 CREATE INDEX IF NOT EXISTS idx_audit_entity

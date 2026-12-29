@@ -19,5 +19,5 @@
     "test:python": "python3 -m unittest discover -s tests -p 'test_*.py'"
   },
   "type": "module",
-  "version": "1.2.6"
+  "version": "1.2.7"
 }

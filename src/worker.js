@@ -622,7 +622,7 @@ const ITEM7_TABLES_SQL = [
 // Core-schema migration version. Bump whenever ensureCoreSchema gains
 // a step; the marker row in system_secrets lets steady-state cold
 // starts skip the whole migration after one probe query.
-const CORE_SCHEMA_VERSION = "2026-12-29-batch-v8";
+const CORE_SCHEMA_VERSION = "2026-12-29-batch-v9";
 // Reset reseeds via SAMPLE_DISTRIBUTION_SQL: backfill there too.
 SAMPLE_DISTRIBUTION_SQL.push(
   "INSERT INTO audit_events (rfq_id, entity_type, entity_id, " +
@@ -954,6 +954,12 @@ async function ensureCoreSchemaInner(db) {
     "ON notifications(recipient_id, id)",
     "CREATE INDEX IF NOT EXISTS idx_notifications_outbox " +
     "ON notifications(status, next_attempt_at, id)",
+    // Activity is newest by event time: backfilled sample rows get
+    // fresh ids with old created_at, so id order interleaves dates.
+    "CREATE INDEX IF NOT EXISTS idx_audit_created_id " +
+    "ON audit_events(created_at DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_audit_rfq_created_id " +
+    "ON audit_events(rfq_id, created_at, id)",
     ...TRUST_TABLES_SQL,
   ]));
   await group("ddl-risk", () => batchSqlFallback([
@@ -1831,7 +1837,8 @@ async function rfqDetails(db, rfqs, auth) {
     auth.role === "market"
       ? db.prepare("SELECT * FROM audit_events WHERE 1 = 0")
       : db.prepare(
-          "SELECT * FROM audit_events WHERE rfq_id IN (" + ph + ") ORDER BY id")
+          "SELECT * FROM audit_events WHERE rfq_id IN (" + ph + ") " +
+          "ORDER BY created_at, id")
           .bind(...ids),
     db.prepare("SELECT id, name, role FROM participants " +
       "WHERE kyb_status = 'verified'"),
@@ -5059,7 +5066,7 @@ async function handleActivity(db, auth, url) {
     "'quote_resubmitted','quote_converted_to_firm','intake_confirmed'," +
     "'award_approval_requested','award_approval_approved'," +
     "'award_approval_rejected','award_approval_consumed')) " +
-    "ORDER BY a.id DESC LIMIT ?")
+    "ORDER BY a.created_at DESC, a.id DESC LIMIT ?")
     .bind(auth.actor, auth.actor, auth.actor, auth.actor, auth.actor, auth.actor, limit)
     .all()).results;
   // Quote labels for RFQs the caller created (their quote_submitted
@@ -6462,7 +6469,7 @@ async function handleOwnerOverview(db, env) {
       "a.actor_id, p.name AS actor_name, a.event, a.detail_json, " +
       "a.created_at FROM audit_events a " +
       "LEFT JOIN participants p ON p.id = a.actor_id " +
-      "ORDER BY a.id DESC LIMIT 15"),
+      "ORDER BY a.created_at DESC, a.id DESC LIMIT 15"),
   ]);
   const rec = await reconciliation(db);
   return json({
@@ -6605,20 +6612,45 @@ async function handleOwnerLedger(db, url) {
 }
 async function handleOwnerAudit(db, url) {
   const limit = ownerLimit(url, 100);
-  const before = Number(url.searchParams.get("before") || 0) || null;
   if (limit === null)
     return fail(422, "limit must be an integer 1-500", "invalid_limit");
+  // Newest by event time (created_at), id only as tie-break:
+  // backfilled rows carry fresh ids with old timestamps, so an
+  // id-only order/cursor interleaves dates. Cursor is the
+  // composite "created_at|id"; a legacy bare id still works.
+  const rawBefore = url.searchParams.get("before") || "";
+  let cursorWhere = "", cursorBinds = [];
+  if (rawBefore.includes("|")) {
+    const [at, idText] = rawBefore.split("|");
+    const id = Number(idText);
+    if (!at || !Number.isInteger(id) || id < 1)
+      return fail(422, "before must be a cursor from next_before",
+        "invalid_cursor");
+    cursorWhere = "WHERE (a.created_at < ? OR " +
+      "(a.created_at = ? AND a.id < ?)) ";
+    cursorBinds = [at, at, id];
+  } else if (rawBefore) {
+    const id = Number(rawBefore);
+    if (!Number.isInteger(id) || id < 1)
+      return fail(422, "before must be a cursor from next_before",
+        "invalid_cursor");
+    cursorWhere = "WHERE (a.created_at < (SELECT created_at FROM " +
+      "audit_events WHERE id = ?) OR (a.created_at = (SELECT " +
+      "created_at FROM audit_events WHERE id = ?) AND a.id < ?)) ";
+    cursorBinds = [id, id, id];
+  }
   const rows = (await db.prepare(
     "SELECT a.id, a.rfq_id, a.entity_type, a.entity_id, a.actor_id, " +
     "p.name AS actor_name, a.event, a.detail_json, a.created_at " +
     "FROM audit_events a LEFT JOIN participants p ON p.id = a.actor_id " +
-    (before ? "WHERE a.id < ? " : "") +
-    "ORDER BY a.id DESC LIMIT ?")
-    .bind(...(before ? [before, limit] : [limit])).all()).results;
+    cursorWhere +
+    "ORDER BY a.created_at DESC, a.id DESC LIMIT ?")
+    .bind(...cursorBinds, limit).all()).results;
   const total = (await db.prepare(
     "SELECT COUNT(*) AS n FROM audit_events").first()).n;
+  const last = rows[rows.length - 1];
   return json({ total, has_more: rows.length === limit,
-    next_before: rows.length ? rows[rows.length-1].id : null,
+    next_before: last ? last.created_at + "|" + last.id : null,
     audit: rows.map((r) => ({
     id: r.id, rfq_id: r.rfq_id, entity_type: r.entity_type,
     entity_id: r.entity_id, actor_id: r.actor_id,
@@ -7542,7 +7574,8 @@ async function handleApi(request, env, url) {
       const trade = await getTradeForRfq(db, rfqId);
       const [rowsRes, labelRes, partRes] = await db.batch([
         db.prepare(
-          "SELECT * FROM audit_events WHERE rfq_id = ? ORDER BY id")
+          "SELECT * FROM audit_events WHERE rfq_id = ? " +
+          "ORDER BY created_at, id")
           .bind(rfqId),
         db.prepare(
           "SELECT id FROM quotes WHERE rfq_id = ? " +
