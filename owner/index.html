@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Award Desk — Owner Dashboard</title>
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.4">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.5">
 <style>
   :root{
     --c-1:#FF4801; --c-2:#FF9650; --c-3:#C82800; --c-4:#FF5A14;
@@ -155,7 +155,13 @@ const detailText = (detail) => {
         fmtVal(k, v)).join(" · ")
     : "—";
 };
-const when = (v) => v ? String(v).replace("T", " ").slice(0, 16) : "—";
+const when = (v) => {
+  if (!v) return "—";
+  const t = Date.parse(v);
+  // Epoch/invalid timestamps are missing data, not 1970 events.
+  if (!Number.isFinite(t) || t <= 0) return "—";
+  return String(v).replace("T", " ").slice(0, 16);
+};
 const pill = (text, kind) =>
   `<span class="pill ${kind || ""}">● ${esc(text)}</span>`;
 function statusPill(s) {
@@ -335,7 +341,7 @@ const ENDPOINTS = {
 function renderLogin(error) {
   $("#app").innerHTML = `<div class="login-wrap"><div class="login-card">
     <div class="brand" style="padding:0 0 8px">
-      <img src="logo.svg?v=1.2.4" alt="Award Desk logo">
+      <img src="logo.svg?v=1.2.5" alt="Award Desk logo">
       <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
     <h1>Log in as Owner</h1>
     <p class="sub">Company control room — separate from the buyer
@@ -393,7 +399,7 @@ function renderLogin(error) {
 function renderShell() {
   $("#app").innerHTML = `<div class="shell">
     <aside class="rail">
-      <div class="brand"><img src="logo.svg?v=1.2.4" alt="Award Desk logo">
+      <div class="brand"><img src="logo.svg?v=1.2.5" alt="Award Desk logo">
         <div><b>Award Desk</b><span>Owner dashboard</span></div></div>
       <nav class="nav">${SECTIONS.map(([id, label]) =>
         `<button data-sec="${id}" class="${state.section === id ? "on" : ""}">
@@ -1207,8 +1213,9 @@ const VIEWS = {
           ${d.ok ? "OK" : "FAIL"}</div>
           <div class="l"><b>Database + reconciliation</b><br>
           version ${esc(d.version)}</div></div>
-        <div class="kpi"><div class="n">${num(c.sessions_active)}</div>
-          <div class="l"><b>Active sessions</b><br>buyer/dealer logins</div></div>
+        <div class="kpi"><div class="n">${num(
+          c.sessions_active_total ?? c.sessions_active)}</div>
+          <div class="l"><b>Active sessions</b><br>${num(c.sessions_active)} buyer/dealer + ${num(c.owner_sessions_active)} owner</div></div>
         <div class="kpi"><div class="n">${num(c.notifications_pending)}</div>
           <div class="l"><b>Notifications pending</b><br>non-in-app only; in-app sent immediately</div></div>
         <div class="kpi"><div class="n">${num(c.agents)}</div>
@@ -1216,7 +1223,9 @@ const VIEWS = {
       </div>
       <h2>Tables</h2>
       ${table([["Table", (r) => esc(r[0])], ["Rows", (r) => num(r[1])]],
-        Object.entries(c))}
+        Object.entries(c).filter(([k]) =>
+          !k.endsWith("_active") && !k.endsWith("_pending") &&
+          !k.endsWith("_total")))}
       <h2>Safety config</h2>
       ${table([["Setting", (r) => esc(r[0])], ["Value", (r) => esc(r[1])]], [
         ["Platform fee", (cfg.platform_fee_bps / 100) + "%"],

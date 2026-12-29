@@ -714,6 +714,14 @@ SELECT r.id, 'rfq', r.id, r.buyer_id, 'rfq_created',
     'sample', json('true')), r.created_at FROM rfqs r
 WHERE r.is_sample = 1 AND NOT EXISTS (SELECT 1 FROM audit_events a
   WHERE a.rfq_id = r.id AND a.event = 'rfq_created');
+INSERT INTO audit_events (rfq_id, entity_type, entity_id, actor_id,
+  event, detail_json, created_at)
+SELECT q.rfq_id, 'quote', q.id, q.dealer_id, 'quote_submitted',
+  json_object('sample', json('true')),
+  q.created_at FROM quotes q
+WHERE q.is_sample = 1 AND NOT EXISTS (SELECT 1 FROM audit_events a
+  WHERE a.entity_type = 'quote' AND a.entity_id = q.id
+    AND a.event = 'quote_submitted');
 INSERT INTO notifications (recipient_id, event_type, rfq_id,
   detail_json, created_at, channel, status)
 SELECT je.value, 'rfq_published', r.id,

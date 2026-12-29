@@ -20,7 +20,7 @@
 
 import { SCHEMA_STATEMENTS } from "./schema_sql.js";
 import {
-  VERSION, STARTED_AT, GPU_CATALOG, CATALOG_SKUS, catalogSkuEntry,
+  VERSION, startedAt, uptimeSeconds, GPU_CATALOG, CATALOG_SKUS, catalogSkuEntry,
   ASSET_TYPES, COOLING_TYPES, NIC_GBPS, QUOTE_DEADLINE_HOURS,
   platformFeeBps, MAX_CENTS, MAX_WARRANTY_MONTHS, MAX_LEAD_DAYS,
   USPS_STATES, ISO_COUNTRIES, CONDITION_RANK, CONDITION_TO_LEGACY_GRADE,
@@ -622,7 +622,34 @@ const ITEM7_TABLES_SQL = [
 // Core-schema migration version. Bump whenever ensureCoreSchema gains
 // a step; the marker row in system_secrets lets steady-state cold
 // starts skip the whole migration after one probe query.
-const CORE_SCHEMA_VERSION = "2026-12-29-batch-v6";
+const CORE_SCHEMA_VERSION = "2026-12-29-batch-v7";
+const SAMPLE_DEADLINE_ROLL_SQL =
+  "UPDATE rfqs SET quote_deadline_at = " +
+  "strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours') " +
+  "WHERE is_sample = 1 AND status = 'open' AND " +
+  "(quote_deadline_at IS NULL OR quote_deadline_at <= " +
+  "strftime('%Y-%m-%dT%H:%M:%fZ','now'))";
+// Seeded sample quotes/RFQs predate audit writes: backfill the
+// missing lifecycle rows so the audit tape is complete. Detail
+// carries no price/identity beyond actor (auditView anonymises).
+const SAMPLE_AUDIT_BACKFILL_SQL = [
+  "INSERT INTO audit_events (rfq_id, entity_type, entity_id, " +
+  "actor_id, event, detail_json, created_at) " +
+  "SELECT r.id, 'rfq', r.id, r.buyer_id, 'rfq_created', " +
+  "json_object('gpu', r.gpu, 'quantity', r.quantity, 'side', " +
+  "r.side, 'sample', json('true')), r.created_at FROM rfqs r " +
+  "WHERE r.is_sample = 1 AND NOT EXISTS (SELECT 1 FROM " +
+  "audit_events a WHERE a.rfq_id = r.id AND " +
+  "a.event = 'rfq_created')",
+  "INSERT INTO audit_events (rfq_id, entity_type, entity_id, " +
+  "actor_id, event, detail_json, created_at) " +
+  "SELECT q.rfq_id, 'quote', q.id, q.dealer_id, " +
+  "'quote_submitted', json_object('sample', json('true')), " +
+  "q.created_at FROM quotes q WHERE q.is_sample = 1 AND " +
+  "NOT EXISTS (SELECT 1 FROM audit_events a WHERE " +
+  "a.entity_type = 'quote' AND a.entity_id = q.id AND " +
+  "a.event = 'quote_submitted')",
+];
 async function ensureCoreSchema(db) {
   // Never throw: a migration failure must degrade, not 503 the API.
   _ensureErrors = [];
@@ -677,6 +704,17 @@ async function ensureCoreSchemaInner(db) {
     }
     if (marker && marker.value === CORE_SCHEMA_VERSION) {
       if (!alias || !alias.value) await loadAliasSecret(db);
+      // Sample board must never look expired, but the roll-forward
+      // in the gated migration only runs on a version bump: ~48h
+      // later open samples sit past deadline. Roll once per
+      // isolate on cold start (this fast path runs once per db
+      // object; _coreSchemaReady then short-circuits).
+      try {
+        await db.prepare(SAMPLE_DEADLINE_ROLL_SQL).run();
+      } catch (err) {
+        _ensureErrors.push("sample-deadline-roll: " +
+          String(err && err.message || err).slice(0, 200));
+      }
       _coreSchemaReady.add(db);
       return;
     }
@@ -1014,11 +1052,8 @@ async function ensureCoreSchemaInner(db) {
     // Sample board must never look expired: open Sample RFQs whose
     // 48h deadline has passed roll forward 48h from migration time.
     // Real (non-Sample) deadlines are never touched.
-    "UPDATE rfqs SET quote_deadline_at = " +
-    "strftime('%Y-%m-%dT%H:%M:%fZ','now','+48 hours') " +
-    "WHERE is_sample = 1 AND status = 'open' AND " +
-    "(quote_deadline_at IS NULL OR quote_deadline_at <= " +
-    "strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+    SAMPLE_DEADLINE_ROLL_SQL,
+    ...SAMPLE_AUDIT_BACKFILL_SQL,
     "UPDATE notifications SET status='sent', " +
     "sent_at=COALESCE(sent_at,created_at) WHERE channel='in_app' " +
     "AND status='pending'",
@@ -3031,9 +3066,7 @@ async function handleHealth(db, auth) {
   const risk = await riskControls(db);
   return json({ ok: rec.ok, db: true, version: VERSION,
     trading_halted: risk.trading_halted, halt_reason: risk.halt_reason,
-    started_at: STARTED_AT,
-    uptime_seconds: Math.max(0, Math.floor(
-      (Date.now() - Date.parse(STARTED_AT)) / 1000)),
+    started_at: startedAt(), uptime_seconds: uptimeSeconds(),
     reconciliation: rec }, rec.ok ? 200 : 503);
 }
 
@@ -6649,6 +6682,10 @@ async function handleOwnerHealth(db, env) {
     "(SELECT COUNT(*) FROM users) AS users, " +
     "(SELECT COUNT(*) FROM sessions WHERE revoked_at IS NULL " +
     " AND expires_at > ?) AS sessions_active, " +
+    "(SELECT COUNT(*) FROM owner_sessions WHERE revoked_at IS NULL " +
+    " AND expires_at > ?) AS owner_sessions_active, " +
+    "(SELECT COUNT(*) FROM owner_users) AS owner_users, " +
+    "(SELECT COUNT(*) FROM notifications) AS notifications, " +
     "(SELECT COUNT(*) FROM rfqs) AS rfqs, " +
     "(SELECT COUNT(*) FROM quotes) AS quotes, " +
     "(SELECT COUNT(*) FROM trades) AS trades, " +
@@ -6661,12 +6698,13 @@ async function handleOwnerHealth(db, env) {
     "(SELECT COUNT(*) FROM notifications " +
     " WHERE status = 'pending') AS notifications_pending, " +
     "(SELECT COUNT(*) FROM agents) AS agents")
-    .bind(nowIso()).first();
+    .bind(nowIso(), nowIso()).first();
+  counts.sessions_active_total =
+    (counts.sessions_active || 0) +
+    (counts.owner_sessions_active || 0);
   const rec = await reconciliation(db);
   return json({ ok: rec.ok, db: true, version: VERSION,
-    started_at: STARTED_AT,
-    uptime_seconds: Math.max(0, Math.floor(
-      (Date.now() - Date.parse(STARTED_AT)) / 1000)),
+    started_at: startedAt(), uptime_seconds: uptimeSeconds(),
     counts, reconciliation: rec, ensure_errors: _ensureErrors,
     config: { platform_fee_bps: platformFeeBps(env),
       risk: riskConfig(env),

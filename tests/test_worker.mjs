@@ -543,9 +543,17 @@ test("activity feed is role-filtered and blind", async () => {
   const loserFeed = await call(env, "GET", "/api/activity?limit=50", dealerA);
   const raw = JSON.stringify(loserFeed.body);
   assert.ok(!raw.includes("85200000"), "winning total leaked in activity");
+  // Seeded quote events are backfilled; creator-visible rival
+  // events must be anonymised (no rival id/name), never named.
   assert.ok(!loserFeed.body.activity.some(
-    (a) => a.event === "quote_submitted" && a.actor_id !== "dealer-a"),
+    (a) => a.event === "quote_submitted" && a.actor_id &&
+      a.actor_id !== "dealer-a" &&
+      a.actor_id !== "anonymous"),
     "rival quote event leaked");
+  for (const leak of ["dealer-b", "Meridian", "dealer-c", "Cobalt"])
+    assert.ok(!JSON.stringify(loserFeed.body.activity.filter(
+      (a) => a.rfq_id === "rfq-sample-1")).includes(leak),
+      "sample-1 activity leak: " + leak);
   assert.equal((await call(env, "GET", "/api/activity", market)).status, 403);
 });
 
@@ -2959,7 +2967,7 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
   assert.ok(!/fmtCents\(q\.|fmtCents\(total|fmtCents\(quote/.test(html),
     "no raw cents in buyer/dealer UI");
   assert.ok(html.includes("r.sample ? '<span class=\"badge b-sample\">Sample scenario</span>'"));
-  assert.ok(html.includes("logo.svg?v=1.2.4"));
+  assert.ok(html.includes("logo.svg?v=1.2.5"));
   assert.ok(owner.includes("detailText(r.detail)"));
   assert.ok(owner.includes("r.actor_name || r.actor_id"));
   assert.ok(owner.includes("invited_participants"));
@@ -2967,7 +2975,7 @@ test("9-cycle fixes: names, deadlines, rank pool, scope, no raw cents", async ()
     assert.match(readFileSync(new URL(f, import.meta.url), "utf8"),
       /Cache-Control: no-store/);
   const workerSrc = readFileSync(new URL("../src/worker.js", import.meta.url), "utf8");
-  assert.ok(workerSrc.includes("batch-v6"));
+  assert.ok(workerSrc.includes("batch-v7"));
   assert.ok(workerSrc.includes("is_sample = 1 AND status = 'open'"));
 });
 
@@ -3093,5 +3101,5 @@ test("v1.2.4 residuals: blindness allowlist, intake, sell, invite, collar, reset
   // Sample passwords stay plain/prefilled by instruction.
   assert.ok(html.includes("Buyer1-Sample-2026!"));
   assert.ok(owner.includes("Owner-Sample-2026!"));
-  assert.ok(html.includes("logo.svg?v=1.2.4"));
+  assert.ok(html.includes("logo.svg?v=1.2.5"));
 });

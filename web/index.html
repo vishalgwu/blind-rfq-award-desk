@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.4">
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=1.2.5">
 <title>Blind RFQ Award Desk — AI hardware market infrastructure</title>
 <meta name="description" content="A verified buyer posts one RFQ for GPU hardware, verified dealers answer with blind firm quotes, and exactly one binding award is made — tracked to settlement, with a price mark from settled trades only.">
 <style>
@@ -696,7 +696,7 @@
 <body>
 <div class="shell">
 <aside class="side">
-  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.4" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
+  <a class="brand" href="#/dashboard"><img src="logo.svg?v=1.2.5" alt="Award Desk logo" width="40" height="40" style="border-radius:12px;display:block;margin:0 auto 6px">
     <span>Award Desk<small>AI hardware</small></span></a>
   <nav class="side-nav" id="navlinks" aria-label="Main">
     <div class="nav-section">Trading</div>
@@ -839,6 +839,11 @@ var apiOnline = null; /* null=unknown, true, false */
 var identityReady = false;
 var identityBusy = false;
 var identityGeneration = 0;
+/* Route generation: bumps on every renderRoute(). api() captures
+   it and drops responses from an older route, so a slow RFQ-A
+   detail can never paint its binding trade under RFQ-B's hash
+   (the sample-1 Apex $191k vs Meridian $213k mismatch). */
+var routeGeneration = 0;
 var identityCheckPromise = null;
 var identityCheckSeq = 0;
 var lastIdentityCheckAt = 0;
@@ -1158,6 +1163,7 @@ function handleUnauthorized(){
 }
 function apiFetch(path, opts){
   var generation = identityGeneration;
+  var routeGen = routeGeneration;
   var controller = (!opts.authFlow &&
       typeof AbortController !== "undefined")
     ? new AbortController() : null;
@@ -1171,7 +1177,8 @@ function apiFetch(path, opts){
     entry = null;
   };
   var stale = function(){
-    return !opts.authFlow && generation !== identityGeneration;
+    return !opts.authFlow && (generation !== identityGeneration ||
+      routeGen !== routeGeneration);
   };
   var fetchFailed = function(err){
     finish();
@@ -1965,7 +1972,7 @@ function rfqListView(){
         '<option value="cancelled">Cancelled</option></select></div>' +
         '<div><label for="rfqSideF">Side</label><select id="rfqSideF">' +
         '<option value="">Buy + Sell</option><option value="buy">Buy</option>' +
-        '<option value="sell"' + (session.role==="dealer"?" selected":"") + '>Sell</option></select></div>' +
+        '<option value="sell">Sell</option></select></div>' +
       '</div><div id="rfqListBody"></div></div>'
     );
     function applyFilters(){
@@ -2409,7 +2416,11 @@ function tradeCard(trade){
         return '<label class="invite-opt"><input type="checkbox" id="insp-' + k + '" checked> ' +
           k.replace(/_/g, " ") + '</label>'; }).join("") +
       '</div></div>' : "";
-  var total = tradeTotalCents(trade), unit = tradeUnitCents(trade);
+  var unit = tradeUnitCents(trade);
+  var qty = pick(trade, ["quantity","qty"], null);
+  var total = tradeTotalCents(trade);
+  if ((total === null || total === undefined) && unit && qty)
+    total = unit * qty;
   return '<div class="card" id="tradeCard"><h3 style="margin-top:0">Binding trade ' +
     statusBadge(trade.status) + '</h3>' +
     '<div class="grid">' +
@@ -2420,7 +2431,9 @@ function tradeCard(trade){
     kv("Settlement status", SETTLEMENT_LABELS[trade.status] || trade.status || "—") +
     kv("Carrier / tracking", ((trade.logistics || {}).carrier || "—") +
       " · " + ((trade.logistics || {}).tracking_number || "—")) +
-    kv("ETA", (trade.logistics || {}).eta_at || "—") +
+    kv("ETA", (trade.logistics || {}).eta_at ||
+      (["settled","cancelled"].indexOf(trade.status) !== -1
+        ? "Not recorded" : "Not set yet — add carrier / ETA below")) +
     kv("Insurance", ((trade.insurance || {}).provider || "—") + " · " +
       ((trade.insurance || {}).policy_ref || "—")) +
     '</div>' +
@@ -2626,6 +2639,31 @@ function renderRfqDetail(id, data, approvals){
   var rfq = data.rfq || {};
   var quotes = data.quotes || [];
   var trade = data.trade || null;
+  /* Invariant: never paint a binding trade that does not belong
+     to this RFQ / accepted quote. A mismatch means stale or
+     crossed data — show an error, not someone else's winner. */
+  var accepted = quotes.filter(function(q){
+    return q.status === "accepted"; })[0] || null;
+  var mismatch = (rfq.id && rfq.id !== id) ||
+    (trade && trade.rfq_id && trade.rfq_id !== id) ||
+    (trade && accepted && trade.quote_id &&
+      accepted.id === trade.quote_id &&
+      accepted.landed_total_cents !== undefined &&
+      tradeTotalCents(trade) !== null &&
+      accepted.landed_total_cents !== tradeTotalCents(trade));
+  if (mismatch){
+    setView('<h1>Request</h1><div class="card">' +
+      '<p><b>Data mismatch — not showing a binding trade.</b></p>' +
+      '<p class="muted">The trade returned does not match this ' +
+      'request or its accepted quote. Refresh to reload; if it ' +
+      'persists, do not rely on the figures.</p>' +
+      '<button class="btn" type="button" id="detailReload">' +
+      'Reload request</button></div>');
+    var rb = document.getElementById("detailReload");
+    if (rb) rb.addEventListener("click", function(){
+      rfqDetailView(id); });
+    return;
+  }
   var audit = data.audit || [];
   var body = '<p style="margin:18px 0 0"><a href="#/rfqs">← All RFQs</a></p>' +
     '<h1 style="margin-top:8px">' + esc(rfqQty(rfq)) + ' × ' + esc(rfqGpu(rfq)) + ' nodes</h1>' +
@@ -3829,7 +3867,9 @@ function settingsView(){
         'menus in the top-right corner.</p>') + '</div>' +
     passwordCard +
     '<div class="card"><h3>Trading safety</h3><div id="settingsRisk">' +
-    '<p class="muted">Loading price collar, exposure limit and trading status…</p></div>' +
+    (session.user
+      ? '<p class="muted">Loading price collar, exposure limit and trading status…</p>'
+      : '<p class="muted">Log in as Buyer or Dealer to see your price collar, exposure limit and trading status.</p>') + '</div>' +
     '<p><a class="btn secondary" href="#/workspace">Watchlists, alerts, templates, API keys &amp; fleet</a></p></div>' +
     /* Reset is operator-only and never shown to buyer/dealer/market. */
     '<div class="card"><h3>Data labels</h3>' +
@@ -4667,6 +4707,7 @@ var CRUMBS = {dashboard:["Trading Desk"], rfqs:["Trading","RFQ Blotter"], "rfq-n
   intake:["Trading","Intake"], "intake-detail":["Trading","Intake","Review"], activity:["Intelligence","Activity Tape"], participants:["Workspace","Participants"],
   workspace:["Workspace","Watchlists & fleet"], settings:["Workspace","Settings"], login:["Account","Log in"]};
 function renderRoute(){
+  routeGeneration++;
   if (!identityReady){
     /* Never paint a route under a guessed banner. */
     if (viewEl) viewEl.innerHTML = loadingHtml();
@@ -4811,4 +4852,4 @@ if (typeof module !== "undefined" && module.exports){
 </body>
 </html>
 
-<!-- v1.2.4 -->
+<!-- v1.2.5 -->

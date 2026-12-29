@@ -2,8 +2,18 @@
 // everywhere; condition terms are canonical NEW/REFURBISHED/USED/AS_IS
 // (legacy grades A/B/C/D are accepted on input and mapped).
 
-export const VERSION = "1.2.4";
-export const STARTED_AT = new Date().toISOString();
+export const VERSION = "1.2.5";
+// Workers freeze Date at module scope (epoch); stamp lazily on
+// first request in this isolate instead.
+let _startedAt = null;
+export function startedAt() {
+  if (!_startedAt) _startedAt = new Date().toISOString();
+  return _startedAt;
+}
+export function uptimeSeconds() {
+  return Math.max(0, Math.floor((Date.now() -
+    Date.parse(startedAt())) / 1000));
+}
 export const GPU_CATALOG = ["A100", "H100", "H200", "B200", "B300"];
 // Catalog wiring (src/catalog.json slugs, embedded so the Worker stays
 // dependency-free; keep in sync with catalog.json — tests check slugs).
