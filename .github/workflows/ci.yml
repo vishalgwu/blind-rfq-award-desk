@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run npm test
+        run: npm test
+
+      - name: Run Python tests
+        run: npm run test:python
+
+      - name: Run eval tests
+        run: npm run test:evals
+
+      - name: Check schema
+        run: npm run schema:check
+
+      - name: Verify idempotent schema and seed counts
+        run: |
+          python3 -c '
+          import sqlite3
+
+          with open("db/schema.sql", "r", encoding="utf-8") as f:
+              schema = f.read()
+
+          conn = sqlite3.connect(":memory:")
+          # Apply schema twice to ensure idempotency
+          conn.executescript(schema)
+          conn.executescript(schema)
+
+          tables = [
+              "participants",
+              "rfqs",
+              "quotes",
+              "market_observations",
+              "policies",
+          ]
+
+          for table in tables:
+              count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+              print(f"{table}: {count}")
+              assert count > 0, f"Expected seed rows in {table}, found {count}"
+
+          print("Schema applied twice successfully and all seed counts verified.")
+          '
